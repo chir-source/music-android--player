@@ -1,0 +1,869 @@
+package com.localwave.player
+
+import android.Manifest
+import android.app.RecoverableSecurityException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.audiofx.AudioEffect
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.localwave.player.data.Album
+import com.localwave.player.data.Artist
+import com.localwave.player.data.Folder
+import com.localwave.player.data.Song
+import com.localwave.player.playback.PlayerService
+import com.localwave.player.ui.AlbumArt
+import com.localwave.player.ui.AlbumsScreen
+import com.localwave.player.ui.ArtistsScreen
+import com.localwave.player.ui.FoldersScreen
+import com.localwave.player.ui.HomeScreen
+import com.localwave.player.ui.LocalWaveTheme
+import com.localwave.player.ui.MiniPlayer
+import com.localwave.player.ui.MusicViewModel
+import com.localwave.player.ui.NameDialog
+import com.localwave.player.ui.NowPlayingScreen
+import com.localwave.player.ui.PlaylistUi
+import com.localwave.player.ui.PlaylistsScreen
+import com.localwave.player.ui.QueueScreen
+import com.localwave.player.ui.SearchScreen
+import com.localwave.player.ui.SettingsScreen
+import com.localwave.player.ui.SongListDetailScreen
+import com.localwave.player.ui.SongsScreen
+import com.localwave.player.util.formatDuration
+import com.localwave.player.util.formatSize
+import java.text.DateFormat
+import java.util.Date
+
+class MainActivity : ComponentActivity() {
+
+    private var pendingExternalUri: Uri? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        if (intent?.action == Intent.ACTION_VIEW && intent.data?.scheme == "content") {
+            pendingExternalUri = intent.data
+        }
+        setContent {
+            val vm: MusicViewModel = viewModel()
+            val themeMode by vm.themeMode.collectAsState()
+            LocalWaveTheme(themeMode) {
+                LocalWaveApp(vm, pendingExternalUri) { pendingExternalUri = null }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == Intent.ACTION_VIEW && intent.data?.scheme == "content") {
+            pendingExternalUri = intent.data
+            // Recreate content so the new file is picked up.
+            recreate()
+        }
+    }
+}
+
+private enum class Tab(val label: String) {
+    HOME("Home"), SONGS("Songs"), ALBUMS("Albums"), ARTISTS("Artists"), PLAYLISTS("Playlists")
+}
+
+private sealed interface Detail {
+    data class AlbumDetail(val album: Album) : Detail
+    data class ArtistDetail(val artist: Artist) : Detail
+    data class FolderDetail(val folder: Folder) : Detail
+    data class PlaylistDetail(val playlistId: Long) : Detail
+    data object Folders : Detail
+    data object Favorites : Detail
+    data object Search : Detail
+    data object Settings : Detail
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LocalWaveApp(
+    vm: MusicViewModel,
+    externalUri: Uri?,
+    onExternalConsumed: () -> Unit
+) {
+    val context = LocalContext.current
+    val songs by vm.songs.collectAsState()
+    val loading by vm.loading.collectAsState()
+    val loadedOnce by vm.loadedOnce.collectAsState()
+    val favorites by vm.favoriteSongs.collectAsState()
+    val favoriteIds by vm.favoriteIds.collectAsState()
+    val recentlyPlayed by vm.recentlyPlayed.collectAsState()
+    val mostPlayed by vm.mostPlayed.collectAsState()
+    val playlists by vm.playlists.collectAsState()
+    val sortOrder by vm.sortOrder.collectAsState()
+    val themeMode by vm.themeMode.collectAsState()
+    val hideShort by vm.hideShort.collectAsState()
+    val doubleTapSeekSec by vm.doubleTapSeekSec.collectAsState()
+    val resumePosition by vm.resumePosition.collectAsState()
+    val nextResume by vm.nextResume.collectAsState()
+    val continueListening by vm.continueListening.collectAsState()
+    val playerState by vm.player.state.collectAsState()
+
+    var tab by remember { mutableStateOf(Tab.HOME) }
+    var detail by remember { mutableStateOf<Detail?>(null) }
+    var showNowPlaying by remember { mutableStateOf(false) }
+    var showQueue by remember { mutableStateOf(false) }
+    var menuSong by remember { mutableStateOf<Song?>(null) }
+    var addToPlaylistSong by remember { mutableStateOf<Song?>(null) }
+    var newPlaylistSong by remember { mutableStateOf<Song?>(null) }
+    var detailsSong by remember { mutableStateOf<Song?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    fun toast(message: String) =
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+
+    // ---- Permissions -------------------------------------------------------
+    val audioPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_AUDIO
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+    var hasPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, audioPermission) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val notificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        hasPermission = result[audioPermission] == true ||
+            ContextCompat.checkSelfPermission(context, audioPermission) ==
+            PackageManager.PERMISSION_GRANTED
+        if (hasPermission) vm.refreshLibrary()
+    }
+
+    LaunchedEffect(hasPermission) {
+        if (hasPermission && !loadedOnce) vm.refreshLibrary()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    // ---- File opened from a file manager -----------------------------------
+    LaunchedEffect(externalUri) {
+        val uri = externalUri ?: return@LaunchedEffect
+        val name = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+        }.getOrNull() ?: uri.lastPathSegment ?: "Audio file"
+        val song = Song(
+            id = -(uri.toString().hashCode().toLong().coerceAtLeast(1)),
+            title = name.substringBeforeLast('.'),
+            artist = "Unknown artist",
+            album = "Unknown album",
+            albumId = -1,
+            durationMs = 0,
+            uri = uri,
+            folder = "",
+            path = null,
+            dateAddedSec = 0,
+            sizeBytes = 0,
+            track = 0,
+            year = 0,
+            genre = null,
+            mimeType = context.contentResolver.getType(uri)
+        )
+        // Give the media controller a moment to connect.
+        kotlinx.coroutines.delay(600)
+        vm.player.playSongs(listOf(song))
+        showNowPlaying = true
+        onExternalConsumed()
+    }
+
+    // ---- Delete from device --------------------------------------------------
+    val deleteLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { vm.refreshLibrary() }
+
+    fun deleteSong(song: Song) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val request = MediaStore.createDeleteRequest(
+                    context.contentResolver, listOf(song.uri)
+                )
+                deleteLauncher.launch(
+                    IntentSenderRequest.Builder(request.intentSender).build()
+                )
+            } else {
+                val rows = context.contentResolver.delete(song.uri, null, null)
+                if (rows > 0) {
+                    toast("Deleted “${song.title}”")
+                    vm.refreshLibrary()
+                } else toast("Could not delete this file")
+            }
+        }.onFailure { error ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                error is RecoverableSecurityException
+            ) {
+                runCatching {
+                    deleteLauncher.launch(
+                        IntentSenderRequest.Builder(
+                            error.userAction.actionIntent.intentSender
+                        ).build()
+                    )
+                }.onFailure { toast("Could not delete this file") }
+            } else {
+                toast("Could not delete this file")
+            }
+        }
+    }
+
+    fun shareSong(song: Song) {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = song.mimeType ?: "audio/*"
+            putExtra(Intent.EXTRA_STREAM, song.uri)
+            putExtra(Intent.EXTRA_TITLE, "${song.title} — ${song.artist}")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(intent, "Share song"))
+        }.onFailure { toast("No app available to share with") }
+    }
+
+    fun openEqualizer() {
+        val sessionId = PlayerService.instance?.player?.audioSessionId ?: 0
+        val intent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
+            putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionId)
+            putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
+            putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+        }
+        runCatching { context.startActivity(intent) }
+            .onFailure { toast("No equalizer app found on this phone") }
+    }
+
+    BackHandler(enabled = showQueue || showNowPlaying || detail != null) {
+        when {
+            showQueue -> showQueue = false
+            showNowPlaying -> showNowPlaying = false
+            else -> detail = null
+        }
+    }
+
+    if (!hasPermission) {
+        PermissionScreen(
+            onGrant = {
+                val wanted = mutableListOf(audioPermission)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    wanted += Manifest.permission.POST_NOTIFICATIONS
+                }
+                permissionLauncher.launch(wanted.toTypedArray())
+            }
+        )
+        return
+    }
+
+    val play: (List<Song>, Int, Boolean) -> Unit = { list, index, shuffle ->
+        vm.playSongs(list, index, shuffle)
+    }
+
+    Scaffold(
+        topBar = {
+            if (!showNowPlaying && !showQueue && detail == null) {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text("Music", fontWeight = FontWeight.Bold)
+                            Text(
+                                tab.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    actions = {
+                        if (loading) {
+                            CircularProgressIndicator(Modifier.size(22.dp))
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        IconButton(onClick = { detail = Detail.Search }) {
+                            Icon(Icons.Filled.Search, contentDescription = "Search")
+                        }
+                        IconButton(onClick = { vm.refreshLibrary() }) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "Rescan library")
+                        }
+                        IconButton(onClick = { detail = Detail.Settings }) {
+                            Icon(Icons.Filled.Settings, contentDescription = "Settings")
+                        }
+                    }
+                )
+            }
+        },
+        bottomBar = {
+            if (!showNowPlaying && !showQueue) {
+                Column {
+                    MiniPlayer(
+                        state = playerState,
+                        onOpen = { showNowPlaying = true },
+                        onToggle = { vm.player.togglePlayPause() },
+                        onNext = { vm.player.next() }
+                    )
+                    NavigationBar {
+                        NavigationBarItem(
+                            selected = tab == Tab.HOME && detail == null,
+                            onClick = { tab = Tab.HOME; detail = null },
+                            icon = { Icon(Icons.Filled.Home, null) },
+                            label = { Text(Tab.HOME.label) }
+                        )
+                        NavigationBarItem(
+                            selected = tab == Tab.SONGS && detail == null,
+                            onClick = { tab = Tab.SONGS; detail = null },
+                            icon = { Icon(Icons.Filled.LibraryMusic, null) },
+                            label = { Text(Tab.SONGS.label) }
+                        )
+                        NavigationBarItem(
+                            selected = tab == Tab.ALBUMS && detail == null,
+                            onClick = { tab = Tab.ALBUMS; detail = null },
+                            icon = { Icon(Icons.Filled.Album, null) },
+                            label = { Text(Tab.ALBUMS.label) }
+                        )
+                        NavigationBarItem(
+                            selected = tab == Tab.ARTISTS && detail == null,
+                            onClick = { tab = Tab.ARTISTS; detail = null },
+                            icon = { Icon(Icons.Filled.Person, null) },
+                            label = { Text(Tab.ARTISTS.label) }
+                        )
+                        NavigationBarItem(
+                            selected = tab == Tab.PLAYLISTS && detail == null,
+                            onClick = { tab = Tab.PLAYLISTS; detail = null },
+                            icon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) },
+                            label = { Text(Tab.PLAYLISTS.label) }
+                        )
+                    }
+                }
+            }
+        }
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            when {
+                showQueue -> QueueScreen(
+                    state = playerState,
+                    controller = vm.player,
+                    onBack = { showQueue = false }
+                )
+
+                showNowPlaying -> {
+                    val current = vm.songById(playerState.currentSongId)
+                    NowPlayingScreen(
+                        state = playerState,
+                        currentSong = current,
+                        isFavorite = current != null && current.id in favoriteIds,
+                        controller = vm.player,
+                        doubleTapSeekSec = doubleTapSeekSec,
+                        onClose = { showNowPlaying = false },
+                        onToggleFavorite = {
+                            current?.let { song ->
+                                val wasLiked = song.id in favoriteIds
+                                vm.toggleFavorite(song)
+                                toast(
+                                    if (wasLiked) "Removed from Liked songs"
+                                    else "Added to Liked songs — find it in Playlists"
+                                )
+                            }
+                        },
+                        onShare = {
+                            if (current != null) shareSong(current)
+                            else toast("Play a song from your library to share it")
+                        },
+                        onEqualizer = { openEqualizer() },
+                        onOpenQueue = { showQueue = true }
+                    )
+                }
+
+                detail != null -> when (val d = detail!!) {
+                    is Detail.AlbumDetail -> SongListDetailScreen(
+                        title = d.album.name,
+                        subtitle = "${d.album.artist} • ${d.album.songs.size} songs",
+                        songs = d.album.songs,
+                        artUri = d.album.artUri,
+                        currentSongId = playerState.currentSongId,
+                        favoriteIds = favoriteIds,
+                        onBack = { detail = null },
+                        onPlay = play,
+                        onMenu = { menuSong = it }
+                    )
+                    is Detail.ArtistDetail -> SongListDetailScreen(
+                        title = d.artist.name,
+                        subtitle = "${d.artist.songs.size} songs • ${d.artist.albumCount} albums",
+                        songs = d.artist.songs,
+                        artUri = d.artist.artUri,
+                        currentSongId = playerState.currentSongId,
+                        favoriteIds = favoriteIds,
+                        onBack = { detail = null },
+                        onPlay = play,
+                        onMenu = { menuSong = it }
+                    )
+                    is Detail.FolderDetail -> SongListDetailScreen(
+                        title = d.folder.name,
+                        subtitle = "${d.folder.songs.size} songs",
+                        songs = d.folder.songs,
+                        artUri = d.folder.songs.firstOrNull()?.albumArtUri,
+                        currentSongId = playerState.currentSongId,
+                        favoriteIds = favoriteIds,
+                        onBack = { detail = null },
+                        onPlay = play,
+                        onMenu = { menuSong = it }
+                    )
+                    is Detail.PlaylistDetail -> {
+                        val playlist = playlists.firstOrNull { it.id == d.playlistId }
+                        if (playlist == null) {
+                            LaunchedEffect(Unit) { detail = null }
+                        } else {
+                            SongListDetailScreen(
+                                title = playlist.name,
+                                subtitle = "${playlist.songs.size} songs",
+                                songs = playlist.songs,
+                                artUri = playlist.songs.firstOrNull()?.albumArtUri,
+                                currentSongId = playerState.currentSongId,
+                                favoriteIds = favoriteIds,
+                                onBack = { detail = null },
+                                onPlay = play,
+                                onMenu = { menuSong = it },
+                                onRemoveFromList = { song ->
+                                    vm.removeFromPlaylist(playlist.id, song.id)
+                                    toast("Removed from “${playlist.name}”")
+                                },
+                                onMove = { from, to ->
+                                    vm.moveInPlaylist(playlist.id, playlist.songs, from, to)
+                                }
+                            )
+                        }
+                    }
+                    Detail.Folders -> Column(Modifier.fillMaxSize()) {
+                        DetailHeader("Folders") { detail = null }
+                        FoldersScreen(vm.folders(songs)) { detail = Detail.FolderDetail(it) }
+                    }
+                    Detail.Favorites -> SongListDetailScreen(
+                        title = "Liked songs",
+                        subtitle = "${favorites.size} songs",
+                        songs = favorites,
+                        artUri = favorites.firstOrNull()?.albumArtUri,
+                        currentSongId = playerState.currentSongId,
+                        favoriteIds = favoriteIds,
+                        onBack = { detail = null },
+                        onPlay = play,
+                        onMenu = { menuSong = it }
+                    )
+                    Detail.Search -> Column(Modifier.fillMaxSize()) {
+                        DetailHeader("Search") { detail = null }
+                        SearchScreen(
+                            query = searchQuery,
+                            onQueryChange = { searchQuery = it },
+                            results = remember(songs, searchQuery) { vm.search(searchQuery) },
+                            currentSongId = playerState.currentSongId,
+                            favoriteIds = favoriteIds,
+                            onPlay = play,
+                            onMenu = { menuSong = it }
+                        )
+                    }
+                    Detail.Settings -> Column(Modifier.fillMaxSize()) {
+                        DetailHeader("Settings") { detail = null }
+                        SettingsScreen(
+                            themeMode = themeMode,
+                            onThemeChange = { vm.setThemeMode(it) },
+                            hideShort = hideShort,
+                            doubleTapSeekSec = doubleTapSeekSec,
+                            onDoubleTapSeekChange = { vm.setDoubleTapSeekSec(it) },
+                            resumePosition = resumePosition,
+                            onResumePositionChange = { vm.setResumePosition(it) },
+                            nextResume = nextResume,
+                            onNextResumeChange = { vm.setNextResume(it) },
+                            onHideShortChange = { vm.setHideShort(it) },
+                            songCount = songs.size,
+                            onRefresh = {
+                                vm.refreshLibrary()
+                                toast("Rescanning your music library…")
+                            }
+                        )
+                    }
+                }
+
+                else -> when (tab) {
+                    Tab.HOME -> HomeScreen(
+                        songs = songs,
+                        favorites = favorites,
+                        recentlyPlayed = recentlyPlayed,
+                        continueListening = continueListening,
+                        onContinue = { item ->
+                            val list = continueListening.map { it.song }
+                            vm.playSongs(
+                                list,
+                                list.indexOfFirst { it.id == item.song.id },
+                                false,
+                                forceResume = true
+                            )
+                        },
+                        mostPlayed = mostPlayed,
+                        currentSongId = playerState.currentSongId,
+                        favoriteIds = favoriteIds,
+                        onPlay = play,
+                        onMenu = { menuSong = it },
+                        onOpenFolders = { detail = Detail.Folders },
+                        onOpenFavorites = { detail = Detail.Favorites }
+                    )
+                    Tab.SONGS -> SongsScreen(
+                        songs = songs,
+                        sortOrder = sortOrder,
+                        currentSongId = playerState.currentSongId,
+                        favoriteIds = favoriteIds,
+                        onSortChange = { vm.setSortOrder(it) },
+                        onPlay = play,
+                        onMenu = { menuSong = it }
+                    )
+                    Tab.ALBUMS -> AlbumsScreen(vm.albums(songs)) {
+                        detail = Detail.AlbumDetail(it)
+                    }
+                    Tab.ARTISTS -> ArtistsScreen(vm.artists(songs)) {
+                        detail = Detail.ArtistDetail(it)
+                    }
+                    Tab.PLAYLISTS -> PlaylistsScreen(
+                        playlists = playlists,
+                        likedCount = favorites.size,
+                        onOpenLiked = { detail = Detail.Favorites },
+                        onOpen = { detail = Detail.PlaylistDetail(it.id) },
+                        onCreate = { name ->
+                            vm.createPlaylist(name)
+                            toast("Playlist “$name” created")
+                        },
+                        onRename = { id, name -> vm.renamePlaylist(id, name) },
+                        onDelete = { id ->
+                            vm.deletePlaylist(id)
+                            toast("Playlist deleted")
+                        }
+                    )
+                }
+            }
+
+            if (loading && songs.isEmpty()) {
+                Column(
+                    Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.height(14.dp))
+                    Text("Scanning your music library…")
+                }
+            }
+        }
+    }
+
+    // ---- Song options sheet --------------------------------------------------
+    menuSong?.let { song ->
+        ModalBottomSheet(onDismissRequest = { menuSong = null }) {
+            Column(Modifier.fillMaxWidth().padding(bottom = 28.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AlbumArt(song.albumArtUri, 56.dp)
+                    Spacer(Modifier.width(14.dp))
+                    Column {
+                        Text(song.title, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text(
+                            "${song.artist} • ${song.album}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
+                MenuRow(Icons.Filled.PlayArrow, "Play") {
+                    menuSong = null; play(listOf(song), 0, false); showNowPlaying = true
+                }
+                MenuRow(Icons.Filled.SkipNext, "Play next") {
+                    menuSong = null; vm.player.playNext(song); toast("Playing next: ${song.title}")
+                }
+                MenuRow(Icons.AutoMirrored.Filled.QueueMusic, "Add to queue") {
+                    menuSong = null; vm.player.addToQueue(song); toast("Added to queue")
+                }
+                MenuRow(Icons.AutoMirrored.Filled.PlaylistAdd, "Add to playlist") {
+                    menuSong = null; addToPlaylistSong = song
+                }
+                MenuRow(
+                    if (song.id in favoriteIds) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                    if (song.id in favoriteIds) "Remove from Liked songs" else "Add to Liked songs"
+                ) {
+                    val wasLiked = song.id in favoriteIds
+                    menuSong = null; vm.toggleFavorite(song)
+                    toast(
+                        if (wasLiked) "Removed from Liked songs"
+                        else "Added to Liked songs — find it in Playlists"
+                    )
+                }
+                MenuRow(Icons.Filled.Album, "Go to album") {
+                    menuSong = null
+                    vm.albums(songs).firstOrNull { it.id == song.albumId && it.name == song.album }
+                        ?.let { detail = Detail.AlbumDetail(it) }
+                }
+                MenuRow(Icons.Filled.Person, "Go to artist") {
+                    menuSong = null
+                    vm.artists(songs).firstOrNull { it.name == song.artist }
+                        ?.let { detail = Detail.ArtistDetail(it) }
+                }
+                MenuRow(Icons.Filled.Share, "Share") {
+                    menuSong = null; shareSong(song)
+                }
+                MenuRow(Icons.Filled.Info, "Song details") {
+                    menuSong = null; detailsSong = song
+                }
+                MenuRow(Icons.Filled.Delete, "Delete from device") {
+                    menuSong = null; deleteSong(song)
+                }
+            }
+        }
+    }
+
+    // ---- Add to playlist -------------------------------------------------------
+    addToPlaylistSong?.let { song ->
+        ModalBottomSheet(onDismissRequest = { addToPlaylistSong = null }) {
+            Column(Modifier.fillMaxWidth().padding(bottom = 28.dp)) {
+                Text(
+                    "Add to playlist",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                )
+                if (playlists.isEmpty()) {
+                    Text(
+                        "You have no playlists yet.",
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                playlists.forEach { playlist: PlaylistUi ->
+                    ListItem(
+                        headlineContent = { Text(playlist.name) },
+                        supportingContent = { Text("${playlist.songs.size} songs") },
+                        leadingContent = {
+                            Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(horizontal = 4.dp)
+                            .clickable {
+                                vm.addToPlaylist(playlist.id, song)
+                                toast("Added to \u201c${playlist.name}\u201d")
+                                addToPlaylistSong = null
+                            }
+                    )
+                }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
+                    Button(
+                        onClick = {
+                            newPlaylistSong = song
+                            addToPlaylistSong = null
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("New playlist with this song")
+                    }
+                }
+            }
+        }
+    }
+
+    newPlaylistSong?.let { song ->
+        NameDialog(
+            title = "New playlist",
+            initial = "",
+            confirmLabel = "Create",
+            onDismiss = { newPlaylistSong = null },
+            onConfirm = { name ->
+                vm.createPlaylist(name, song)
+                toast("Playlist “$name” created")
+                newPlaylistSong = null
+            }
+        )
+    }
+
+    // ---- Song details -----------------------------------------------------------
+    detailsSong?.let { song ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { detailsSong = null },
+            title = { Text(song.title) },
+            text = {
+                Column {
+                    DetailLine("Artist", song.artist)
+                    DetailLine("Album", song.album)
+                    if (song.track > 0) DetailLine("Track", song.track.toString())
+                    if (song.year > 0) DetailLine("Year", song.year.toString())
+                    song.genre?.let { DetailLine("Genre", it) }
+                    DetailLine("Duration", formatDuration(song.durationMs))
+                    DetailLine("Size", formatSize(song.sizeBytes))
+                    DetailLine("Folder", song.folder)
+                    song.mimeType?.let { DetailLine("Format", it) }
+                    if (song.dateAddedSec > 0) {
+                        DetailLine(
+                            "Added",
+                            DateFormat.getDateInstance().format(Date(song.dateAddedSec * 1000))
+                        )
+                    }
+                    song.path?.let { DetailLine("Path", it) }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { detailsSong = null }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun DetailHeader(title: String, onBack: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+        }
+        Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun MenuRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    ListItem(
+        headlineContent = { Text(label) },
+        leadingContent = { Icon(icon, contentDescription = null) },
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)
+            .clickable { onClick() }
+    )
+}
+
+@Composable
+private fun DetailLine(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(84.dp)
+        )
+        Text(value, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun PermissionScreen(onGrant: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            Icons.Filled.LibraryMusic,
+            contentDescription = null,
+            modifier = Modifier.size(84.dp),
+            tint = MaterialTheme.colorScheme.primary
+        )
+        Spacer(Modifier.height(20.dp))
+        Text(
+            "Welcome to Music",
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "Music plays the music already stored on your phone — MP3, FLAC, " +
+                "M4A, OGG and WAV — completely offline.\n\n" +
+                "To find your songs, Android needs your permission to read audio files. " +
+                "Nothing is uploaded anywhere; your library, playlists and favourites " +
+                "stay on this device.",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(28.dp))
+        Button(onClick = onGrant, modifier = Modifier.fillMaxWidth()) {
+            Text("Allow access to my music")
+        }
+    }
+}

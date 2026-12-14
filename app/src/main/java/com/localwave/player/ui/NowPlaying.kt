@@ -1,0 +1,663 @@
+package com.localwave.player.ui
+
+import android.content.Context
+import android.media.AudioManager
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Equalizer
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.media3.common.Player
+import com.localwave.player.data.Song
+import com.localwave.player.playback.PlayerController
+import com.localwave.player.playback.PlayerUiState
+import com.localwave.player.util.formatDuration
+import com.localwave.player.util.loadSidecarLyrics
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+// ---------------------------------------------------------------------------
+// Mini player
+// ---------------------------------------------------------------------------
+
+@Composable
+fun MiniPlayer(
+    state: PlayerUiState,
+    onOpen: () -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit
+) {
+    if (!state.hasTrack) return
+    Surface(
+        tonalElevation = 6.dp,
+        shadowElevation = 8.dp,
+        modifier = Modifier.fillMaxWidth().clickable { onOpen() }
+    ) {
+        Column {
+            val progress = if (state.durationMs > 0) {
+                (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f)
+            } else 0f
+            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AlbumArt(state.artUri, 48.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(state.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(state.artist, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                IconButton(onClick = onToggle) {
+                    Icon(
+                        if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = if (state.isPlaying) "Pause" else "Play",
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+                IconButton(onClick = onNext) {
+                    Icon(Icons.Filled.SkipNext, contentDescription = "Next track",
+                        modifier = Modifier.size(30.dp))
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Full player
+// ---------------------------------------------------------------------------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NowPlayingScreen(
+    state: PlayerUiState,
+    currentSong: Song?,
+    isFavorite: Boolean,
+    controller: PlayerController,
+    doubleTapSeekSec: Int = 10,
+    onClose: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onShare: () -> Unit,
+    onEqualizer: () -> Unit,
+    onOpenQueue: () -> Unit
+) {
+    var showLyrics by remember { mutableStateOf(false) }
+    var showSleep by remember { mutableStateOf(false) }
+    var showSpeed by remember { mutableStateOf(false) }
+    var scrubbing by remember { mutableStateOf<Float?>(null) }
+    // Double-tap seek feedback: which side was tapped, plus a counter so
+    // repeated taps restart the fade-out.
+    var seekForward by remember { mutableStateOf<Boolean?>(null) }
+    // Direction of the most recent double-tap. Kept separate from visibility
+    // so the fade-out animation does not flip to the backward icon/position
+    // when seekForward is cleared to null.
+    var lastSeekForward by remember { mutableStateOf(true) }
+    var seekTapCount by remember { mutableIntStateOf(0) }
+    LaunchedEffect(seekTapCount) {
+        if (seekTapCount > 0) {
+            delay(650)
+            seekForward = null
+        }
+    }
+
+    val duration = state.durationMs.coerceAtLeast(1L)
+    val shownPosition = scrubbing?.let { (it * duration).toLong() } ?: state.positionMs
+
+    Box(
+        Modifier.fillMaxSize().background(
+            Brush.verticalGradient(
+                listOf(
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                    MaterialTheme.colorScheme.background
+                )
+            )
+        )
+    ) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Close player")
+                }
+                Text(
+                    "NOW PLAYING",
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.weight(1f),
+                    textAlign = TextAlign.Center
+                )
+                IconButton(onClick = onOpenQueue) {
+                    Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Play queue")
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Box(
+                Modifier.fillMaxWidth(0.92f).aspectRatio(1f)
+                    .then(
+                        if (doubleTapSeekSec <= 0) Modifier
+                        else Modifier.pointerInput(doubleTapSeekSec) {
+                        detectTapGestures(
+                            onDoubleTap = { offset ->
+                                // YouTube-style: left half goes back,
+                                // right half jumps forward.
+                                val forward = offset.x > size.width / 2f
+                                controller.seekBy(
+                                    (if (forward) 1L else -1L) * doubleTapSeekSec * 1000L
+                                )
+                                lastSeekForward = forward
+                                seekForward = forward
+                                seekTapCount++
+                            }
+                        )
+                        }
+                    )
+            ) {
+                AlbumArt(state.artUri, 600.dp, modifier = Modifier.fillMaxSize(), corner = 24.dp)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = seekForward != null,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(
+                        if (lastSeekForward) Alignment.CenterEnd
+                        else Alignment.CenterStart
+                    ).padding(horizontal = 28.dp)
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                            .padding(horizontal = 18.dp, vertical = 14.dp)
+                    ) {
+                        Icon(
+                            if (lastSeekForward) Icons.Filled.FastForward
+                            else Icons.Filled.FastRewind,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(34.dp)
+                        )
+                        Text(
+                            (if (lastSeekForward) "+" else "-") + doubleTapSeekSec + "s",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(state.title.ifBlank { "Nothing playing" },
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        listOf(state.artist, state.album).filter { it.isNotBlank() }.joinToString(" • "),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = onToggleFavorite, enabled = currentSong != null) {
+                    Icon(
+                        if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                        contentDescription = "Favourite",
+                        tint = if (isFavorite) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Slider(
+                value = (shownPosition.toFloat() / duration).coerceIn(0f, 1f),
+                onValueChange = { scrubbing = it },
+                onValueChangeFinished = {
+                    scrubbing?.let { controller.seekTo((it * duration).toLong()) }
+                    scrubbing = null
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(formatDuration(shownPosition), style = MaterialTheme.typography.labelMedium)
+                Text(
+                    "-" + formatDuration((duration - shownPosition).coerceAtLeast(0)),
+                    style = MaterialTheme.typography.labelMedium
+                )
+                Text(formatDuration(state.durationMs), style = MaterialTheme.typography.labelMedium)
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                IconButton(onClick = { controller.toggleShuffle() }) {
+                    Icon(
+                        Icons.Filled.Shuffle, contentDescription = "Shuffle",
+                        tint = if (state.shuffle) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = { controller.previous() }) {
+                    Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous",
+                        modifier = Modifier.size(42.dp))
+                }
+                FilledIconButton(
+                    onClick = { controller.togglePlayPause() },
+                    modifier = Modifier.size(76.dp),
+                    shape = CircleShape
+                ) {
+                    if (state.isBuffering) {
+                        CircularProgressIndicator(Modifier.size(34.dp))
+                    } else {
+                        Icon(
+                            if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = if (state.isPlaying) "Pause" else "Play",
+                            modifier = Modifier.size(42.dp)
+                        )
+                    }
+                }
+                IconButton(onClick = { controller.next() }) {
+                    Icon(Icons.Filled.SkipNext, contentDescription = "Next",
+                        modifier = Modifier.size(42.dp))
+                }
+                IconButton(onClick = { controller.cycleRepeat() }) {
+                    Icon(
+                        if (state.repeatMode == Player.REPEAT_MODE_ONE) Icons.Filled.RepeatOne
+                        else Icons.Filled.Repeat,
+                        contentDescription = "Repeat",
+                        tint = if (state.repeatMode != Player.REPEAT_MODE_OFF)
+                            MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(18.dp))
+            VolumeRow()
+            Spacer(Modifier.height(14.dp))
+
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                PlayerTool(
+                    icon = { Icon(Icons.Filled.Lyrics, null) },
+                    label = "Lyrics",
+                    onClick = { showLyrics = true }
+                )
+                PlayerTool(
+                    icon = { Icon(Icons.Filled.Timer, null) },
+                    label = state.sleepRemainingSec?.let { "${it / 60}:${"%02d".format(it % 60)}" } ?: "Sleep",
+                    active = state.sleepRemainingSec != null,
+                    onClick = { showSleep = true }
+                )
+                PlayerTool(
+                    icon = { Icon(Icons.Filled.Speed, null) },
+                    label = "${state.speed}×",
+                    active = state.speed != 1f,
+                    onClick = { showSpeed = true }
+                )
+                PlayerTool(
+                    icon = { Icon(Icons.Filled.Equalizer, null) },
+                    label = "Equalizer",
+                    onClick = onEqualizer
+                )
+                PlayerTool(
+                    icon = { Icon(Icons.Filled.Share, null) },
+                    label = "Share",
+                    onClick = onShare
+                )
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+
+    if (showSleep) {
+        SleepTimerDialog(
+            current = state.sleepRemainingSec,
+            onDismiss = { showSleep = false },
+            onPick = { minutes -> controller.setSleepTimer(minutes); showSleep = false }
+        )
+    }
+    if (showSpeed) {
+        SpeedDialog(
+            current = state.speed,
+            onDismiss = { showSpeed = false },
+            onPick = { controller.setSpeed(it); showSpeed = false }
+        )
+    }
+    if (showLyrics) {
+        ModalBottomSheet(onDismissRequest = { showLyrics = false }) {
+            LyricsContent(song = currentSong, positionMs = state.positionMs)
+        }
+    }
+}
+
+@Composable
+private fun PlayerTool(
+    icon: @Composable () -> Unit,
+    label: String,
+    active: Boolean = false,
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.size(28.dp)
+        ) {
+            // Tint is applied through the label colour for the active state.
+            icon()
+        }
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (active) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun VolumeRow() {
+    val context = LocalContext.current
+    val audio = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val max = remember { audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+    var volume by remember {
+        mutableFloatStateOf(audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max)
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Slider(
+            value = volume,
+            onValueChange = {
+                volume = it
+                audio.setStreamVolume(
+                    AudioManager.STREAM_MUSIC,
+                    (it * max).toInt().coerceIn(0, max),
+                    0
+                )
+            },
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun SleepTimerDialog(
+    current: Long?,
+    onDismiss: () -> Unit,
+    onPick: (Int?) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Sleep timer") },
+        text = {
+            Column {
+                if (current != null) {
+                    Text("Playback will pause in ${current / 60} min ${current % 60} sec.")
+                    Spacer(Modifier.height(10.dp))
+                }
+                listOf(5, 10, 15, 30, 45, 60, 90).forEach { minutes ->
+                    TextButton(onClick = { onPick(minutes) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("$minutes minutes", modifier = Modifier.fillMaxWidth())
+                    }
+                }
+                if (current != null) {
+                    TextButton(onClick = { onPick(null) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Turn off timer", modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
+}
+
+@Composable
+private fun SpeedDialog(current: Float, onDismiss: () -> Unit, onPick: (Float) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Playback speed") },
+        text = {
+            Column {
+                listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f).forEach { speed ->
+                    TextButton(onClick = { onPick(speed) }, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            (if (speed == current) "● " else "○ ") + "${speed}×" +
+                                if (speed == 1f) "  (normal)" else "",
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
+}
+
+@Composable
+private fun LyricsContent(song: Song?, positionMs: Long) {
+    var lines by remember(song?.id) { mutableStateOf<List<com.localwave.player.util.LyricLine>?>(null) }
+    LaunchedEffect(song?.id) {
+        lines = withContext(Dispatchers.IO) { loadSidecarLyrics(song?.path) }
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp)) {
+        Text("Lyrics", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text(
+            song?.title ?: "",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(14.dp))
+        when {
+            lines == null -> CircularProgressIndicator()
+            lines!!.isEmpty() -> Text(
+                "No lyrics found for this song.\n\n" +
+                    "Put a lyrics file with the same name next to the song — for example " +
+                    "“${song?.title ?: "song"}.lrc” beside the audio file — and Music " +
+                    "will show it here, highlighting each line as it plays.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            else -> {
+                val currentIndex = lines!!.indexOfLast { it.timeMs <= positionMs }
+                val listState = rememberLazyListState()
+                LaunchedEffect(currentIndex) {
+                    if (currentIndex >= 0) {
+                        listState.animateScrollToItem((currentIndex - 2).coerceAtLeast(0))
+                    }
+                }
+                LazyColumn(state = listState, modifier = Modifier.height(420.dp)) {
+                    itemsIndexed(lines!!) { index, line ->
+                        Text(
+                            line.text,
+                            style = if (index == currentIndex)
+                                MaterialTheme.typography.titleMedium
+                            else MaterialTheme.typography.bodyLarge,
+                            fontWeight = if (index == currentIndex) FontWeight.Bold else FontWeight.Normal,
+                            color = if (index == currentIndex) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Queue
+// ---------------------------------------------------------------------------
+
+@Composable
+fun QueueScreen(
+    state: PlayerUiState,
+    controller: PlayerController,
+    onBack: () -> Unit
+) {
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Back")
+            }
+            Column(Modifier.weight(1f)) {
+                Text("Play queue", style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold)
+                Text(
+                    "${state.queue.size} songs" +
+                        if (state.shuffle) " • shuffle on" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (state.queue.size > 1) {
+                TextButton(onClick = { controller.clearQueueKeepingCurrent() }) {
+                    Text("Clear queue")
+                }
+            }
+        }
+        if (state.queue.isEmpty()) {
+            EmptyState("Queue is empty", "Play a song and the queue will appear here.")
+        } else {
+            LazyColumn(Modifier.fillMaxSize()) {
+                itemsIndexed(state.queue, key = { index, item -> "$index-${item.songId}" }) { index, item ->
+                    val isCurrent = index == state.queueIndex
+                    ListItem(
+                        modifier = Modifier.clickable { controller.playQueueIndex(index) },
+                        headlineContent = {
+                            Text(
+                                item.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isCurrent) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurface
+                            )
+                        },
+                        supportingContent = {
+                            Text(item.artist, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        },
+                        leadingContent = { AlbumArt(item.artUri, 48.dp) },
+                        trailingContent = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = { controller.moveInQueue(index, index - 1) },
+                                    enabled = index > 0,
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(4.dp)
+                                ) { Text("↑") }
+                                TextButton(
+                                    onClick = { controller.moveInQueue(index, index + 1) },
+                                    enabled = index < state.queue.lastIndex,
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(4.dp)
+                                ) { Text("↓") }
+                                if (!isCurrent) {
+                                    IconButton(onClick = { controller.removeFromQueue(index) }) {
+                                        Icon(Icons.Filled.Close, contentDescription = "Remove from queue")
+                                    }
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}

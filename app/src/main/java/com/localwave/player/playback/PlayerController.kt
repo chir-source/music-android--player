@@ -1,0 +1,463 @@
+package com.localwave.player.playback
+
+import android.content.ComponentName
+import android.content.Context
+import android.net.Uri
+import android.os.Bundle
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.MoreExecutors
+import com.localwave.player.data.Song
+import com.localwave.player.util.seekTarget
+import com.localwave.player.widget.LocalWaveWidgets
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+data class QueueItem(
+    val songId: Long,
+    val title: String,
+    val artist: String,
+    val artUri: Uri?
+)
+
+data class PlayerUiState(
+    val connected: Boolean = false,
+    val currentSongId: Long? = null,
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    val artUri: Uri? = null,
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val positionMs: Long = 0,
+    val durationMs: Long = 0,
+    val shuffle: Boolean = false,
+    val repeatMode: Int = Player.REPEAT_MODE_OFF,
+    val queue: List<QueueItem> = emptyList(),
+    val queueIndex: Int = -1,
+    val speed: Float = 1f,
+    val sleepRemainingSec: Long? = null
+) {
+    val hasTrack: Boolean get() = currentSongId != null || title.isNotEmpty()
+}
+
+/** The last queue/song/position, persisted so reopening the app resumes it. */
+data class SavedSession(
+    val queueSongIds: List<Long>,
+    val currentSongId: Long?,
+    val queueIndex: Int,
+    val positionMs: Long,
+    val shuffle: Boolean,
+    val repeatMode: Int,
+    val speed: Float
+)
+
+/**
+ * UI-side handle on the [PlayerService]. Connects through a MediaController,
+ * so the same controls work whether playback started in the app, from the
+ * notification, or from a headset button.
+ */
+class PlayerController(private val context: Context) {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var controller: MediaController? = null
+    private var sleepJob: Job? = null
+
+    private val _state = MutableStateFlow(PlayerUiState())
+    val state: StateFlow<PlayerUiState> = _state.asStateFlow()
+
+    /** Called when a new track starts; used to record recently/most played. */
+    var onTrackStarted: ((Long) -> Unit)? = null
+
+    /** Called periodically and on pause with (songId, positionMs, durationMs). */
+    var onPositionChanged: ((Long, Long, Long) -> Unit)? = null
+
+    private var lastRecordedSongId: Long? = null
+    private var lastWidgetKey: String? = null
+    private var restoring = false
+    private var lastSessionSaveAt = 0L
+    private val sessionPrefs =
+        context.getSharedPreferences("localwave_session", Context.MODE_PRIVATE)
+
+    private val listener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) {
+            refresh(player)
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            val id = mediaItem?.mediaId?.toLongOrNull()
+            if (restoring) {
+                // Restoring the previous session is not a new play.
+                lastRecordedSongId = id
+                restoring = false
+                return
+            }
+            if (id != null && id != lastRecordedSongId) {
+                lastRecordedSongId = id
+                onTrackStarted?.invoke(id)
+            }
+        }
+    }
+
+    fun connect() {
+        if (controllerFuture != null) return
+        val token = SessionToken(
+            context,
+            ComponentName(context, PlayerService::class.java)
+        )
+        val future = MediaController.Builder(context, token).buildAsync()
+        controllerFuture = future
+        future.addListener({
+            runCatching { future.get() }.onSuccess { c ->
+                controller = c
+                c.addListener(listener)
+                refresh(c)
+                startPositionTicker()
+            }
+        }, MoreExecutors.directExecutor())
+    }
+
+    fun release() {
+        sleepJob?.cancel()
+        controller?.removeListener(listener)
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
+        controller = null
+    }
+
+    private fun startPositionTicker() {
+        scope.launch {
+            var ticks = 0
+            while (true) {
+                delay(500)
+                ticks++
+                controller?.let { c ->
+                    if (c.isPlaying) {
+                        _state.value = _state.value.copy(
+                            positionMs = c.currentPosition.coerceAtLeast(0),
+                            durationMs = c.duration.takeIf { it > 0 } ?: _state.value.durationMs
+                        )
+                        // Persist every ~2 seconds so killing the app loses
+                        // almost nothing.
+                        if (ticks % 4 == 0) {
+                            saveSession(c)
+                            reportPosition(c)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun reportPosition(player: Player) {
+        val id = player.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        onPositionChanged?.invoke(
+            id,
+            player.currentPosition.coerceAtLeast(0),
+            player.duration.takeIf { it > 0 } ?: 0L
+        )
+    }
+
+    /** Persist queue, current song and position for the next app launch. */
+    private fun saveSession(player: Player, force: Boolean = false) {
+        if (player.mediaItemCount == 0) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastSessionSaveAt < 1_500) return
+        lastSessionSaveAt = now
+        val ids = (0 until player.mediaItemCount).mapNotNull {
+            player.getMediaItemAt(it).mediaId.toLongOrNull()
+        }
+        if (ids.isEmpty()) return
+        sessionPrefs.edit()
+            .putString("queue_ids", ids.joinToString(","))
+            .putLong("current_song_id", player.currentMediaItem?.mediaId?.toLongOrNull() ?: -1L)
+            .putInt("queue_index", player.currentMediaItemIndex)
+            .putLong("position_ms", player.currentPosition.coerceAtLeast(0))
+            .putBoolean("shuffle", player.shuffleModeEnabled)
+            .putInt("repeat_mode", player.repeatMode)
+            .putFloat("speed", player.playbackParameters.speed)
+            .apply()
+    }
+
+    fun savedSession(): SavedSession? {
+        val ids = sessionPrefs.getString("queue_ids", null)
+            ?.split(",")?.mapNotNull { it.toLongOrNull() }
+            .orEmpty()
+        if (ids.isEmpty()) return null
+        return SavedSession(
+            queueSongIds = ids,
+            currentSongId = sessionPrefs.getLong("current_song_id", -1L).takeIf { it >= 0 },
+            queueIndex = sessionPrefs.getInt("queue_index", 0),
+            positionMs = sessionPrefs.getLong("position_ms", 0L),
+            shuffle = sessionPrefs.getBoolean("shuffle", false),
+            repeatMode = sessionPrefs.getInt("repeat_mode", Player.REPEAT_MODE_OFF),
+            speed = sessionPrefs.getFloat("speed", 1f)
+        )
+    }
+
+    /**
+     * Restore the previous session paused at the saved position, so the mini
+     * player shows the last song and pressing play resumes exactly there.
+     * Returns false when the controller is not connected yet.
+     */
+    fun restoreSession(songs: List<Song>, session: SavedSession): Boolean {
+        val c = controller ?: return false
+        if (songs.isEmpty() || c.mediaItemCount > 0) return false
+        val index = songs.indexOfFirst { it.id == session.currentSongId }
+            .takeIf { it >= 0 }
+            ?: session.queueIndex.coerceIn(songs.indices)
+        restoring = true
+        lastRecordedSongId = songs[index].id
+        c.shuffleModeEnabled = session.shuffle
+        c.repeatMode = session.repeatMode
+        c.playbackParameters = PlaybackParameters(session.speed.coerceIn(0.5f, 2f))
+        c.setMediaItems(songs.map { it.toMediaItem() }, index, session.positionMs)
+        c.prepare()
+        c.pause()
+        refresh(c)
+        return true
+    }
+
+    private fun refresh(player: Player) {
+        val item = player.currentMediaItem
+        val meta = item?.mediaMetadata
+        val queue = (0 until player.mediaItemCount).map { i ->
+            val mi = player.getMediaItemAt(i)
+            QueueItem(
+                songId = mi.mediaId.toLongOrNull() ?: -1L,
+                title = mi.mediaMetadata.title?.toString() ?: "Unknown title",
+                artist = mi.mediaMetadata.artist?.toString() ?: "Unknown artist",
+                artUri = mi.mediaMetadata.artworkUri
+            )
+        }
+        _state.value = _state.value.copy(
+            connected = true,
+            currentSongId = item?.mediaId?.toLongOrNull(),
+            title = meta?.title?.toString() ?: "",
+            artist = meta?.artist?.toString() ?: "",
+            album = meta?.albumTitle?.toString() ?: "",
+            artUri = meta?.artworkUri,
+            isPlaying = player.isPlaying,
+            isBuffering = player.playbackState == Player.STATE_BUFFERING,
+            positionMs = player.currentPosition.coerceAtLeast(0),
+            durationMs = player.duration.takeIf { it > 0 } ?: 0L,
+            shuffle = player.shuffleModeEnabled,
+            repeatMode = player.repeatMode,
+            queue = queue,
+            queueIndex = player.currentMediaItemIndex,
+            speed = player.playbackParameters.speed
+        )
+        // Keep the home-screen widgets in step, but only redraw them when
+        // something they display actually changed.
+        val title = _state.value.title
+        val artist = _state.value.artist
+        val artUri = _state.value.artUri
+        // playWhenReady, not isPlaying: during buffering isPlaying is false
+        // even though the user pressed play, which made the widget icon lag
+        // or show the wrong sign.
+        val playing = player.playWhenReady &&
+            player.playbackState != Player.STATE_ENDED
+        val key = "$title|$artist|$artUri|$playing"
+        if (key != lastWidgetKey) {
+            lastWidgetKey = key
+            LocalWaveWidgets.update(context, title, artist, artUri, playing)
+        }
+        if (player.mediaItemCount > 0) {
+            saveSession(player, force = !player.isPlaying)
+            // Only record the position when genuinely paused or ended.
+            // Reporting during buffering (position briefly 0 after tapping
+            // a song) used to erase that song's saved resume position.
+            if (player.playbackState == Player.STATE_ENDED ||
+                (player.playbackState == Player.STATE_READY && !player.playWhenReady)
+            ) {
+                reportPosition(player)
+            }
+        }
+    }
+
+    private fun Song.toMediaItem(): MediaItem {
+        val extras = Bundle().apply { putLong("songId", id) }
+        return MediaItem.Builder()
+            .setMediaId(id.toString())
+            .setUri(uri)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setArtist(artist)
+                    .setAlbumTitle(album)
+                    .setArtworkUri(albumArtUri)
+                    .setTrackNumber(if (track > 0) track else null)
+                    .setExtras(extras)
+                    .build()
+            )
+            .build()
+    }
+
+    /** Play [songs] as the new queue, starting at [startIndex]. */
+    fun playSongs(
+        songs: List<Song>,
+        startIndex: Int = 0,
+        shuffle: Boolean = false,
+        startPositionMs: Long = 0L
+    ) {
+        val c = controller ?: return
+        if (songs.isEmpty()) return
+        // Save the outgoing song's exact position before switching, so it
+        // resumes there later even if it drops out of Continue listening.
+        if (c.mediaItemCount > 0) reportPosition(c)
+        val items = songs.map { it.toMediaItem() }
+        val start = if (shuffle) songs.indices.random() else startIndex.coerceIn(songs.indices)
+        lastRecordedSongId = null
+        c.shuffleModeEnabled = shuffle
+        c.setMediaItems(items, start, if (shuffle) 0L else startPositionMs.coerceAtLeast(0))
+        c.prepare()
+        c.play()
+        refresh(c)
+    }
+
+    fun playQueueIndex(index: Int) {
+        val c = controller ?: return
+        if (index in 0 until c.mediaItemCount) {
+            c.seekTo(index, 0L)
+            c.play()
+        }
+    }
+
+    /** Insert right after the current track. */
+    fun playNext(song: Song) {
+        val c = controller ?: return
+        if (c.mediaItemCount == 0) {
+            playSongs(listOf(song)); return
+        }
+        c.addMediaItem((c.currentMediaItemIndex + 1).coerceAtMost(c.mediaItemCount), song.toMediaItem())
+        refresh(c)
+    }
+
+    fun addToQueue(song: Song) {
+        val c = controller ?: return
+        if (c.mediaItemCount == 0) {
+            playSongs(listOf(song)); return
+        }
+        c.addMediaItem(song.toMediaItem())
+        refresh(c)
+    }
+
+    fun removeFromQueue(index: Int) {
+        val c = controller ?: return
+        if (index in 0 until c.mediaItemCount) {
+            c.removeMediaItem(index)
+            refresh(c)
+        }
+    }
+
+    fun moveInQueue(from: Int, to: Int) {
+        val c = controller ?: return
+        if (from in 0 until c.mediaItemCount && to in 0 until c.mediaItemCount) {
+            c.moveMediaItem(from, to)
+            refresh(c)
+        }
+    }
+
+    fun clearQueueKeepingCurrent() {
+        val c = controller ?: return
+        val current = c.currentMediaItemIndex
+        // Remove everything after, then everything before the current track.
+        if (c.mediaItemCount > current + 1) c.removeMediaItems(current + 1, c.mediaItemCount)
+        if (current > 0) c.removeMediaItems(0, current)
+        refresh(c)
+    }
+
+    fun togglePlayPause() {
+        val c = controller ?: return
+        if (c.isPlaying) c.pause() else {
+            if (c.playbackState == Player.STATE_ENDED) c.seekTo(0L)
+            c.play()
+        }
+        refresh(c)
+    }
+
+    fun next() {
+        controller?.let {
+            if (it.mediaItemCount > 0) reportPosition(it)
+            it.seekToNextMediaItem()
+        }
+    }
+    fun previous() {
+        controller?.let {
+            if (it.mediaItemCount > 0) reportPosition(it)
+            // Standard behaviour: restart the track if we are well into it.
+            if (it.currentPosition > 3000 || !it.hasPreviousMediaItem()) it.seekTo(0L)
+            else it.seekToPreviousMediaItem()
+        }
+    }
+
+    fun seekTo(positionMs: Long) {
+        controller?.seekTo(positionMs.coerceAtLeast(0))
+        _state.value = _state.value.copy(positionMs = positionMs.coerceAtLeast(0))
+    }
+
+    /** Jump forward/backward by [deltaMs] (double-tap seek), clamped to the track. */
+    fun seekBy(deltaMs: Long) {
+        val c = controller ?: return
+        val target = seekTarget(c.currentPosition, deltaMs, c.duration)
+        c.seekTo(target)
+        _state.value = _state.value.copy(positionMs = target)
+    }
+
+    fun toggleShuffle() {
+        val c = controller ?: return
+        c.shuffleModeEnabled = !c.shuffleModeEnabled
+        refresh(c)
+    }
+
+    fun cycleRepeat() {
+        val c = controller ?: return
+        c.repeatMode = when (c.repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+        refresh(c)
+    }
+
+    fun setSpeed(speed: Float) {
+        val c = controller ?: return
+        c.playbackParameters = PlaybackParameters(speed.coerceIn(0.5f, 2f))
+        refresh(c)
+    }
+
+    /** Pause playback after [minutes]; null cancels. */
+    fun setSleepTimer(minutes: Int?) {
+        sleepJob?.cancel()
+        sleepJob = null
+        if (minutes == null) {
+            _state.value = _state.value.copy(sleepRemainingSec = null)
+            return
+        }
+        val totalSec = minutes * 60L
+        _state.value = _state.value.copy(sleepRemainingSec = totalSec)
+        sleepJob = scope.launch {
+            var remaining = totalSec
+            while (remaining > 0) {
+                delay(1000)
+                remaining--
+                _state.value = _state.value.copy(sleepRemainingSec = remaining)
+            }
+            controller?.pause()
+            _state.value = _state.value.copy(sleepRemainingSec = null)
+        }
+    }
+}

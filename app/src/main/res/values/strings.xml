@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">Music</string>
+    <string name="widget_large_label">Music player</string>
+    <string name="widget_large_description">Current song with previous, play/pause and next controls</string>
+    <string name="widget_compact_label">Music compact</string>
+    <string name="widget_compact_description">Compact music controls for your home screen</string>
+    <string name="widget_2x1_label">Music small 2×1</string>
+    <string name="widget_2x1_description">Small 2 by 1 music widget with play, pause and skip controls</string>
+</resources>

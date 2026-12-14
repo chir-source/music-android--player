@@ -1,0 +1,381 @@
+package com.localwave.player.widget
+
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.widget.RemoteViews
+import androidx.media3.common.Player
+import com.localwave.player.MainActivity
+import com.localwave.player.R
+import com.localwave.player.playback.PlayerService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
+/**
+ * Home-screen widgets.
+ *
+ * Two sizes are offered in the widget picker: a large player card and a
+ * compact bar. Both show the current song with previous / play-pause / next
+ * controls, and tapping the artwork or text opens the app.
+ *
+ * The last known playback state is kept in SharedPreferences so a widget can
+ * redraw itself after a reboot or launcher restart without the app running.
+ * Button taps drive [PlayerService]'s player directly in-process, the same
+ * route the notification and headset buttons use.
+ */
+object LocalWaveWidgets {
+
+    const val ACTION_PLAY_PAUSE = "com.localwave.player.widget.PLAY_PAUSE"
+    const val ACTION_NEXT = "com.localwave.player.widget.NEXT"
+    const val ACTION_PREVIOUS = "com.localwave.player.widget.PREVIOUS"
+    const val ACTION_HEART = "com.localwave.player.widget.HEART"
+    const val ACTION_SHUFFLE = "com.localwave.player.widget.SHUFFLE"
+    const val ACTION_REPEAT = "com.localwave.player.widget.REPEAT"
+
+    private const val PREFS = "localwave_widget"
+    private const val KEY_TITLE = "title"
+    private const val KEY_ARTIST = "artist"
+    private const val KEY_ART_URI = "art_uri"
+    private const val KEY_PLAYING = "playing"
+    private const val KEY_POSITION = "position_ms"
+    private const val KEY_DURATION = "duration_ms"
+    private const val KEY_SONG_ID = "song_id"
+    private const val KEY_LIKED = "liked"
+    private const val KEY_SHUFFLE = "shuffle"
+    private const val KEY_REPEAT = "repeat_mode"
+
+    /** Called by the player whenever the track or play state changes. */
+    fun update(
+        context: Context, title: String, artist: String, artUri: Uri?,
+        isPlaying: Boolean, positionMs: Long = -1L, durationMs: Long = -1L,
+        songId: Long = -1L, liked: Boolean = false,
+        shuffle: Boolean = false, repeatMode: Int = 0
+    ) {
+        val editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_TITLE, title)
+            .putString(KEY_ARTIST, artist)
+            .putString(KEY_ART_URI, artUri?.toString())
+            .putBoolean(KEY_PLAYING, isPlaying)
+            .putLong(KEY_SONG_ID, songId)
+            .putBoolean(KEY_LIKED, liked)
+            .putBoolean(KEY_SHUFFLE, shuffle)
+            .putInt(KEY_REPEAT, repeatMode)
+        if (positionMs >= 0) editor.putLong(KEY_POSITION, positionMs)
+        if (durationMs >= 0) editor.putLong(KEY_DURATION, durationMs)
+        editor.apply()
+        refreshAll(context)
+    }
+
+    /** Progress-only redraw, called once a second while playing. */
+    fun updateProgress(context: Context, positionMs: Long, durationMs: Long) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putLong(KEY_POSITION, positionMs)
+            .putLong(KEY_DURATION, durationMs)
+            .apply()
+        refreshAll(context)
+    }
+
+    fun currentSongId(context: Context): Long =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getLong(KEY_SONG_ID, -1L)
+
+    fun setLiked(context: Context, liked: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_LIKED, liked)
+            .apply()
+        refreshAll(context)
+    }
+
+    /** Mark playback as stopped (e.g. the service was destroyed). */
+    fun setPlaying(context: Context, isPlaying: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_PLAYING, isPlaying)
+            .apply()
+        refreshAll(context)
+    }
+
+    fun refreshAll(context: Context) {
+        val manager = AppWidgetManager.getInstance(context)
+        for ((provider, layout) in PROVIDERS) {
+            val ids = manager.getAppWidgetIds(ComponentName(context, provider))
+            for (id in ids) {
+                manager.updateAppWidget(id, buildViews(context, layout))
+            }
+        }
+    }
+
+    fun buildViews(context: Context, layoutId: Int): RemoteViews {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val title = prefs.getString(KEY_TITLE, "").orEmpty()
+        val artist = prefs.getString(KEY_ARTIST, "").orEmpty()
+        val artUri = prefs.getString(KEY_ART_URI, null)?.let { Uri.parse(it) }
+        val playing = prefs.getBoolean(KEY_PLAYING, false)
+        val positionMs = prefs.getLong(KEY_POSITION, 0L)
+        val durationMs = prefs.getLong(KEY_DURATION, 0L)
+        val liked = prefs.getBoolean(KEY_LIKED, false)
+        val shuffle = prefs.getBoolean(KEY_SHUFFLE, false)
+        val repeatMode = prefs.getInt(KEY_REPEAT, 0)
+
+        val views = RemoteViews(context.packageName, layoutId)
+        views.setTextViewText(
+            R.id.widget_title,
+            title.ifBlank { "Music" }
+        )
+        views.setTextViewText(
+            R.id.widget_artist,
+            when {
+                artist.isNotBlank() -> artist
+                title.isBlank() -> "Tap to open your music"
+                else -> "Unknown artist"
+            }
+        )
+        views.setImageViewResource(
+            R.id.widget_play_pause,
+            if (playing) R.drawable.ic_widget_pause_dark
+            else R.drawable.ic_widget_play_dark
+        )
+        views.setContentDescription(
+            R.id.widget_play_pause,
+            if (playing) "Pause" else "Play"
+        )
+
+        // Progress bar + times (layouts without them ignore these).
+        val progress = if (durationMs > 0) {
+            ((positionMs * 1000L) / durationMs).toInt().coerceIn(0, 1000)
+        } else 0
+        views.setProgressBar(R.id.widget_progress, 1000, progress, false)
+        views.setTextViewText(R.id.widget_elapsed, formatMs(positionMs))
+        views.setTextViewText(R.id.widget_total, formatMs(durationMs))
+        // Shuffle/repeat state must be visible, otherwise the buttons
+        // look dead: green when on, grey when off, badge for repeat-one.
+        views.setInt(
+            R.id.widget_shuffle, "setColorFilter",
+            if (shuffle) 0xFF1DB954.toInt() else 0xFFD1D5DB.toInt()
+        )
+        views.setImageViewResource(
+            R.id.widget_repeat,
+            if (repeatMode == Player.REPEAT_MODE_ONE)
+                R.drawable.ic_widget_repeat_one
+            else R.drawable.ic_widget_repeat
+        )
+        views.setInt(
+            R.id.widget_repeat, "setColorFilter",
+            if (repeatMode != Player.REPEAT_MODE_OFF)
+                0xFF1DB954.toInt() else 0xFFD1D5DB.toInt()
+        )
+        views.setImageViewResource(
+            R.id.widget_heart,
+            if (liked) R.drawable.ic_widget_heart
+            else R.drawable.ic_widget_heart_outline
+        )
+
+        val art = artUri?.let { decodeArtwork(context, it) }
+        if (art != null) {
+            views.setImageViewBitmap(R.id.widget_art, art)
+        } else {
+            views.setImageViewResource(R.id.widget_art, R.drawable.widget_placeholder)
+        }
+
+        val openApp = PendingIntent.getActivity(
+            context, 0,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        views.setOnClickPendingIntent(R.id.widget_open, openApp)
+        // Explicit broadcast pending intents to our own receiver, which
+        // drives the running PlayerService directly in-process. (The
+        // support-library media-button PendingIntent sent
+        // ACTION_MEDIA_BUTTON to the service; Media3's onStartCommand
+        // does not recognise that action, so every tap was dropped.)
+        views.setOnClickPendingIntent(
+            R.id.widget_previous, actionIntent(context, ACTION_PREVIOUS, 1)
+        )
+        views.setOnClickPendingIntent(
+            R.id.widget_play_pause, actionIntent(context, ACTION_PLAY_PAUSE, 2)
+        )
+        views.setOnClickPendingIntent(
+            R.id.widget_next, actionIntent(context, ACTION_NEXT, 3)
+        )
+        // Heart / shuffle / repeat go through the same receiver.
+        views.setOnClickPendingIntent(
+            R.id.widget_heart, actionIntent(context, ACTION_HEART, 4)
+        )
+        views.setOnClickPendingIntent(
+            R.id.widget_shuffle, actionIntent(context, ACTION_SHUFFLE, 5)
+        )
+        views.setOnClickPendingIntent(
+            R.id.widget_repeat, actionIntent(context, ACTION_REPEAT, 6)
+        )
+        return views
+    }
+
+    private fun formatMs(ms: Long): String {
+        val totalSec = (ms / 1000L).coerceAtLeast(0L)
+        return "%d:%02d".format(totalSec / 60, totalSec % 60)
+    }
+
+    private fun actionIntent(context: Context, action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(context, LocalWaveWidgetProvider::class.java).apply {
+            this.action = action
+        }
+        return PendingIntent.getBroadcast(
+            context, requestCode, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    /** Decode album art downscaled for a widget; null when unavailable. */
+    private fun decodeArtwork(context: Context, uri: Uri): Bitmap? = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, bounds)
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / sample > 256 || bounds.outHeight / sample > 256) sample *= 2
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, options)
+        }
+    }.getOrNull()
+
+    private val PROVIDERS: List<Pair<Class<out AppWidgetProvider>, Int>> = listOf(
+        LocalWaveWidgetProvider::class.java to R.layout.widget_localwave,
+        LocalWaveCompactWidgetProvider::class.java to R.layout.widget_localwave_compact,
+        LocalWaveTwoByOneWidgetProvider::class.java to R.layout.widget_localwave_2x1
+    )
+}
+
+/** Shared behaviour for both widget sizes. */
+abstract class BaseLocalWaveWidgetProvider(
+    private val layoutId: Int
+) : AppWidgetProvider() {
+
+    override fun onUpdate(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetIds: IntArray
+    ) {
+        for (id in appWidgetIds) {
+            appWidgetManager.updateAppWidget(id, LocalWaveWidgets.buildViews(context, layoutId))
+        }
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+        val action = intent.action ?: return
+
+        if (action == LocalWaveWidgets.ACTION_HEART) {
+            // Toggle Liked for the current song; no player needed.
+            val songId = LocalWaveWidgets.currentSongId(context)
+            if (songId > 0) {
+                val pending = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    val dao = com.localwave.player.data.AppDatabase
+                        .get(context).musicDao()
+                    val liked = dao.isFavorite(songId)
+                    if (liked) dao.removeFavorite(songId)
+                    else dao.addFavorite(
+                        com.localwave.player.data.FavoriteEntity(songId)
+                    )
+                    LocalWaveWidgets.setLiked(context, !liked)
+                    pending.finish()
+                }
+            }
+            return
+        }
+
+        val known = action == LocalWaveWidgets.ACTION_PLAY_PAUSE ||
+            action == LocalWaveWidgets.ACTION_NEXT ||
+            action == LocalWaveWidgets.ACTION_PREVIOUS ||
+            action == LocalWaveWidgets.ACTION_SHUFFLE ||
+            action == LocalWaveWidgets.ACTION_REPEAT
+        if (!known) return
+
+        // Drive the running service's player directly, in-process.
+        // No controller connection, no media-button routing: the tap
+        // applies immediately and the service listener redraws widgets.
+        val player = PlayerService.instance?.player
+        if (player == null || player.mediaItemCount == 0) {
+            // Nothing loaded (app not opened since boot / service dead):
+            // open the app so the user can pick a song.
+            context.startActivity(
+                Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+            )
+            return
+        }
+
+        when (action) {
+            LocalWaveWidgets.ACTION_PLAY_PAUSE -> {
+                val playing = player.playWhenReady &&
+                    player.playbackState != Player.STATE_ENDED
+                // Flip the icon at once so the tap visibly registers.
+                LocalWaveWidgets.setPlaying(context, !playing)
+                if (playing) player.pause() else {
+                    if (player.playbackState == Player.STATE_ENDED) {
+                        player.seekTo(0L)
+                    }
+                    player.play()
+                }
+            }
+            LocalWaveWidgets.ACTION_NEXT -> player.seekToNextMediaItem()
+            LocalWaveWidgets.ACTION_PREVIOUS -> {
+                if (player.currentPosition > 3000) player.seekTo(0L)
+                else player.seekToPreviousMediaItem()
+            }
+            LocalWaveWidgets.ACTION_SHUFFLE ->
+                player.shuffleModeEnabled = !player.shuffleModeEnabled
+            LocalWaveWidgets.ACTION_REPEAT -> {
+                player.repeatMode = when (player.repeatMode) {
+                    Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                    Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                    else -> Player.REPEAT_MODE_OFF
+                }
+            }
+        }
+        // Redraw from the player's real state right away; the service
+        // listener keeps it in step afterwards.
+        val item = player.currentMediaItem
+        val songId = item?.mediaId?.toLongOrNull() ?: -1L
+        LocalWaveWidgets.update(
+            context,
+            title = item?.mediaMetadata?.title?.toString().orEmpty(),
+            artist = item?.mediaMetadata?.artist?.toString().orEmpty(),
+            artUri = item?.mediaMetadata?.artworkUri,
+            isPlaying = player.playWhenReady &&
+                player.playbackState != Player.STATE_ENDED,
+            positionMs = player.currentPosition.coerceAtLeast(0),
+            durationMs = player.duration.takeIf { it > 0 } ?: 0L,
+            songId = songId,
+            liked = songId > 0 && com.localwave.player.data.AppDatabase
+                .get(context).musicDao().isFavorite(songId),
+            shuffle = player.shuffleModeEnabled,
+            repeatMode = player.repeatMode
+        )
+    }
+}
+
+/** Large player card widget (about 4×2 cells). */
+class LocalWaveWidgetProvider :
+    BaseLocalWaveWidgetProvider(R.layout.widget_localwave)
+
+/** Compact player bar widget (about 4×1 cells). */
+class LocalWaveCompactWidgetProvider :
+    BaseLocalWaveWidgetProvider(R.layout.widget_localwave_compact)
+
+/** Small widget (2×1 cells): art, title and controls in a row. */
+class LocalWaveTwoByOneWidgetProvider :
+    BaseLocalWaveWidgetProvider(R.layout.widget_localwave_2x1)

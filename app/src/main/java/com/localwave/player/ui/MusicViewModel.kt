@@ -1,0 +1,374 @@
+package com.localwave.player.ui
+
+import android.app.Application
+import android.content.Context
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.localwave.player.data.Album
+import com.localwave.player.data.AppDatabase
+import com.localwave.player.data.Artist
+import com.localwave.player.data.FavoriteEntity
+import com.localwave.player.data.Folder
+import com.localwave.player.data.MusicRepository
+import com.localwave.player.data.PlaylistEntity
+import com.localwave.player.data.PlaylistSongEntity
+import com.localwave.player.data.Song
+import com.localwave.player.data.SortOrder
+import com.localwave.player.data.ThemeMode
+import com.localwave.player.playback.PlayerController
+import com.localwave.player.util.resumablePosition
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+/** A partially played song that can be resumed where it was paused. */
+data class ContinueItem(
+    val song: Song,
+    val positionMs: Long,
+    val durationMs: Long
+)
+
+data class PlaylistUi(
+    val id: Long,
+    val name: String,
+    val songs: List<Song>
+)
+
+class MusicViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val prefs = app.getSharedPreferences("localwave_settings", Context.MODE_PRIVATE)
+    private val repository = MusicRepository(app)
+    private val dao = AppDatabase.get(app).musicDao()
+
+    val player = PlayerController(app)
+
+    private val _songs = MutableStateFlow<List<Song>>(emptyList())
+    val songs: StateFlow<List<Song>> = _songs.asStateFlow()
+
+    private val _loading = MutableStateFlow(false)
+    val loading: StateFlow<Boolean> = _loading.asStateFlow()
+
+    private val _loadedOnce = MutableStateFlow(false)
+    val loadedOnce: StateFlow<Boolean> = _loadedOnce.asStateFlow()
+
+    private val _sortOrder = MutableStateFlow(
+        runCatching { SortOrder.valueOf(prefs.getString("sort", SortOrder.TITLE.name)!!) }
+            .getOrDefault(SortOrder.TITLE)
+    )
+    val sortOrder: StateFlow<SortOrder> = _sortOrder.asStateFlow()
+
+    private val _themeMode = MutableStateFlow(
+        runCatching { ThemeMode.valueOf(prefs.getString("theme", ThemeMode.SYSTEM.name)!!) }
+            .getOrDefault(ThemeMode.SYSTEM)
+    )
+    val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
+
+    /** Hide voice notes / ringtones shorter than 30 seconds. */
+    private val _hideShort = MutableStateFlow(prefs.getBoolean("hide_short", true))
+    val hideShort: StateFlow<Boolean> = _hideShort.asStateFlow()
+
+    /** Seconds jumped by double-tapping the left/right of the artwork. */
+    private val _doubleTapSeekSec = MutableStateFlow(
+        prefs.getInt("double_tap_seek_sec", 10).takeIf { it in DOUBLE_TAP_SEEK_OPTIONS } ?: 10
+    )
+    val doubleTapSeekSec: StateFlow<Int> = _doubleTapSeekSec.asStateFlow()
+
+    /**
+     * When on, tapping a partially played song resumes it where it was
+     * paused instead of starting from the beginning.
+     */
+    private val _resumePosition = MutableStateFlow(prefs.getBoolean("resume_position", true))
+    val resumePosition: StateFlow<Boolean> = _resumePosition.asStateFlow()
+
+    private val _nextResume = MutableStateFlow(prefs.getBoolean("next_resume", true))
+    val nextResume: StateFlow<Boolean> = _nextResume.asStateFlow()
+
+    private val favoritesFlow = dao.observeFavorites()
+    private val statsFlow = dao.observePlayStats()
+    private val positionsFlow = dao.observePlaybackPositions()
+
+    /**
+     * Every partially played song, most recent first. Positions are stored
+     * per song with no count limit, so any song resumes where it was paused;
+     * Continue listening simply shows them most-recent-first.
+     */
+    val continueListening: StateFlow<List<ContinueItem>> =
+        combine(_songs, positionsFlow) { songs, positions ->
+            val byId = songs.associateBy { it.id }
+            positions.sortedByDescending { it.updatedAt }
+                .mapNotNull { pos ->
+                    byId[pos.songId]?.let { song ->
+                        ContinueItem(
+                            song = song,
+                            positionMs = pos.positionMs,
+                            durationMs = if (pos.durationMs > 0) pos.durationMs else song.durationMs
+                        )
+                    }
+                }
+                .take(50)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val favoriteIds: StateFlow<Set<Long>> = favoritesFlow
+        .combine(_songs) { favs, _ -> favs.map { it.songId }.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
+    val favoriteSongs: StateFlow<List<Song>> =
+        combine(_songs, favoritesFlow) { songs, favs ->
+            val byId = songs.associateBy { it.id }
+            favs.mapNotNull { byId[it.songId] }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val recentlyPlayed: StateFlow<List<Song>> =
+        combine(_songs, statsFlow) { songs, stats ->
+            val byId = songs.associateBy { it.id }
+            stats.filter { it.lastPlayedAt > 0 }
+                .sortedByDescending { it.lastPlayedAt }
+                .mapNotNull { byId[it.songId] }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val mostPlayed: StateFlow<List<Song>> =
+        combine(_songs, statsFlow) { songs, stats ->
+            val byId = songs.associateBy { it.id }
+            stats.filter { it.playCount > 0 }
+                .sortedByDescending { it.playCount }
+                .mapNotNull { byId[it.songId] }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val playCounts: StateFlow<Map<Long, Int>> = statsFlow
+        .combine(_songs) { stats, _ -> stats.associate { it.songId to it.playCount } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    val playlists: StateFlow<List<PlaylistUi>> =
+        combine(_songs, dao.observePlaylists(), dao.observePlaylistSongs()) { songs, lists, entries ->
+            val byId = songs.associateBy { it.id }
+            lists.map { playlist ->
+                PlaylistUi(
+                    id = playlist.id,
+                    name = playlist.name,
+                    songs = entries.filter { it.playlistId == playlist.id }
+                        .sortedBy { it.position }
+                        .mapNotNull { byId[it.songId] }
+                )
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private var sessionRestoreAttempted = false
+
+    init {
+        player.onTrackStarted = { songId ->
+            viewModelScope.launch { dao.recordPlay(songId) }
+        }
+        player.onPositionChanged = { songId, positionMs, durationMs ->
+            viewModelScope.launch { dao.savePlaybackPosition(songId, positionMs, durationMs) }
+        }
+        player.connect()
+        // Restore the previous session once the controller is connected and
+        // the library is loaded (whichever happens last).
+        viewModelScope.launch {
+            player.state.collect { state ->
+                if (state.connected && _songs.value.isNotEmpty()) tryRestoreSession()
+            }
+        }
+    }
+
+    /**
+     * If the app was killed since the last session, bring back its queue,
+     * song and position, paused. Does nothing when playback is already
+     * loaded (e.g. the service kept playing while the app was swiped away).
+     */
+    private fun tryRestoreSession() {
+        if (sessionRestoreAttempted) return
+        if (player.state.value.hasTrack) {
+            sessionRestoreAttempted = true
+            return
+        }
+        val session = player.savedSession() ?: run {
+            sessionRestoreAttempted = true
+            return
+        }
+        val byId = _songs.value.associateBy { it.id }
+        val queue = session.queueSongIds.mapNotNull { byId[it] }
+        if (queue.isEmpty()) {
+            sessionRestoreAttempted = true
+            return
+        }
+        if (player.restoreSession(queue, session)) {
+            sessionRestoreAttempted = true
+        }
+    }
+
+    /**
+     * Play [list] from [index]. When the resume option is on (or [forceResume]
+     * is set, as from Continue listening), a partially played song starts
+     * where it was paused instead of from the beginning.
+     */
+    fun playSongs(
+        list: List<Song>,
+        index: Int,
+        shuffle: Boolean,
+        forceResume: Boolean = false
+    ) {
+        val target = list.getOrNull(index)
+        val startPosition = if (!shuffle && target != null &&
+            (forceResume || _resumePosition.value)
+        ) {
+            val saved = positionsFlow.value.firstOrNull { it.songId == target.id }
+            saved?.let { resumablePosition(it.positionMs, it.durationMs) } ?: 0L
+        } else 0L
+        player.playSongs(list, index, shuffle, startPositionMs = startPosition)
+    }
+
+    fun refreshLibrary() {
+        if (_loading.value) return
+        _loading.value = true
+        viewModelScope.launch {
+            runCatching {
+                repository.loadSongs(if (_hideShort.value) 30_000L else 0L)
+            }.onSuccess {
+                _songs.value = it
+                tryRestoreSession()
+            }
+            _loading.value = false
+            _loadedOnce.value = true
+        }
+    }
+
+    fun songById(id: Long?): Song? = id?.let { wanted -> _songs.value.firstOrNull { it.id == wanted } }
+
+    // ---- Derived groupings -------------------------------------------------
+
+    fun albums(songs: List<Song>): List<Album> =
+        songs.groupBy { it.albumId to it.album }
+            .map { (key, list) ->
+                Album(
+                    id = key.first,
+                    name = key.second,
+                    artist = list.map { it.artist }.distinct().joinToString(", "),
+                    songs = list.sortedWith(compareBy({ it.track }, { it.title.lowercase() }))
+                )
+            }
+            .sortedBy { it.name.lowercase() }
+
+    fun artists(songs: List<Song>): List<Artist> =
+        songs.groupBy { it.artist }
+            .map { (name, list) -> Artist(name, list.sortedBy { it.title.lowercase() }) }
+            .sortedBy { it.name.lowercase() }
+
+    fun folders(songs: List<Song>): List<Folder> =
+        songs.groupBy { it.folder }
+            .map { (name, list) -> Folder(name, list.sortedBy { it.title.lowercase() }) }
+            .sortedBy { it.name.lowercase() }
+
+    fun search(query: String): List<Song> {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return emptyList()
+        return _songs.value.filter {
+            it.title.lowercase().contains(q) ||
+                it.artist.lowercase().contains(q) ||
+                it.album.lowercase().contains(q) ||
+                it.folder.lowercase().contains(q) ||
+                (it.genre?.lowercase()?.contains(q) == true)
+        }
+    }
+
+    // ---- Favourites ---------------------------------------------------------
+
+    fun toggleFavorite(song: Song) {
+        viewModelScope.launch {
+            if (song.id in favoriteIds.value) dao.removeFavorite(song.id)
+            else dao.addFavorite(FavoriteEntity(song.id))
+        }
+    }
+
+    // ---- Playlists ----------------------------------------------------------
+
+    fun createPlaylist(name: String, firstSong: Song? = null) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val id = dao.insertPlaylist(PlaylistEntity(name = clean))
+            if (firstSong != null) {
+                dao.insertPlaylistSong(PlaylistSongEntity(id, firstSong.id, 0))
+            }
+        }
+    }
+
+    fun renamePlaylist(id: Long, name: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch { dao.renamePlaylist(id, name.trim()) }
+    }
+
+    fun deletePlaylist(id: Long) {
+        viewModelScope.launch {
+            dao.deletePlaylistSongs(id)
+            dao.deletePlaylist(id)
+        }
+    }
+
+    fun addToPlaylist(playlistId: Long, song: Song) {
+        viewModelScope.launch {
+            val next = dao.maxPosition(playlistId) + 1
+            dao.insertPlaylistSong(PlaylistSongEntity(playlistId, song.id, next))
+        }
+    }
+
+    fun removeFromPlaylist(playlistId: Long, songId: Long) {
+        viewModelScope.launch { dao.removePlaylistSong(playlistId, songId) }
+    }
+
+    fun moveInPlaylist(playlistId: Long, songs: List<Song>, from: Int, to: Int) {
+        if (from !in songs.indices || to !in songs.indices) return
+        val reordered = songs.toMutableList().apply { add(to, removeAt(from)) }
+        viewModelScope.launch {
+            reordered.forEachIndexed { index, song ->
+                dao.setPlaylistSongPosition(playlistId, song.id, index)
+            }
+        }
+    }
+
+    // ---- Settings -----------------------------------------------------------
+
+    fun setSortOrder(order: SortOrder) {
+        _sortOrder.value = order
+        prefs.edit().putString("sort", order.name).apply()
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        _themeMode.value = mode
+        prefs.edit().putString("theme", mode.name).apply()
+    }
+
+    fun setResumePosition(enabled: Boolean) {
+        _resumePosition.value = enabled
+        prefs.edit().putBoolean("resume_position", enabled).apply()
+    }
+
+    fun setNextResume(enabled: Boolean) {
+        _nextResume.value = enabled
+        prefs.edit().putBoolean("next_resume", enabled).apply()
+    }
+
+    fun setDoubleTapSeekSec(seconds: Int) {
+        if (seconds !in DOUBLE_TAP_SEEK_OPTIONS) return
+        _doubleTapSeekSec.value = seconds
+        prefs.edit().putInt("double_tap_seek_sec", seconds).apply()
+    }
+
+    fun setHideShort(hide: Boolean) {
+        _hideShort.value = hide
+        prefs.edit().putBoolean("hide_short", hide).apply()
+        refreshLibrary()
+    }
+
+    override fun onCleared() {
+        player.release()
+        super.onCleared()
+    }
+}
+
+/** Choices offered for the double-tap seek amount, in seconds. */
+val DOUBLE_TAP_SEEK_OPTIONS = listOf(0, 5, 10, 15, 30)
