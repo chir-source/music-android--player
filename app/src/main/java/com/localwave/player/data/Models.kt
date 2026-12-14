@@ -62,6 +62,18 @@ enum class ThemeMode(val label: String) {
     DARK("Dark")
 }
 
+/** Accent colour themes; DYNAMIC follows the wallpaper on Android 12+. */
+enum class AccentTheme(val label: String) {
+    DYNAMIC("Dynamic"),
+    PURPLE("Purple"),
+    TEAL("Teal"),
+    SUNSET("Sunset"),
+    ROSE("Rose"),
+    OCEAN("Ocean"),
+    FOREST("Forest"),
+    MONO("Mono")
+}
+
 fun List<Song>.sortedBy(order: SortOrder): List<Song> = when (order) {
     SortOrder.TITLE -> sortedBy { it.title.lowercase() }
     SortOrder.ARTIST -> sortedWith(compareBy({ it.artist.lowercase() }, { it.album.lowercase() }, { it.track }, { it.title.lowercase() }))

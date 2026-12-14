@@ -371,6 +371,22 @@ class PlayerController(private val context: Context) {
         }
     }
 
+    /** Apply a drag-reorder: [order] lists original indices in new order. */
+    fun reorderQueue(order: List<Int>) {
+        val c = controller ?: return
+        if (order.size != c.mediaItemCount) return
+        val current = order.toMutableList()
+        for (target in order.indices) {
+            val from = current.indexOf(order[target])
+            if (from != target) {
+                c.moveMediaItem(from, target)
+                val moved = current.removeAt(from)
+                current.add(target, moved)
+            }
+        }
+        refresh(c)
+    }
+
     fun clearQueueKeepingCurrent() {
         val c = controller ?: return
         val current = c.currentMediaItemIndex

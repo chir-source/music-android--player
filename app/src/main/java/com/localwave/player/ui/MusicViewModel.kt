@@ -14,6 +14,7 @@ import com.localwave.player.data.PlaylistEntity
 import com.localwave.player.data.PlaylistSongEntity
 import com.localwave.player.data.Song
 import com.localwave.player.data.SortOrder
+import com.localwave.player.data.AccentTheme
 import com.localwave.player.data.ThemeMode
 import com.localwave.player.playback.PlayerController
 import com.localwave.player.util.resumablePosition
@@ -66,6 +67,13 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             .getOrDefault(ThemeMode.SYSTEM)
     )
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
+
+    private val _accentTheme = MutableStateFlow(
+        runCatching {
+            AccentTheme.valueOf(prefs.getString("accent", AccentTheme.DYNAMIC.name)!!)
+        }.getOrDefault(AccentTheme.DYNAMIC)
+    )
+    val accentTheme: StateFlow<AccentTheme> = _accentTheme.asStateFlow()
 
     /** Hide voice notes / ringtones shorter than 30 seconds. */
     private val _hideShort = MutableStateFlow(prefs.getBoolean("hide_short", true))
@@ -340,6 +348,11 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     fun setThemeMode(mode: ThemeMode) {
         _themeMode.value = mode
         prefs.edit().putString("theme", mode.name).apply()
+    }
+
+    fun setAccentTheme(accent: AccentTheme) {
+        _accentTheme.value = accent
+        prefs.edit().putString("accent", accent.name).apply()
     }
 
     fun setResumePosition(enabled: Boolean) {

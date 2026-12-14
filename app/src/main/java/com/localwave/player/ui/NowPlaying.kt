@@ -6,6 +6,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -29,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.FastForward
@@ -71,10 +74,12 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -82,7 +87,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.media3.common.Player
 import com.localwave.player.data.Song
 import com.localwave.player.playback.PlayerController
@@ -188,7 +195,8 @@ fun NowPlayingScreen(
         Modifier.fillMaxSize().background(
             Brush.verticalGradient(
                 listOf(
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                     MaterialTheme.colorScheme.background
                 )
             )
@@ -216,7 +224,9 @@ fun NowPlayingScreen(
 
             Spacer(Modifier.height(12.dp))
             Box(
-                Modifier.fillMaxWidth(0.92f).aspectRatio(1f)
+                Modifier.fillMaxWidth(0.94f).aspectRatio(1f)
+                    .shadow(24.dp, RoundedCornerShape(32.dp))
+                    .clip(RoundedCornerShape(32.dp))
                     .then(
                         if (doubleTapSeekSec <= 0) Modifier
                         else Modifier.pointerInput(doubleTapSeekSec) {
@@ -236,7 +246,7 @@ fun NowPlayingScreen(
                         }
                     )
             ) {
-                AlbumArt(state.artUri, 600.dp, modifier = Modifier.fillMaxSize(), corner = 24.dp)
+                AlbumArt(state.artUri, 600.dp, modifier = Modifier.fillMaxSize(), corner = 32.dp)
                 androidx.compose.animation.AnimatedVisibility(
                     visible = seekForward != null,
                     enter = fadeIn(),
@@ -314,7 +324,12 @@ fun NowPlayingScreen(
 
             Spacer(Modifier.height(8.dp))
             Row(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth()
+                    .background(
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                        RoundedCornerShape(40.dp)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -365,7 +380,12 @@ fun NowPlayingScreen(
             Spacer(Modifier.height(14.dp))
 
             Row(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth()
+                    .background(
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                        RoundedCornerShape(28.dp)
+                    )
+                    .padding(vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
                 PlayerTool(
@@ -619,43 +639,110 @@ fun QueueScreen(
         if (state.queue.isEmpty()) {
             EmptyState("Queue is empty", "Play a song and the queue will appear here.")
         } else {
+            Text(
+                "Hold and drag a song to rearrange the queue",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+            )
+            // Local order while dragging; committed to the player on release.
+            val order = remember(state.queue) {
+                mutableStateListOf<Int>().apply { addAll(state.queue.indices) }
+            }
+            var draggingPos by remember { mutableStateOf<Int?>(null) }
+            var dragOffsetY by remember { mutableFloatStateOf(0f) }
+            val rowHeightPx = with(androidx.compose.ui.platform.LocalDensity.current) {
+                72.dp.toPx()
+            }
             LazyColumn(Modifier.fillMaxSize()) {
-                itemsIndexed(state.queue, key = { index, item -> "$index-${item.songId}" }) { index, item ->
-                    val isCurrent = index == state.queueIndex
-                    ListItem(
-                        modifier = Modifier.clickable { controller.playQueueIndex(index) },
-                        headlineContent = {
-                            Text(
-                                item.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isCurrent) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurface
+                itemsIndexed(order, key = { _, original -> "q-$original" }) { pos, original ->
+                    val item = state.queue[original]
+                    val isCurrent = original == state.queueIndex
+                    val isDragging = draggingPos == pos
+                    Surface(
+                        tonalElevation = if (isDragging) 8.dp else 0.dp,
+                        color = if (isDragging)
+                            MaterialTheme.colorScheme.surfaceVariant
+                        else MaterialTheme.colorScheme.surface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(72.dp)
+                            .then(
+                                if (isDragging) Modifier.offset {
+                                    IntOffset(0, dragOffsetY.roundToInt())
+                                } else Modifier
                             )
-                        },
-                        supportingContent = {
-                            Text(item.artist, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        },
-                        leadingContent = { AlbumArt(item.artUri, 48.dp) },
-                        trailingContent = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(
-                                    onClick = { controller.moveInQueue(index, index - 1) },
-                                    enabled = index > 0,
-                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(4.dp)
-                                ) { Text("↑") }
-                                TextButton(
-                                    onClick = { controller.moveInQueue(index, index + 1) },
-                                    enabled = index < state.queue.lastIndex,
-                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(4.dp)
-                                ) { Text("↓") }
-                                if (!isCurrent) {
-                                    IconButton(onClick = { controller.removeFromQueue(index) }) {
-                                        Icon(Icons.Filled.Close, contentDescription = "Remove from queue")
+                            .pointerInput(original) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = {
+                                        draggingPos = order.indexOf(original)
+                                        dragOffsetY = 0f
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        dragOffsetY += dragAmount.y
+                                        val from = draggingPos ?: return@detectDragGesturesAfterLongPress
+                                        val target = (from +
+                                            (dragOffsetY / rowHeightPx).roundToInt())
+                                            .coerceIn(0, order.lastIndex)
+                                        if (target != from) {
+                                            val moved = order.removeAt(from)
+                                            order.add(target, moved)
+                                            dragOffsetY -= (target - from) * rowHeightPx
+                                            draggingPos = target
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        draggingPos = null
+                                        dragOffsetY = 0f
+                                        controller.reorderQueue(order.toList())
+                                    },
+                                    onDragCancel = {
+                                        draggingPos = null
+                                        dragOffsetY = 0f
                                     }
+                                )
+                            }
+                            .clickable { controller.playQueueIndex(original) }
+                    ) {
+                        Row(
+                            Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AlbumArt(item.artUri, 48.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    item.title, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = if (isCurrent) FontWeight.Bold
+                                    else FontWeight.Normal,
+                                    color = if (isCurrent)
+                                        MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    item.artist, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (!isCurrent) {
+                                IconButton(onClick = {
+                                    controller.removeFromQueue(original)
+                                }) {
+                                    Icon(Icons.Filled.Close,
+                                        contentDescription = "Remove from queue")
                                 }
                             }
+                            Icon(
+                                Icons.Filled.DragHandle,
+                                contentDescription = "Hold and drag to rearrange",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                    )
+                    }
                 }
             }
         }

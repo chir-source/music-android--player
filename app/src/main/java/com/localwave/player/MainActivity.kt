@@ -116,7 +116,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             val vm: MusicViewModel = viewModel()
             val themeMode by vm.themeMode.collectAsState()
-            LocalWaveTheme(themeMode) {
+            val accentTheme by vm.accentTheme.collectAsState()
+            LocalWaveTheme(themeMode, accentTheme) {
                 LocalWaveApp(vm, pendingExternalUri) { pendingExternalUri = null }
             }
         }
@@ -166,6 +167,7 @@ private fun LocalWaveApp(
     val playlists by vm.playlists.collectAsState()
     val sortOrder by vm.sortOrder.collectAsState()
     val themeMode by vm.themeMode.collectAsState()
+    val accentTheme by vm.accentTheme.collectAsState()
     val hideShort by vm.hideShort.collectAsState()
     val doubleTapSeekSec by vm.doubleTapSeekSec.collectAsState()
     val resumePosition by vm.resumePosition.collectAsState()
@@ -541,6 +543,8 @@ private fun LocalWaveApp(
                         SettingsScreen(
                             themeMode = themeMode,
                             onThemeChange = { vm.setThemeMode(it) },
+                            accentTheme = accentTheme,
+                            onAccentChange = { vm.setAccentTheme(it) },
                             hideShort = hideShort,
                             doubleTapSeekSec = doubleTapSeekSec,
                             onDoubleTapSeekChange = { vm.setDoubleTapSeekSec(it) },

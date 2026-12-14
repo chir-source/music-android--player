@@ -33,7 +33,9 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Album
@@ -910,6 +912,8 @@ fun SearchScreen(
 fun SettingsScreen(
     themeMode: ThemeMode,
     onThemeChange: (ThemeMode) -> Unit,
+    accentTheme: com.localwave.player.data.AccentTheme,
+    onAccentChange: (com.localwave.player.data.AccentTheme) -> Unit,
     hideShort: Boolean,
     onHideShortChange: (Boolean) -> Unit,
     doubleTapSeekSec: Int,
@@ -934,6 +938,44 @@ fun SettingsScreen(
                     RadioButton(selected = themeMode == mode, onClick = { onThemeChange(mode) })
                     Spacer(Modifier.width(8.dp))
                     Text(mode.label)
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Text("Colour theme", style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(com.localwave.player.data.AccentTheme.entries) { accent ->
+                    val dot = when (accent) {
+                        com.localwave.player.data.AccentTheme.DYNAMIC -> Color(0xFF5B3DF0)
+                        com.localwave.player.data.AccentTheme.PURPLE -> Color(0xFF5B3DF0)
+                        com.localwave.player.data.AccentTheme.TEAL -> Color(0xFF00897B)
+                        com.localwave.player.data.AccentTheme.SUNSET -> Color(0xFFE65100)
+                        com.localwave.player.data.AccentTheme.ROSE -> Color(0xFFC2185B)
+                        com.localwave.player.data.AccentTheme.OCEAN -> Color(0xFF0277BD)
+                        com.localwave.player.data.AccentTheme.FOREST -> Color(0xFF2E7D32)
+                        com.localwave.player.data.AccentTheme.MONO -> Color(0xFF37474F)
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.clickable { onAccentChange(accent) }
+                    ) {
+                        Box(
+                            Modifier.size(44.dp)
+                                .background(dot, CircleShape)
+                                .padding(2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (accentTheme == accent) {
+                                Icon(Icons.Filled.Check, contentDescription = "Selected",
+                                    tint = Color.White)
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(accent.label, style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (accentTheme == accent)
+                                FontWeight.Bold else FontWeight.Normal)
+                    }
                 }
             }
             Spacer(Modifier.height(20.dp))
@@ -1020,7 +1062,7 @@ fun SettingsScreen(
             Text("About", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Music 1.3.4 — a full-featured offline music player.\n" +
+                "Music 1.4.0 — a full-featured offline music player.\n" +
                     "$songCount songs in your library.\n\n" +
                     "Plays MP3, FLAC, AAC/M4A, OGG/Opus and WAV files stored on this phone. " +
                     "Background playback, notification and headset controls, playlists, " +
