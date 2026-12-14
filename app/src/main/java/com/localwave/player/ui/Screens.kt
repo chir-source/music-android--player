@@ -1083,7 +1083,7 @@ fun SettingsScreen(
                 Icon(Icons.AutoMirrored.Filled.TrendingUp, contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(8.dp))
-                Text("Tip: long-press the mini player controls are in the full player — tap it to open.")
+                Text("Tip: tap the mini player at the bottom to open the full player with all controls.")
             }
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
