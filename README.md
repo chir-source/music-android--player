@@ -28,10 +28,12 @@ stored on your phone. No account, no streaming, no internet permission.
 - Mini player + full Now Playing screen with seek bar and remaining time
 - **Double-tap seek** like YouTube: double-tap the left side of the artwork
   to go back, the right side to jump forward (Off/5/10/15/30 seconds, in Settings)
-- **Home-screen widgets**: a large player card and a compact bar, both with
-  artwork, song title/artist and previous / play-pause / next controls
+- **Home-screen widgets**: large, compact and 2×1 sizes with a transparent
+  black background, artwork, song title/artist and playback controls
+  (the large widget also has favourite, shuffle and repeat)
 - **Shuffle, repeat off / all / one**, next / previous (restart-track behaviour)
-- **Play queue**: view, jump to, reorder (↑/↓), remove, clear, play-next, add-to-queue
+- **Play queue**: view, jump to, hold and drag to reorder, remove, clear,
+  play-next, add-to-queue
 - **Sleep timer** (5–90 minutes) with live countdown
 - **Playback speed** 0.5×–2×
 - Device **volume slider**, system **equalizer** panel
@@ -53,15 +55,22 @@ stored on your phone. No account, no streaming, no internet permission.
   (uses Android's system delete confirmation)
 
 ### Appearance & settings
-- Material 3 with dynamic colour on Android 12+
+- Material 3 with dynamic colour on Android 12+, plus colour themes
+  (Purple, Teal, Sunset, Rose, Ocean, Forest, Mono) in Settings
 - System / Light / Dark theme, remembered between launches
+- **Open-source licenses** page in Settings → About (MIT for this app,
+  Apache 2.0 for the libraries it uses)
 - Sort order and short-clip filter are remembered too
 
 ## Install the APK
 
-1. Copy `Music-1.4.1-debug.apk` to your phone.
+Download the latest APK from the
+[Releases page](https://github.com/chir-source/music-android--player/releases),
+then:
+
+1. Copy the APK to your phone.
 2. Tap it and allow "Install unknown apps" for your file manager if Android asks.
-3. Open LocalWave and allow access to audio files (and notifications, so the
+3. Open Music and allow access to audio files (and notifications, so the
    playback controls can show).
 4. Your songs appear automatically. If you copy new music later, tap the
    refresh icon to rescan.
@@ -114,7 +123,7 @@ SQLite · Coroutines/Flow
 
 ## Privacy
 
-LocalWave has **no internet permission** and collects nothing. Playlists,
+Music has **no internet permission** and collects nothing. Playlists,
 favourites and play counts live in a local SQLite database on the phone.
 The only permissions are reading audio files, showing the playback
 notification, running the foreground playback service, and opening the
