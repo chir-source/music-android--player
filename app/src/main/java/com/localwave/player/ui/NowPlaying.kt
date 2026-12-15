@@ -6,6 +6,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.clickable
@@ -304,7 +305,7 @@ fun NowPlayingScreen(
             }
 
             Spacer(Modifier.height(10.dp))
-            Slider(
+            ThinSlider(
                 value = (shownPosition.toFloat() / duration).coerceIn(0f, 1f),
                 onValueChange = { scrubbing = it },
                 onValueChangeFinished = {
@@ -469,6 +470,48 @@ private fun PlayerTool(
     }
 }
 
+// Thin slider: narrow 3dp track with a round ring thumb (instead of the
+// default Material 3 vertical-line thumb), used for seek and volume.
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ThinSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    onValueChangeFinished: (() -> Unit)? = null
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val inactive = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f)
+    val surface = MaterialTheme.colorScheme.surface
+    Slider(
+        value = value,
+        onValueChange = onValueChange,
+        onValueChangeFinished = onValueChangeFinished,
+        modifier = modifier,
+        thumb = {
+            Box(
+                Modifier.size(18.dp)
+                    .background(surface, CircleShape)
+                    .border(3.dp, primary, CircleShape)
+            )
+        },
+        track = { state ->
+            val fraction = ((state.value - state.valueRange.start) /
+                (state.valueRange.endInclusive - state.valueRange.start))
+                .coerceIn(0f, 1f)
+            Box(
+                Modifier.fillMaxWidth().height(3.dp)
+                    .background(inactive, RoundedCornerShape(2.dp))
+            ) {
+                Box(
+                    Modifier.fillMaxWidth(fraction).height(3.dp)
+                        .background(primary, RoundedCornerShape(2.dp))
+                )
+            }
+        }
+    )
+}
+
 @Composable
 private fun VolumeRow() {
     val context = LocalContext.current
@@ -480,7 +523,7 @@ private fun VolumeRow() {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Slider(
+        ThinSlider(
             value = volume,
             onValueChange = {
                 volume = it

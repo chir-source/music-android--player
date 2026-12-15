@@ -3,7 +3,7 @@
 A full-featured, completely offline music player for the audio files already
 stored on your phone. No account, no streaming, no internet permission.
 
-**Package:** `com.localwave.player` · **Version:** 1.4.0 · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
+**Package:** `com.localwave.player` · **Version:** 1.4.1 · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
 
 ## Features
 
@@ -59,7 +59,7 @@ stored on your phone. No account, no streaming, no internet permission.
 
 ## Install the APK
 
-1. Copy `Music-1.4.0-debug.apk` to your phone.
+1. Copy `Music-1.4.1-debug.apk` to your phone.
 2. Tap it and allow "Install unknown apps" for your file manager if Android asks.
 3. Open LocalWave and allow access to audio files (and notifications, so the
    playback controls can show).
