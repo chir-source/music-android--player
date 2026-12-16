@@ -1,5 +1,6 @@
 package com.localwave.player
 
+import com.localwave.player.util.artColorTarget
 import com.localwave.player.util.formatDuration
 import com.localwave.player.util.formatSize
 import com.localwave.player.util.parseLrc
@@ -57,5 +58,23 @@ class UtilsTest {
         assertEquals("First line", lines[1].text)
         assertEquals(5250L, lines[2].timeMs)
         assertEquals(20000L, lines[3].timeMs)
+    }
+
+    @Test
+    fun artColorSticksForWholeSong() {
+        val fallback = 0xFF111111.toInt()
+        val songColour = 0xFFCC3333.toInt()
+        val previousColour = 0xFF3366CC.toInt()
+        // Extracted colour wins over fallback and previous song.
+        assertEquals(songColour, artColorTarget(true, songColour, previousColour, fallback))
+        // Reload/recomposition with no fresh extraction: keep last colour,
+        // never flash back to the static theme colour.
+        assertEquals(songColour, artColorTarget(true, null, songColour, fallback))
+        // Next song still extracting: keep previous colour meanwhile.
+        assertEquals(previousColour, artColorTarget(true, null, previousColour, fallback))
+        // Nothing extracted yet: fallback.
+        assertEquals(fallback, artColorTarget(true, null, null, fallback))
+        // Genuinely no cover art: fallback even if a colour was seen before.
+        assertEquals(fallback, artColorTarget(false, songColour, previousColour, fallback))
     }
 }

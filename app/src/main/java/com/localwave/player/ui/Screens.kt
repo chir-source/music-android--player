@@ -138,7 +138,7 @@ fun AlbumArt(
             tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.55f),
             modifier = Modifier.size(size * 0.45f)
         )
-        if (uri != null) {
+        run {
             val bitmap = rememberAlbumArt(uri)
             if (bitmap != null) {
                 Image(
@@ -159,34 +159,61 @@ internal object AlbumArtCache {
 }
 
 @Composable
-internal fun rememberAlbumArt(uri: Uri): Bitmap? {
+internal fun rememberAlbumArt(uri: Uri?): Bitmap? =
+    rememberAlbumArtKeyed(uri).second
+
+/**
+ * Album art for [uri], tagged with the uri it belongs to.
+ *
+ * The tag matters: produceState keeps its previous value while a new
+ * cover loads, so callers that cache per-cover results (the dynamic
+ * background colour) must be able to tell "bitmap for this cover" from
+ * "previous cover's bitmap still showing". The bitmap is only ever
+ * paired with its own key, and a key change never resets it to null
+ * and back, which used to make the background colour flash and revert.
+ */
+@Composable
+internal fun rememberAlbumArtKeyed(uri: Uri?): Pair<String?, Bitmap?> {
     val context = LocalContext.current
-    val key = uri.toString()
-    val state = produceState<Bitmap?>(initialValue = AlbumArtCache.cache.get(key), key) {
-        if (value == null) {
-            value = withContext(Dispatchers.IO) {
-                runCatching {
-                    // Decode bounds first, then a sampled bitmap, so a huge
-                    // embedded cover cannot exhaust memory.
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        BitmapFactory.decodeStream(input, null, bounds)
-                    }
-                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-                        null
-                    } else {
-                        var sample = 1
-                        while (bounds.outWidth / (sample * 2) >= 512 &&
-                            bounds.outHeight / (sample * 2) >= 512
-                        ) sample *= 2
+    val key = uri?.toString()
+    val state = produceState<Pair<String?, Bitmap?>>(
+        initialValue = key to key?.let { AlbumArtCache.cache.get(it) },
+        key
+    ) {
+        if (key == null || uri == null) {
+            value = null to null
+        } else if (value.first != key || value.second == null) {
+            val cached = AlbumArtCache.cache.get(key)
+            if (cached != null) {
+                value = key to cached
+            } else {
+                val decoded = withContext(Dispatchers.IO) {
+                    runCatching {
+                        // Decode bounds first, then a sampled bitmap, so a huge
+                        // embedded cover cannot exhaust memory.
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                         context.contentResolver.openInputStream(uri)?.use { input ->
-                            BitmapFactory.decodeStream(
-                                input, null,
-                                BitmapFactory.Options().apply { inSampleSize = sample }
-                            )
+                            BitmapFactory.decodeStream(input, null, bounds)
                         }
-                    }
-                }.getOrNull()?.also { AlbumArtCache.cache.put(key, it) }
+                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                            null
+                        } else {
+                            var sample = 1
+                            while (bounds.outWidth / (sample * 2) >= 512 &&
+                                bounds.outHeight / (sample * 2) >= 512
+                            ) sample *= 2
+                            context.contentResolver.openInputStream(uri)?.use { input ->
+                                BitmapFactory.decodeStream(
+                                    input, null,
+                                    BitmapFactory.Options().apply { inSampleSize = sample }
+                                )
+                            }
+                        }
+                    }.getOrNull()?.also { AlbumArtCache.cache.put(key, it) }
+                }
+                // Only publish if this is still the cover being asked for;
+                // a slow decode for a skipped song must not overwrite it.
+                if (decoded != null) value = key to decoded
             }
         }
     }
@@ -1136,7 +1163,7 @@ fun SettingsScreen(
             Text("About", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Music 1.5.0 — a full-featured offline music player.\n" +
+                "Music 1.5.1 — a full-featured offline music player.\n" +
                     "$songCount songs in your library.\n\n" +
                     "Plays MP3, FLAC, AAC/M4A, OGG/Opus and WAV files stored on this phone. " +
                     "Background playback, notification and headset controls, playlists, " +

@@ -206,8 +206,8 @@ fun NowPlayingScreen(
         Modifier.fillMaxSize().background(
             Brush.verticalGradient(
                 listOf(
-                    artColor.copy(alpha = 0.55f),
-                    artColor.copy(alpha = 0.28f),
+                    artColor.copy(alpha = 0.70f),
+                    artColor.copy(alpha = 0.40f),
                     MaterialTheme.colorScheme.background
                 )
             )

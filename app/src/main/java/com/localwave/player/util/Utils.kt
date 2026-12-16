@@ -96,3 +96,25 @@ fun resumablePosition(positionMs: Long, durationMs: Long): Long? =
     } else {
         null
     }
+
+/**
+ * Which colour the dynamic player background should target.
+ *
+ * Once a cover colour has been extracted it must stick for the whole
+ * song: a bitmap reload, a recomposition, or the next song still being
+ * extracted must never flash back to the static theme [fallback].
+ * [extracted] is the colour for the current cover, [lastExtracted] the
+ * most recent one from any cover; [fallback] is used only when there
+ * is genuinely no cover art, or nothing has been extracted yet.
+ */
+fun artColorTarget(
+    hasArt: Boolean,
+    extracted: Int?,
+    lastExtracted: Int?,
+    fallback: Int
+): Int = when {
+    !hasArt -> fallback
+    extracted != null -> extracted
+    lastExtracted != null -> lastExtracted
+    else -> fallback
+}

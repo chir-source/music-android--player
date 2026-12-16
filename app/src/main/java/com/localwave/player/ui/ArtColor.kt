@@ -7,10 +7,15 @@ import android.util.LruCache
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
+import com.localwave.player.util.artColorTarget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.max
@@ -32,21 +37,57 @@ private object ArtColorCache {
 
 @Composable
 fun rememberArtColor(uri: Uri?, fallback: Color): Color {
-    val bitmap = if (uri != null) rememberAlbumArt(uri) else null
     val key = uri?.toString()
-    val state = produceState<Color?>(initialValue = null, key, bitmap) {
-        value = when {
-            key == null -> null
-            ArtColorCache.cache.get(key) != null -> Color(ArtColorCache.cache.get(key))
-            bitmap == null -> null
-            else -> withContext(Dispatchers.Default) {
-                runCatching { extractArtColor(bitmap) }.getOrNull()
-                    ?.also { ArtColorCache.cache.put(key, it) }
-                    ?.let { Color(it) }
+    // The bitmap is tagged with the cover it belongs to, so a previous
+    // song's art still showing while the next cover loads can never be
+    // mistaken for the current cover.
+    val (bitmapKey, bitmap) = rememberAlbumArtKeyed(uri)
+
+    // Stable colour state, keyed by cover uri — NOT by bitmap instance.
+    // In 1.5.0 this was a produceState keyed by (uri, bitmap) with a
+    // null initial value: whenever the bitmap instance changed (art
+    // reload/cache refill, mini player <-> full player, metadata
+    // refresh), the producer restarted from null, the background
+    // animated to the art colour and then fell back to the static
+    // theme colour and stayed there. Now an extracted colour is kept
+    // in remembered state and is never reset to null for the same
+    // cover; while the next song extracts, the previous colour is
+    // retained instead of flashing to the theme colour.
+    var colourForKey by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    var lastColour by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(key, bitmapKey, bitmap) {
+        if (key == null) return@LaunchedEffect
+        val cached = ArtColorCache.cache.get(key)
+        when {
+            cached != null -> {
+                colourForKey = key to cached
+                lastColour = cached
+            }
+            bitmap != null && bitmapKey == key -> {
+                val extracted = withContext(Dispatchers.Default) {
+                    runCatching { extractArtColor(bitmap) }.getOrNull()
+                }
+                if (extracted != null) {
+                    ArtColorCache.cache.put(key, extracted)
+                    colourForKey = key to extracted
+                    lastColour = extracted
+                }
+                // Extraction failure keeps the previous colour/fallback;
+                // it must not clear a colour that was already showing.
             }
         }
     }
-    val target = state.value ?: fallback
+
+    val target = Color(
+        artColorTarget(
+            hasArt = key != null,
+            extracted = colourForKey?.takeIf { it.first == key }?.second
+                ?: key?.let { ArtColorCache.cache.get(it) },
+            lastExtracted = lastColour,
+            fallback = fallback.toArgb()
+        )
+    )
     val animated by animateColorAsState(target, tween(durationMillis = 600), label = "artColor")
     return animated
 }
