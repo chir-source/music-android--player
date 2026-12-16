@@ -15,6 +15,7 @@ import com.localwave.player.data.PlaylistSongEntity
 import com.localwave.player.data.Song
 import com.localwave.player.data.SortOrder
 import com.localwave.player.data.AccentTheme
+import com.localwave.player.data.ArtShape
 import com.localwave.player.data.ThemeMode
 import com.localwave.player.playback.PlayerController
 import com.localwave.player.util.resumablePosition
@@ -74,6 +75,14 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         }.getOrDefault(AccentTheme.DYNAMIC)
     )
     val accentTheme: StateFlow<AccentTheme> = _accentTheme.asStateFlow()
+
+    /** Album-art shape in the player (square rounded corners, or round). */
+    private val _artShape = MutableStateFlow(
+        runCatching {
+            ArtShape.valueOf(prefs.getString("art_shape", ArtShape.SQUARE.name)!!)
+        }.getOrDefault(ArtShape.SQUARE)
+    )
+    val artShape: StateFlow<ArtShape> = _artShape.asStateFlow()
 
     /** Hide voice notes / ringtones shorter than 30 seconds. */
     private val _hideShort = MutableStateFlow(prefs.getBoolean("hide_short", true))
@@ -353,6 +362,11 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     fun setAccentTheme(accent: AccentTheme) {
         _accentTheme.value = accent
         prefs.edit().putString("accent", accent.name).apply()
+    }
+
+    fun setArtShape(shape: ArtShape) {
+        _artShape.value = shape
+        prefs.edit().putString("art_shape", shape.name).apply()
     }
 
     fun setResumePosition(enabled: Boolean) {

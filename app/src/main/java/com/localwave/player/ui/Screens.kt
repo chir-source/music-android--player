@@ -9,6 +9,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
@@ -106,11 +111,17 @@ import com.localwave.player.util.formatTotalDuration
 // ---------------------------------------------------------------------------
 
 @Composable
-fun AlbumArt(uri: Uri?, size: Dp, modifier: Modifier = Modifier, corner: Dp = 10.dp) {
+fun AlbumArt(
+    uri: Uri?,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    corner: Dp = 10.dp,
+    round: Boolean = false
+) {
     Box(
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(corner))
+            .clip(if (round) CircleShape else RoundedCornerShape(corner))
             .background(
                 Brush.linearGradient(
                     listOf(
@@ -143,12 +154,12 @@ fun AlbumArt(uri: Uri?, size: Dp, modifier: Modifier = Modifier, corner: Dp = 10
 
 
 /** Small in-memory album-art cache; art is decoded off the main thread. */
-private object AlbumArtCache {
+internal object AlbumArtCache {
     val cache = LruCache<String, Bitmap>(64)
 }
 
 @Composable
-private fun rememberAlbumArt(uri: Uri): Bitmap? {
+internal fun rememberAlbumArt(uri: Uri): Bitmap? {
     val context = LocalContext.current
     val key = uri.toString()
     val state = produceState<Bitmap?>(initialValue = AlbumArtCache.cache.get(key), key) {
@@ -876,6 +887,14 @@ fun SearchScreen(
     onPlay: (List<Song>, Int, Boolean) -> Unit,
     onMenu: (Song) -> Unit
 ) {
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    // Opening Search should put the cursor in the field and raise the
+    // keyboard straight away, without a second tap on the field.
+    LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+        keyboard?.show()
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         OutlinedTextField(
             value = query,
@@ -890,7 +909,9 @@ fun SearchScreen(
                 }
             },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)
+                .focusRequester(focusRequester)
         )
         when {
             query.isBlank() -> EmptyState(
@@ -917,6 +938,8 @@ fun SettingsScreen(
     onThemeChange: (ThemeMode) -> Unit,
     accentTheme: com.localwave.player.data.AccentTheme,
     onAccentChange: (com.localwave.player.data.AccentTheme) -> Unit,
+    artShape: com.localwave.player.data.ArtShape = com.localwave.player.data.ArtShape.SQUARE,
+    onArtShapeChange: (com.localwave.player.data.ArtShape) -> Unit = {},
     hideShort: Boolean,
     onHideShortChange: (Boolean) -> Unit,
     doubleTapSeekSec: Int,
@@ -997,6 +1020,36 @@ fun SettingsScreen(
                             fontWeight = if (accentTheme == accent)
                                 FontWeight.Bold else FontWeight.Normal)
                     }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Text("Player artwork shape", style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold)
+            Text(
+                "Shape of the album cover on the player screen and mini player.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            com.localwave.player.data.ArtShape.entries.forEach { shape ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { onArtShapeChange(shape) }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = artShape == shape,
+                        onClick = { onArtShapeChange(shape) }
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        Modifier.size(28.dp).background(
+                            MaterialTheme.colorScheme.primaryContainer,
+                            if (shape == com.localwave.player.data.ArtShape.ROUND)
+                                CircleShape else RoundedCornerShape(6.dp)
+                        )
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(shape.label)
                 }
             }
             Spacer(Modifier.height(20.dp))
@@ -1083,7 +1136,7 @@ fun SettingsScreen(
             Text("About", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Music 1.4.1 — a full-featured offline music player.\n" +
+                "Music 1.5.0 — a full-featured offline music player.\n" +
                     "$songCount songs in your library.\n\n" +
                     "Plays MP3, FLAC, AAC/M4A, OGG/Opus and WAV files stored on this phone. " +
                     "Background playback, notification and headset controls, playlists, " +

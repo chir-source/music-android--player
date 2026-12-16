@@ -110,12 +110,16 @@ fun MiniPlayer(
     state: PlayerUiState,
     onOpen: () -> Unit,
     onToggle: () -> Unit,
-    onNext: () -> Unit
+    onNext: () -> Unit,
+    artShape: com.localwave.player.data.ArtShape =
+        com.localwave.player.data.ArtShape.SQUARE
 ) {
     if (!state.hasTrack) return
+    val artColor = rememberArtColor(state.artUri, MaterialTheme.colorScheme.primary)
     Surface(
         tonalElevation = 6.dp,
         shadowElevation = 8.dp,
+        color = MaterialTheme.colorScheme.surface.blendToward(artColor, 0.22f),
         modifier = Modifier.fillMaxWidth().clickable { onOpen() }
     ) {
         Column {
@@ -127,7 +131,7 @@ fun MiniPlayer(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AlbumArt(state.artUri, 48.dp)
+                AlbumArt(state.artUri, 48.dp, round = artShape == com.localwave.player.data.ArtShape.ROUND)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(state.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -168,7 +172,9 @@ fun NowPlayingScreen(
     onToggleFavorite: () -> Unit,
     onShare: () -> Unit,
     onEqualizer: () -> Unit,
-    onOpenQueue: () -> Unit
+    onOpenQueue: () -> Unit,
+    artShape: com.localwave.player.data.ArtShape =
+        com.localwave.player.data.ArtShape.SQUARE
 ) {
     var showLyrics by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
@@ -192,12 +198,16 @@ fun NowPlayingScreen(
     val duration = state.durationMs.coerceAtLeast(1L)
     val shownPosition = scrubbing?.let { (it * duration).toLong() } ?: state.positionMs
 
+    // Dynamic background: gradient derived from the cover art colour,
+    // animated between songs; falls back to the theme colour with no art.
+    val artColor = rememberArtColor(state.artUri, MaterialTheme.colorScheme.primary)
+        .withLightnessBounds(0.25f, 0.85f)
     Box(
         Modifier.fillMaxSize().background(
             Brush.verticalGradient(
                 listOf(
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    artColor.copy(alpha = 0.55f),
+                    artColor.copy(alpha = 0.28f),
                     MaterialTheme.colorScheme.background
                 )
             )
@@ -226,8 +236,15 @@ fun NowPlayingScreen(
             Spacer(Modifier.height(12.dp))
             Box(
                 Modifier.fillMaxWidth(0.94f).aspectRatio(1f)
-                    .shadow(24.dp, RoundedCornerShape(32.dp))
-                    .clip(RoundedCornerShape(32.dp))
+                    .shadow(
+                        24.dp,
+                        if (artShape == com.localwave.player.data.ArtShape.ROUND)
+                            CircleShape else RoundedCornerShape(32.dp)
+                    )
+                    .clip(
+                        if (artShape == com.localwave.player.data.ArtShape.ROUND)
+                            CircleShape else RoundedCornerShape(32.dp)
+                    )
                     .then(
                         if (doubleTapSeekSec <= 0) Modifier
                         else Modifier.pointerInput(doubleTapSeekSec) {
@@ -247,7 +264,11 @@ fun NowPlayingScreen(
                         }
                     )
             ) {
-                AlbumArt(state.artUri, 600.dp, modifier = Modifier.fillMaxSize(), corner = 32.dp)
+                AlbumArt(
+                    state.artUri, 600.dp,
+                    modifier = Modifier.fillMaxSize(), corner = 32.dp,
+                    round = artShape == com.localwave.player.data.ArtShape.ROUND
+                )
                 androidx.compose.animation.AnimatedVisibility(
                     visible = seekForward != null,
                     enter = fadeIn(),

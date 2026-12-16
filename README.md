@@ -3,7 +3,7 @@
 A full-featured, completely offline music player for the audio files already
 stored on your phone. No account, no streaming, no internet permission.
 
-**Package:** `com.localwave.player` · **Version:** 1.4.1 · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
+**Package:** `com.localwave.player` · **Version:** 1.5.0 · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
 
 ## Features
 
@@ -15,7 +15,8 @@ stored on your phone. No account, no streaming, no internet permission.
 - Browse by **Songs, Albums (grid), Artists, Folders and Playlists**
 - Album art from embedded covers, with a generated placeholder when a file has none
 - Full-text **search** across title, artist, album, folder and genre
-  (Bengali and other Unicode names work)
+  (Bengali and other Unicode names work); the keyboard opens automatically
+  when you tap the search icon
 - Sort songs by title, artist, album, date added, duration or year
 - Option to hide short clips (voice notes / ringtones under 30 seconds)
 - Pull the latest files in any time with the rescan button
@@ -25,7 +26,9 @@ stored on your phone. No account, no streaming, no internet permission.
 - Notification and lock-screen controls, headset / Bluetooth media buttons
 - Audio-focus handling (pauses for calls, ducks for prompts) and
   pause-on-headphone-unplug
-- Mini player + full Now Playing screen with seek bar and remaining time
+- Mini player + full Now Playing screen with seek bar and remaining time;
+  the Now Playing background and mini player take a **dynamic colour from
+  the song's cover art**, smoothly changing from song to song
 - **Double-tap seek** like YouTube: double-tap the left side of the artwork
   to go back, the right side to jump forward (Off/5/10/15/30 seconds, in Settings)
 - **Home-screen widgets**: large, compact and 2×1 sizes with a transparent
@@ -58,6 +61,8 @@ stored on your phone. No account, no streaming, no internet permission.
 - Material 3 with dynamic colour on Android 12+, plus colour themes
   (Purple, Teal, Sunset, Rose, Ocean, Forest, Mono) in Settings
 - System / Light / Dark theme, remembered between launches
+- **Player artwork shape**: square (rounded corners) or round cover art
+  on the player screen and mini player, in Settings → Appearance
 - **Open-source licenses** page in Settings → About (MIT for this app,
   Apache 2.0 for the libraries it uses)
 - Sort order and short-clip filter are remembered too
@@ -112,6 +117,7 @@ app/src/main/java/com/localwave/player/
 │   ├── Screens.kt           Home, Songs, Albums, Artists, Folders,
 │   │                        Playlists, Search, Settings
 │   ├── NowPlaying.kt        Mini player, full player, lyrics, queue
+│   ├── ArtColor.kt          Cover-art colour extraction for backgrounds
 │   └── Theme.kt             Material 3 / dynamic colour
 └── util/Utils.kt            Duration/size formatting, .lrc parser
 ```

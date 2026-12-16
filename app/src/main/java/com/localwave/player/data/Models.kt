@@ -62,6 +62,12 @@ enum class ThemeMode(val label: String) {
     DARK("Dark")
 }
 
+/** Album-art shape in the player: rounded square (default) or round. */
+enum class ArtShape(val label: String) {
+    SQUARE("Square"),
+    ROUND("Round")
+}
+
 /** Accent colour themes; DYNAMIC follows the wallpaper on Android 12+. */
 enum class AccentTheme(val label: String) {
     DYNAMIC("Dynamic"),

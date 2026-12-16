@@ -168,6 +168,7 @@ private fun LocalWaveApp(
     val sortOrder by vm.sortOrder.collectAsState()
     val themeMode by vm.themeMode.collectAsState()
     val accentTheme by vm.accentTheme.collectAsState()
+    val artShape by vm.artShape.collectAsState()
     val hideShort by vm.hideShort.collectAsState()
     val doubleTapSeekSec by vm.doubleTapSeekSec.collectAsState()
     val resumePosition by vm.resumePosition.collectAsState()
@@ -378,7 +379,8 @@ private fun LocalWaveApp(
                         state = playerState,
                         onOpen = { showNowPlaying = true },
                         onToggle = { vm.player.togglePlayPause() },
-                        onNext = { vm.player.next() }
+                        onNext = { vm.player.next() },
+                        artShape = artShape
                     )
                     NavigationBar {
                         NavigationBarItem(
@@ -448,7 +450,8 @@ private fun LocalWaveApp(
                             else toast("Play a song from your library to share it")
                         },
                         onEqualizer = { openEqualizer() },
-                        onOpenQueue = { showQueue = true }
+                        onOpenQueue = { showQueue = true },
+                        artShape = artShape
                     )
                 }
 
@@ -545,6 +548,8 @@ private fun LocalWaveApp(
                             onThemeChange = { vm.setThemeMode(it) },
                             accentTheme = accentTheme,
                             onAccentChange = { vm.setAccentTheme(it) },
+                            artShape = artShape,
+                            onArtShapeChange = { vm.setArtShape(it) },
                             hideShort = hideShort,
                             doubleTapSeekSec = doubleTapSeekSec,
                             onDoubleTapSeekChange = { vm.setDoubleTapSeekSec(it) },
