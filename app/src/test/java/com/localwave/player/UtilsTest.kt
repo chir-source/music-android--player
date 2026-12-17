@@ -7,6 +7,7 @@ import com.localwave.player.util.artworkSampleSize
 import com.localwave.player.util.artworkSourceKind
 import com.localwave.player.util.artworkTargetBucket
 import com.localwave.player.util.blendArgb
+import com.localwave.player.util.oklabLerpArgb
 import com.localwave.player.util.contrastRatio
 import com.localwave.player.util.hslOf
 import com.localwave.player.util.GestureAxis
@@ -175,6 +176,52 @@ class UtilsTest {
                 assertTrue("hue preserved", minOf(diff, 360f - diff) < 12f)
             }
         }
+    }
+
+    @Test
+    fun oklabColourBlendIsDirectNotMuddy() {
+        val olive = 0xFF6B6B1E.toInt()
+        val magenta = 0xFFB81E6B.toInt()
+        // Endpoints exact, fraction clamped.
+        assertEquals(olive, oklabLerpArgb(olive, magenta, 0f))
+        assertEquals(magenta, oklabLerpArgb(olive, magenta, 1f))
+        assertEquals(magenta, oklabLerpArgb(olive, magenta, 2f))
+        assertEquals(olive, oklabLerpArgb(olive, magenta, -1f))
+        // Midpoint stays clearly coloured (sRGB lerp went muddy
+        // brown/grey, then the vivid boost flashed unrelated hues).
+        val mid = oklabLerpArgb(olive, magenta, 0.5f)
+        assertTrue("midpoint saturation", hslOf(mid)[1] > 0.25f)
+        // Lightness stays between the endpoints (no dark flash).
+        val midLightness = hslOf(mid)[2]
+        assertTrue(
+            midLightness >= minOf(hslOf(olive)[2], hslOf(magenta)[2]) - 0.05f &&
+                midLightness <= maxOf(hslOf(olive)[2], hslOf(magenta)[2]) + 0.05f
+        )
+        // Same colour blends to itself (within rounding); alpha kept.
+        val same = oklabLerpArgb(olive, olive, 0.5f)
+        for (shift in listOf(16, 8, 0)) {
+            assertTrue(
+                kotlin.math.abs(
+                    ((same ushr shift) and 0xFF) - ((olive ushr shift) and 0xFF)
+                ) <= 1
+            )
+        }
+        assertEquals(
+            0xFF, (oklabLerpArgb(olive, magenta, 0.3f) ushr 24) and 0xFF
+        )
+        // Monotonic approach: quarter is nearer olive than three-quarter.
+        fun dist(a: Int, b: Int): Int {
+            var d = 0
+            for (shift in listOf(16, 8, 0)) {
+                val diff = ((a ushr shift) and 0xFF) - ((b ushr shift) and 0xFF)
+                d += diff * diff
+            }
+            return d
+        }
+        assertTrue(
+            dist(oklabLerpArgb(olive, magenta, 0.25f), olive) <
+                dist(oklabLerpArgb(olive, magenta, 0.75f), olive)
+        )
     }
 
     @Test

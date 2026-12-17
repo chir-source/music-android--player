@@ -114,7 +114,12 @@ fun AlbumArt(
     size: Dp,
     modifier: Modifier = Modifier,
     corner: Dp = 10.dp,
-    round: Boolean = false
+    round: Boolean = false,
+    // Previous song's cover, shown only while this song's cover is
+    // still extracting. AnimatedContent creates a fresh AlbumArt for
+    // the incoming song, so without this (and adjacent prefetch) the
+    // placeholder flashed during the slide (1.5.6 recording).
+    holdBitmap: Bitmap? = null
 ) {
     Box(
         modifier = modifier
@@ -137,7 +142,10 @@ fun AlbumArt(
             modifier = Modifier.size(size * 0.45f)
         )
         run {
-            val bitmap = rememberSongArt(artwork, artTargetPx(size))
+            val load = rememberSongArtKeyed(artwork, artTargetPx(size))
+            // Own cover when ready; previous cover only while still
+            // extracting; placeholder only for genuinely no art.
+            val bitmap = load.bitmap ?: if (!load.finished) holdBitmap else null
             if (bitmap != null) {
                 Image(
                     bitmap = bitmap.asImageBitmap(),

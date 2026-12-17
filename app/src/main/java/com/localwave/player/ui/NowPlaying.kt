@@ -168,6 +168,8 @@ fun MiniPlayer(
         com.localwave.player.data.ArtShape.SQUARE
 ) {
     if (!state.hasTrack) return
+    // Previous cover, held while the next extracts (no placeholder).
+    val miniArtLoad = rememberSongArtKeyed(state.artwork, 256)
     val miniDensity = LocalDensity.current
     val currentOnOpen by rememberUpdatedState(onOpen)
     Surface(
@@ -222,16 +224,21 @@ fun MiniPlayer(
                         )
                         (slideInHorizontally(
                             tween(300, easing = FastOutSlowInEasing)
-                        ) { direction * it / 3 } + fadeIn(tween(300))) togetherWith
+                        ) { direction * it / 3 } +
+                            fadeIn(tween(200, delayMillis = 60))) togetherWith
                             (slideOutHorizontally(
                                 tween(300, easing = FastOutSlowInEasing)
-                            ) { -direction * it / 3 } + fadeOut(tween(220)))
+                            ) { -direction * it / 3 } + fadeOut(tween(140)))
                     },
                     label = "miniPlayerSong",
                     modifier = Modifier.weight(1f)
                 ) { slide ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        AlbumArt(slide.artwork, 48.dp, round = artShape == com.localwave.player.data.ArtShape.ROUND)
+                        AlbumArt(
+                            slide.artwork, 48.dp,
+                            round = artShape == com.localwave.player.data.ArtShape.ROUND,
+                            holdBitmap = miniArtLoad.bitmap
+                        )
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(slide.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -244,8 +251,10 @@ fun MiniPlayer(
                     }
                 }
                 IconButton(onClick = onToggle) {
+                    // Buffering must not flip/blank the icon (flicker).
                     Icon(
-                        if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        if (state.isPlaying || state.isBuffering) Icons.Filled.Pause
+                        else Icons.Filled.PlayArrow,
                         contentDescription = if (state.isPlaying) "Pause" else "Play",
                         tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(32.dp)
@@ -289,6 +298,8 @@ fun NowPlayingScreen(
     onPullDrag: (Float) -> Unit = {},
     onPullRelease: suspend (Boolean) -> Unit = {}
 ) {
+    // Previous cover at player bucket, held while the next extracts.
+    val playerArtLoad = rememberSongArtKeyed(state.artwork, 1024)
     var showLyrics by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
     var showSpeed by remember { mutableStateOf(false) }
@@ -448,9 +459,10 @@ fun NowPlayingScreen(
                 Modifier.fillMaxWidth(0.94f).aspectRatio(1f)
                     .graphicsLayer {
                         translationX = artSwipeOffset.value
-                        rotationZ = artSwipeOffset.value / 90f
-                        alpha = 1f - (kotlin.math.abs(artSwipeOffset.value) /
-                            with(density) { 600.dp.toPx() }).coerceIn(0f, 0.35f)
+                        // Gentle tilt only, no alpha fade: fading here
+                        // plus AnimatedContent's own fade double-
+                        // animated the cover and read as flicker/ghost.
+                        rotationZ = artSwipeOffset.value / 240f
                         // While the player expands/minimises the cover
                         // grows from / shrinks toward the mini-player
                         // thumbnail at the bottom.
@@ -657,16 +669,19 @@ fun NowPlayingScreen(
                             state.queue.size, pendingDirection,
                             System.currentTimeMillis() - pendingAtMs
                         )
+                        // Slide only, stable size/clip, no scale (the
+                        // cover appeared to jump/resize) and no long
+                        // crossfade (overlapping ghost covers). The
+                        // outgoing cover fades fast as it leaves; the
+                        // incoming one is opaque almost at once.
                         (slideInHorizontally(
                             tween(330, easing = FastOutSlowInEasing)
                         ) { direction * it } +
-                            fadeIn(tween(330)) +
-                            scaleIn(tween(330, easing = FastOutSlowInEasing), 0.94f)) togetherWith
+                            fadeIn(tween(160, delayMillis = 30))) togetherWith
                             (slideOutHorizontally(
                                 tween(330, easing = FastOutSlowInEasing)
                             ) { -direction * it } +
-                                fadeOut(tween(260)) +
-                                scaleOut(tween(330, easing = FastOutSlowInEasing), 0.94f))
+                                fadeOut(tween(150)))
                     },
                     label = "playerArtwork",
                     modifier = Modifier.fillMaxSize()
@@ -674,7 +689,8 @@ fun NowPlayingScreen(
                     AlbumArt(
                         slide.artwork, 600.dp,
                         modifier = Modifier.fillMaxSize(), corner = 32.dp,
-                        round = artShape == com.localwave.player.data.ArtShape.ROUND
+                        round = artShape == com.localwave.player.data.ArtShape.ROUND,
+                        holdBitmap = playerArtLoad.bitmap
                     )
                 }
                 androidx.compose.animation.AnimatedVisibility(
@@ -721,10 +737,11 @@ fun NowPlayingScreen(
                     transitionSpec = {
                         (slideInVertically(
                             tween(300, easing = FastOutSlowInEasing)
-                        ) { it / 3 } + fadeIn(tween(300))) togetherWith
+                        ) { it / 4 } +
+                            fadeIn(tween(200, delayMillis = 70))) togetherWith
                             (slideOutVertically(
                                 tween(300, easing = FastOutSlowInEasing)
-                            ) { -it / 3 } + fadeOut(tween(200)))
+                            ) { -it / 4 } + fadeOut(tween(130)))
                     },
                     label = "playerTitle",
                     modifier = Modifier.weight(1f)
@@ -803,14 +820,22 @@ fun NowPlayingScreen(
                     modifier = Modifier.size(76.dp),
                     shape = CircleShape
                 ) {
-                    if (state.isBuffering) {
-                        CircularProgressIndicator(Modifier.size(34.dp))
-                    } else {
+                    // Icon never leaves: buffering used to replace it
+                    // with a spinner, so the button went blank on
+                    // every song change. Spinner now rings the icon.
+                    Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            if (state.isPlaying || state.isBuffering) Icons.Filled.Pause
+                            else Icons.Filled.PlayArrow,
                             contentDescription = if (state.isPlaying) "Pause" else "Play",
                             modifier = Modifier.size(42.dp)
                         )
+                        if (state.isBuffering) {
+                            CircularProgressIndicator(
+                                Modifier.size(64.dp),
+                                strokeWidth = 3.dp
+                            )
+                        }
                     }
                 }
                 IconButton(onClick = { markPending(1); controller.next() }) {

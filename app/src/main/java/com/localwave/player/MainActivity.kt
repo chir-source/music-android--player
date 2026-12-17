@@ -102,6 +102,8 @@ import com.localwave.player.ui.DynamicArt
 import com.localwave.player.ui.LocalDynamicArt
 import com.localwave.player.ui.dynamicBackgroundBrush
 import com.localwave.player.ui.dynamicContainerColor
+import com.localwave.player.data.SongArtworkLoader
+import com.localwave.player.ui.prefetchArtColor
 import com.localwave.player.ui.rememberArtColor
 import com.localwave.player.ui.AlbumsScreen
 import com.localwave.player.ui.ArtistsScreen
@@ -210,9 +212,30 @@ private fun LocalWaveApp(
     LaunchedEffect(artColor, hasArt) { if (hasArt) lastArtColor = artColor }
     val strength by animateFloatAsState(
         targetValue = if (hasArt) 1f else 0f,
-        animationSpec = tween(durationMillis = 600),
+        animationSpec = tween(durationMillis = 420),
         label = "dynamicArtStrength"
     )
+    // Prefetch adjacent queue covers (player + list buckets) and
+    // their background colours, so a swipe lands with art and colour
+    // already ready instead of placeholder-then-pop / colour jump.
+    val prefetchContext = LocalContext.current
+    LaunchedEffect(
+        playerState.currentSongId, playerState.queueIndex,
+        playerState.queue.size
+    ) {
+        val queue = playerState.queue
+        val index = playerState.queueIndex
+        if (queue.size > 1 && index in queue.indices) {
+            for (adjacent in listOf(
+                queue[(index + 1) % queue.size],
+                queue[(index - 1 + queue.size) % queue.size]
+            )) {
+                SongArtworkLoader.loadAsync(prefetchContext, adjacent.artwork, 1024) {}
+                SongArtworkLoader.loadAsync(prefetchContext, adjacent.artwork, 256) {}
+                prefetchArtColor(prefetchContext, adjacent.artwork)
+            }
+        }
+    }
     CompositionLocalProvider(
         LocalDynamicArt provides DynamicArt(
             color = if (hasArt) artColor else lastArtColor,

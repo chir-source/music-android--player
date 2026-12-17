@@ -4,7 +4,9 @@ import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import com.localwave.player.data.ArtworkSource
 import android.util.LruCache
-import androidx.compose.animation.animateColorAsState
+import android.content.Context
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -19,8 +21,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import com.localwave.player.data.SongArtworkLoader
 import com.localwave.player.util.artColorTarget
 import com.localwave.player.util.blendArgb
+import com.localwave.player.util.oklabLerpArgb
 import com.localwave.player.util.dynamicGradientStops
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -161,8 +165,48 @@ fun rememberArtColor(
             fallback = fallback.toArgb()
         )
     )
-    val animated by animateColorAsState(target, tween(durationMillis = 600), label = "artColor")
+    // Crossfade directly old -> new in Oklab over 420ms. The previous
+    // animateColorAsState lerped in sRGB for 600ms, passing through
+    // muddy unrelated hues (olive->brown->magenta) that the vivid
+    // gradient then amplified — the background flicker in Sathi's
+    // 1.5.6 recording. The previous colour is held until the new
+    // song's colour is extracted (artColorTarget), so the blend only
+    // ever runs between two real cover colours.
+    var startColour by remember { mutableStateOf(target.toArgb()) }
+    var shownColour by remember { mutableStateOf(target.toArgb()) }
+    val fraction = remember { Animatable(1f) }
+    LaunchedEffect(target) {
+        if (target.toArgb() == shownColour) return@LaunchedEffect
+        startColour = shownColour
+        fraction.snapTo(0f)
+        fraction.animateTo(
+            1f,
+            tween(durationMillis = 420, easing = FastOutSlowInEasing)
+        )
+        shownColour = target.toArgb()
+    }
+    val animated = Color(
+        oklabLerpArgb(startColour, target.toArgb(), fraction.value)
+    )
+    // Keep the snapshot current so an interrupted blend restarts
+    // from what is actually on screen, not a stale colour.
+    LaunchedEffect(animated) { shownColour = animated.toArgb() }
     return animated to hasArt
+}
+
+/**
+ * Warm the colour cache for an adjacent queue song so a swipe lands
+ * with its background colour already extracted (no hold-then-jump).
+ */
+suspend fun prefetchArtColor(context: Context, artwork: ArtworkSource?) {
+    artwork ?: return
+    val key = artwork.identityKey
+    if (ArtColorCache.cache.get(key) != null) return
+    val bitmap = SongArtworkLoader.load(context, artwork, 256) ?: return
+    val extracted = withContext(Dispatchers.Default) {
+        runCatching { extractArtColor(bitmap) }.getOrNull()
+    }
+    if (extracted != null) ArtColorCache.cache.put(key, extracted)
 }
 
 /** Returns an ARGB colour, or null if the bitmap has no usable pixels. */
