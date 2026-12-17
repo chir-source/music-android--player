@@ -3,6 +3,8 @@ package com.localwave.player.ui
 import android.content.Context
 import android.media.AudioManager
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -65,10 +67,13 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -81,10 +86,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -97,7 +107,9 @@ import com.localwave.player.playback.PlayerController
 import com.localwave.player.playback.PlayerUiState
 import com.localwave.player.util.formatDuration
 import com.localwave.player.util.loadSidecarLyrics
+import com.localwave.player.util.shouldMinimisePull
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
@@ -115,12 +127,10 @@ fun MiniPlayer(
         com.localwave.player.data.ArtShape.SQUARE
 ) {
     if (!state.hasTrack) return
-    val art = LocalDynamicArt.current
     Surface(
         tonalElevation = 6.dp,
         shadowElevation = 8.dp,
-        color = MaterialTheme.colorScheme.surface
-            .blendToward(art.color, 0.22f * art.strength),
+        color = dynamicContainerColor(MaterialTheme.colorScheme.surface, 0.45f),
         modifier = Modifier.fillMaxWidth().clickable { onOpen() }
     ) {
         Column {
@@ -136,7 +146,8 @@ fun MiniPlayer(
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(state.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface)
                     Text(state.artist, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -145,11 +156,13 @@ fun MiniPlayer(
                     Icon(
                         if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                         contentDescription = if (state.isPlaying) "Pause" else "Play",
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(32.dp)
                     )
                 }
                 IconButton(onClick = onNext) {
                     Icon(Icons.Filled.SkipNext, contentDescription = "Next track",
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(30.dp))
                 }
             }
@@ -199,41 +212,86 @@ fun NowPlayingScreen(
     val duration = state.durationMs.coerceAtLeast(1L)
     val shownPosition = scrubbing?.let { (it * duration).toLong() } ?: state.positionMs
 
-    // Dynamic background: the shared cover-art colour (extracted once
-    // at the app root), in a stronger gradient than ordinary screens.
-    // With no cover art the strength is zero and this is the plain
-    // theme background.
-    val art = LocalDynamicArt.current
-    val artColor = art.color.withLightnessBounds(0.25f, 0.85f)
-    val base = MaterialTheme.colorScheme.background
+    // Pull down anywhere to minimise (YouTube Music style): vertical
+    // drags are intercepted through nested scroll only while the
+    // content is scrolled to the top, the whole player follows the
+    // finger with damping, and releasing past the threshold (or with a
+    // downward fling) minimises to the mini player; a shorter pull
+    // snaps back. Interactive children keep their own gestures first:
+    // seek/volume sliders consume their drags, buttons and double-tap
+    // seek on the artwork are taps, so none of them fight the pull.
+    val scrollState = rememberScrollState()
+    val density = LocalDensity.current
+    val pullThresholdPx = with(density) { 110.dp.toPx() }
+    val pullOffset = remember { Animatable(0f) }
+    val pullScope = rememberCoroutineScope()
+    val pullConnection = remember(onClose, scrollState, pullThresholdPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source != NestedScrollSource.UserInput) return Offset.Zero
+                val pullingDown = available.y > 0f &&
+                    (scrollState.value == 0 || pullOffset.value > 0f)
+                val pushingBack = available.y < 0f && pullOffset.value > 0f
+                if (!pullingDown && !pushingBack) return Offset.Zero
+                val next = (pullOffset.value + available.y * 0.55f).coerceAtLeast(0f)
+                pullScope.launch { pullOffset.snapTo(next) }
+                return Offset(0f, available.y)
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (pullOffset.value <= 0f) return Velocity.Zero
+                if (shouldMinimisePull(pullOffset.value, available.y, pullThresholdPx)) {
+                    pullOffset.animateTo(
+                        with(density) { 420.dp.toPx() }, tween(durationMillis = 160)
+                    )
+                    onClose()
+                } else {
+                    pullOffset.animateTo(0f, tween(durationMillis = 220))
+                }
+                return available
+            }
+        }
+    }
+
+    // Dynamic background: the shared vivid cover-art gradient used by
+    // every screen (extracted once at the app root). With no cover art
+    // the strength is zero and this is the plain theme background.
     Box(
-        Modifier.fillMaxSize().background(
-            Brush.verticalGradient(
-                listOf(
-                    base.blendToward(artColor, 0.70f * art.strength),
-                    base.blendToward(artColor, 0.40f * art.strength),
-                    base
-                )
-            )
-        )
+        Modifier.fillMaxSize()
+            .background(dynamicBackgroundBrush())
+            .nestedScroll(pullConnection)
     ) {
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            Modifier.fillMaxSize()
+                .offset { IntOffset(0, pullOffset.value.roundToInt()) }
+                .verticalScroll(scrollState)
                 .padding(horizontal = 24.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            // Drag handle: hints the whole screen can be pulled down.
+            Box(
+                Modifier.size(width = 40.dp, height = 4.dp)
+                    .background(
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                        RoundedCornerShape(2.dp)
+                    )
+            )
+            Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onClose) {
-                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Close player")
+                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Close player",
+                        tint = MaterialTheme.colorScheme.onSurface)
                 }
                 Text(
                     "NOW PLAYING",
                     style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                     textAlign = TextAlign.Center
                 )
                 IconButton(onClick = onOpenQueue) {
-                    Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Play queue")
+                    Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Play queue",
+                        tint = MaterialTheme.colorScheme.onSurface)
                 }
             }
 
@@ -310,6 +368,7 @@ fun NowPlayingScreen(
                 Column(Modifier.weight(1f)) {
                     Text(state.title.ifBlank { "Nothing playing" },
                         style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(
                         listOf(state.artist, state.album).filter { it.isNotBlank() }.joinToString(" • "),
@@ -340,12 +399,15 @@ fun NowPlayingScreen(
                 modifier = Modifier.fillMaxWidth()
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(formatDuration(shownPosition), style = MaterialTheme.typography.labelMedium)
+                Text(formatDuration(shownPosition), style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
                     "-" + formatDuration((duration - shownPosition).coerceAtLeast(0)),
-                    style = MaterialTheme.typography.labelMedium
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Text(formatDuration(state.durationMs), style = MaterialTheme.typography.labelMedium)
+                Text(formatDuration(state.durationMs), style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
             Spacer(Modifier.height(8.dp))
@@ -368,6 +430,7 @@ fun NowPlayingScreen(
                 }
                 IconButton(onClick = { controller.previous() }) {
                     Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous",
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(42.dp))
                 }
                 FilledIconButton(
@@ -387,6 +450,7 @@ fun NowPlayingScreen(
                 }
                 IconButton(onClick = { controller.next() }) {
                     Icon(Icons.Filled.SkipNext, contentDescription = "Next",
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(42.dp))
                 }
                 IconButton(onClick = { controller.cycleRepeat() }) {
@@ -488,8 +552,11 @@ private fun PlayerTool(
             contentAlignment = Alignment.Center,
             modifier = Modifier.size(28.dp)
         ) {
-            // Tint is applied through the label colour for the active state.
-            icon()
+            CompositionLocalProvider(
+                LocalContentColor provides
+                    if (active) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurface
+            ) { icon() }
         }
         Text(
             label,

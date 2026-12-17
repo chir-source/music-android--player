@@ -77,7 +77,8 @@ enum class AccentTheme(val label: String) {
     ROSE("Rose"),
     OCEAN("Ocean"),
     FOREST("Forest"),
-    MONO("Mono")
+    MONO("Mono"),
+    WHITE("White")
 }
 
 fun List<Song>.sortedBy(order: SortOrder): List<Song> = when (order) {

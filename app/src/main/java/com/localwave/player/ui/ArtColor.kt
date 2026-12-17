@@ -54,9 +54,12 @@ data class DynamicArt(val color: Color, val strength: Float)
 val LocalDynamicArt = compositionLocalOf { DynamicArt(Color.Transparent, 0f) }
 
 /**
- * Background gradient for ordinary screens: theme background tinted
- * toward the shared cover-art colour, weaker than Now Playing so text
- * and lists stay readable in every colour theme, light included.
+ * Background gradient for every screen, YouTube Music style: rich,
+ * clearly saturated cover-art colour (deep behind white text in dark
+ * appearance, bright behind black text in light), strongest at the top
+ * and deepening/softening toward the bottom. The vivid stops are
+ * computed in [dynamicGradientStops]; in 1.5.2 this was only a 20-38%
+ * blend into the theme background and looked washed out / near-black.
  */
 @Composable
 fun dynamicBackgroundBrush(): Brush {
@@ -64,22 +67,23 @@ fun dynamicBackgroundBrush(): Brush {
     val base = MaterialTheme.colorScheme.background
     val stops = dynamicGradientStops(
         base = base.toArgb(),
-        art = art.color.withLightnessBounds(0.25f, 0.85f).toArgb(),
+        art = art.color.toArgb(),
         darkBackground = base.luminance() < 0.5f,
         strength = art.strength
     )
     return Brush.verticalGradient(stops.map { Color(it) })
 }
 
-/** A surface/dialog colour lightly tinted toward the cover-art colour. */
+/** A surface/dialog colour tinted toward the vivid cover-art colour. */
 @Composable
-fun dynamicContainerColor(base: Color, fraction: Float = 0.18f): Color {
+fun dynamicContainerColor(base: Color, fraction: Float = 0.30f): Color {
     val art = LocalDynamicArt.current
     if (art.strength <= 0f) return base
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     return Color(
         blendArgb(
             base.toArgb(),
-            art.color.withLightnessBounds(0.25f, 0.85f).toArgb(),
+            com.localwave.player.util.vividArtStop(art.color.toArgb(), dark, 1),
             fraction * art.strength
         )
     )
@@ -175,10 +179,15 @@ internal fun extractArtColor(bitmap: Bitmap): Int? {
         AndroidColor.RGBToHSV(r, g, b, hsv)
         val saturation = hsv[1]
         val value = hsv[2]
-        // Favour colours that cover a good area and are clearly coloured,
-        // while avoiding near-black and near-white buckets.
+        // Favour clearly coloured buckets much more strongly than raw
+        // coverage: cover art is often mostly dark/muted (faces, shadow)
+        // with a vivid accent colour, and picking the muted majority is
+        // what made the 1.5.2 background look static near-black/maroon.
+        // Saturation is squared so a smaller vivid area beats a large
+        // dull one; near-black and near-white buckets stay penalised.
         val lightnessFit = 1.0 - kotlin.math.abs(value - 0.55f)
-        val score = count * (0.25 + saturation) * max(0.15, lightnessFit.toDouble())
+        val score = count * (0.08 + saturation * saturation * 2.2) *
+            max(0.10, lightnessFit.toDouble())
         if (score > bestScore) {
             bestScore = score
             best = AndroidColor.rgb(r, g, b)

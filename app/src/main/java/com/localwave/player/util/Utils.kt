@@ -131,16 +131,127 @@ fun blendArgb(base: Int, toward: Int, fraction: Float): Int {
         (channel(8) shl 8) or channel(0)
 }
 
+/** Hue (0..360), saturation and lightness (0..1) of an ARGB colour. */
+fun hslOf(argb: Int): FloatArray {
+    val r = ((argb ushr 16) and 0xFF) / 255f
+    val g = ((argb ushr 8) and 0xFF) / 255f
+    val b = (argb and 0xFF) / 255f
+    val max = maxOf(r, g, b)
+    val min = minOf(r, g, b)
+    val lightness = (max + min) / 2f
+    if (max == min) return floatArrayOf(0f, 0f, lightness)
+    val delta = max - min
+    val saturation = if (lightness > 0.5f) delta / (2f - max - min)
+    else delta / (max + min)
+    var hue = when (max) {
+        r -> 60f * (((g - b) / delta) % 6f)
+        g -> 60f * ((b - r) / delta + 2f)
+        else -> 60f * ((r - g) / delta + 4f)
+    }
+    if (hue < 0f) hue += 360f
+    return floatArrayOf(hue, saturation, lightness)
+}
+
+/** ARGB colour from hue (0..360), saturation and lightness (0..1). */
+fun argbOfHsl(hue: Float, saturation: Float, lightness: Float): Int {
+    val h = ((hue % 360f) + 360f) % 360f / 60f
+    val s = saturation.coerceIn(0f, 1f)
+    val l = lightness.coerceIn(0f, 1f)
+    val c = (1f - kotlin.math.abs(2f * l - 1f)) * s
+    val x = c * (1f - kotlin.math.abs(h % 2f - 1f))
+    val m = l - c / 2f
+    val (r, g, b) = when {
+        h < 1f -> Triple(c, x, 0f)
+        h < 2f -> Triple(x, c, 0f)
+        h < 3f -> Triple(0f, c, x)
+        h < 4f -> Triple(0f, x, c)
+        h < 5f -> Triple(x, 0f, c)
+        else -> Triple(c, 0f, x)
+    }
+    fun channel(v: Float) = ((v + m) * 255f).toInt().coerceIn(0, 255)
+    return (0xFF shl 24) or (channel(r) shl 16) or (channel(g) shl 8) or channel(b)
+}
+
+/** WCAG relative luminance (0..1) of an ARGB colour. */
+fun relativeLuminance(argb: Int): Double {
+    fun linear(shift: Int): Double {
+        val c = ((argb ushr shift) and 0xFF) / 255.0
+        return if (c <= 0.03928) c / 12.92
+        else Math.pow((c + 0.055) / 1.055, 2.4)
+    }
+    return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+}
+
+/** WCAG contrast ratio (1..21) between two ARGB colours. */
+fun contrastRatio(first: Int, second: Int): Double {
+    val a = relativeLuminance(first)
+    val b = relativeLuminance(second)
+    return (maxOf(a, b) + 0.05) / (minOf(a, b) + 0.05)
+}
+
+/**
+ * One vivid stop of the dynamic background, derived from the cover-art
+ * colour's hue. In 1.5.2 the art colour was merely blended 20-38% into
+ * the theme background, which washed it out to a pale mauve in light
+ * appearance and near-black in dark, so the dynamic
+ * background was "not working on any screen". YouTube Music style
+ * instead: keep the hue, boost saturation so the colour is unmistakable,
+ * and place lightness in a band that is clearly coloured yet keeps text
+ * readable — deep and rich behind white text in dark appearance,
+ * bright and saturated behind black text in light appearance. The
+ * lightness is then nudged until the luminance guarantees the contrast
+ * (bright hues like yellow go deeper in dark appearance, dark hues
+ * like blue go lighter in light appearance).
+ */
+fun vividArtStop(art: Int, darkBackground: Boolean, stop: Int): Int {
+    val (hue, saturation, _) = hslOf(art)
+    return if (darkBackground) {
+        val s = maxOf(saturation, 0.75f)
+        var lightness = when (stop) {
+            0 -> 0.34f
+            1 -> 0.20f
+            else -> 0.09f
+        }
+        val maxLuminance = when (stop) {
+            0 -> 0.10
+            1 -> 0.045
+            else -> 0.02
+        }
+        var colour = argbOfHsl(hue, s, lightness)
+        while (relativeLuminance(colour) > maxLuminance && lightness > 0.04f) {
+            lightness -= 0.01f
+            colour = argbOfHsl(hue, s, lightness)
+        }
+        colour
+    } else {
+        val s = maxOf(saturation, 0.70f)
+        var lightness = when (stop) {
+            0 -> 0.68f
+            1 -> 0.84f
+            else -> 0.94f
+        }
+        val minLuminance = when (stop) {
+            0 -> 0.38
+            1 -> 0.55
+            else -> 0.75
+        }
+        var colour = argbOfHsl(hue, s, lightness)
+        while (relativeLuminance(colour) < minLuminance && lightness < 0.97f) {
+            lightness += 0.01f
+            colour = argbOfHsl(hue, s, lightness)
+        }
+        colour
+    }
+}
+
 /**
  * The three vertical-gradient stops (top, middle, bottom) for the
- * all-screens dynamic background: the theme [base] background tinted
- * toward the cover-art colour, strongest at the top and fading back to
- * the plain theme background at the bottom. The tint is deliberately
- * weaker than the Now Playing gradient so list text stays readable,
- * and weaker still on a light background, where a strong tint could
- * fight dark text. [strength] (0..1) fades the whole tint in/out, e.g.
- * when a song with no cover art starts; with no art colour, or zero
- * strength, every stop is the plain theme background.
+ * all-screens dynamic background: vivid cover-art colour at the top,
+ * deepening (dark) or softening (light) toward the bottom, still
+ * clearly the art's hue at every stop. [strength] (0..1) fades the
+ * whole gradient toward the plain theme [base] background, e.g. when a
+ * song with no cover art starts; with no art colour, or zero strength,
+ * every stop is the plain theme background.
  */
 fun dynamicGradientStops(
     base: Int,
@@ -150,7 +261,16 @@ fun dynamicGradientStops(
 ): List<Int> {
     if (art == null || strength <= 0f) return listOf(base, base, base)
     val s = strength.coerceIn(0f, 1f)
-    val top = (if (darkBackground) 0.38f else 0.20f) * s
-    val middle = (if (darkBackground) 0.20f else 0.11f) * s
-    return listOf(blendArgb(base, art, top), blendArgb(base, art, middle), base)
+    return (0..2).map { stop ->
+        blendArgb(base, vividArtStop(art, darkBackground, stop), s)
+    }
 }
+
+/**
+ * Whether a pull-down gesture on the player screen should minimise it:
+ * pulled past [thresholdPx], or flung downward fast enough after a
+ * shorter pull. Small pulls snap back instead.
+ */
+fun shouldMinimisePull(pullPx: Float, velocityYPxPerSec: Float, thresholdPx: Float): Boolean =
+    pullPx >= thresholdPx ||
+        (pullPx >= thresholdPx * 0.35f && velocityYPxPerSec >= 1200f)

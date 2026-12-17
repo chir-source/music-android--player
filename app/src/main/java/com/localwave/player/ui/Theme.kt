@@ -2,12 +2,14 @@ package com.localwave.player.ui
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import com.localwave.player.data.AccentTheme
@@ -30,6 +32,8 @@ private fun seedFor(accent: AccentTheme): Seed = when (accent) {
         Seed(Color(0xFF2E7D32), Color(0xFF66BB6A), Color(0xFFEF6C00))
     AccentTheme.MONO ->
         Seed(Color(0xFF37474F), Color(0xFF607D8B), Color(0xFF90A4AE))
+    AccentTheme.WHITE ->
+        Seed(Color(0xFFFFFFFF), Color(0xFFD9D9D9), Color(0xFFBDBDBD))
 }
 
 @Composable
@@ -46,6 +50,48 @@ fun LocalWaveTheme(
     val context = LocalContext.current
     val seed = seedFor(accent)
     val colors = when {
+        // White theme: neutral white/grey accents made to sit on the
+        // dark appearance and the dynamic cover-art background — white
+        // text and icons, no colour cast. In light appearance it flips
+        // to near-black accents on white so it stays readable there too.
+        accent == AccentTheme.WHITE && dark -> darkColorScheme(
+            primary = Color(0xFFFFFFFF),
+            onPrimary = Color(0xFF111111),
+            primaryContainer = Color(0xFF2E2E2E),
+            onPrimaryContainer = Color(0xFFFFFFFF),
+            secondary = Color(0xFFD9D9D9),
+            onSecondary = Color(0xFF111111),
+            secondaryContainer = Color(0xFF333333),
+            onSecondaryContainer = Color(0xFFFFFFFF),
+            tertiary = Color(0xFFBDBDBD),
+            onTertiary = Color(0xFF111111),
+            background = Color(0xFF101010),
+            onBackground = Color(0xFFFFFFFF),
+            surface = Color(0xFF1C1C1C),
+            onSurface = Color(0xFFFFFFFF),
+            surfaceVariant = Color(0xFF2A2A2A),
+            onSurfaceVariant = Color(0xFFD6D6D6),
+            outline = Color(0xFF8A8A8A)
+        )
+        accent == AccentTheme.WHITE -> lightColorScheme(
+            primary = Color(0xFF111111),
+            onPrimary = Color(0xFFFFFFFF),
+            primaryContainer = Color(0xFFE8E8E8),
+            onPrimaryContainer = Color(0xFF111111),
+            secondary = Color(0xFF444444),
+            onSecondary = Color(0xFFFFFFFF),
+            secondaryContainer = Color(0xFFE0E0E0),
+            onSecondaryContainer = Color(0xFF111111),
+            tertiary = Color(0xFF666666),
+            onTertiary = Color(0xFFFFFFFF),
+            background = Color(0xFFFFFFFF),
+            onBackground = Color(0xFF111111),
+            surface = Color(0xFFFFFFFF),
+            onSurface = Color(0xFF111111),
+            surfaceVariant = Color(0xFFF0F0F0),
+            onSurfaceVariant = Color(0xFF444444),
+            outline = Color(0xFF777777)
+        )
         accent == AccentTheme.DYNAMIC &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
             if (dark) dynamicDarkColorScheme(context)
@@ -61,13 +107,36 @@ fun LocalWaveTheme(
             secondary = seed.secondary,
             tertiary = seed.tertiary,
             background = Color(0xFF0F0D17),
-            surface = Color(0xFF171423)
+            // Explicit on-colours: primary text/icons are white and
+            // secondary text light grey in dark appearance, in every
+            // theme, so nothing can fall back to black on the dark or
+            // dynamic background.
+            onBackground = Color(0xFFF5F2FA),
+            surface = Color(0xFF171423),
+            onSurface = Color(0xFFF5F2FA),
+            onSurfaceVariant = Color(0xFFD6D0DC)
         )
         else -> lightColorScheme(
             primary = seed.primary,
             secondary = seed.secondary,
-            tertiary = seed.tertiary
+            tertiary = seed.tertiary,
+            onBackground = Color(0xFF17141F),
+            onSurface = Color(0xFF17141F),
+            onSurfaceVariant = Color(0xFF44404A)
         )
     }
-    MaterialTheme(colorScheme = colors, content = content)
+    MaterialTheme(colorScheme = colors) {
+        // Root-cause fix for black text in dark appearance: the app
+        // root paints the dynamic gradient in a plain Box with a
+        // transparent Scaffold and no Surface, so nothing ever set
+        // LocalContentColor and every Text/Icon without an explicit
+        // colour used its black default — unreadable on dark/dynamic
+        // backgrounds. Provide the scheme's on-background colour as
+        // the default content colour for the whole app (white in dark
+        // appearance, near-black in light).
+        CompositionLocalProvider(
+            LocalContentColor provides colors.onBackground,
+            content = content
+        )
+    }
 }

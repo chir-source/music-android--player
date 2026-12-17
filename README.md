@@ -3,7 +3,7 @@
 A full-featured, completely offline music player for the audio files already
 stored on your phone. No account, no streaming, no internet permission.
 
-**Package:** `com.localwave.player` · **Version:** 1.5.2 · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
+**Package:** `com.localwave.player` · **Version:** 1.5.3 · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
 
 ## Features
 
@@ -29,9 +29,12 @@ stored on your phone. No account, no streaming, no internet permission.
 - Mini player + full Now Playing screen with seek bar and remaining time;
   **every screen's background takes a dynamic colour from the current
   song's cover art** — Home, Songs, Albums, Artists, Folders, Playlists,
-  Search, Queue and Settings included — smoothly changing from song to
-  song, strongest on Now Playing and gentler behind lists so text stays
-  readable; songs with no cover art keep the plain theme background
+  Search, Queue and Settings included — rich and clearly coloured like
+  YouTube Music (deep behind white text in dark appearance, bright
+  behind black text in light), smoothly changing from song to song;
+  songs with no cover art keep the plain theme background
+- **Pull down anywhere** on the player screen to minimise it back to the
+  mini player (or tap the down arrow)
 - **Double-tap seek** like YouTube: double-tap the left side of the artwork
   to go back, the right side to jump forward (Off/5/10/15/30 seconds, in Settings)
 - **Home-screen widgets**: large, compact and 2×1 sizes with a transparent
@@ -62,7 +65,8 @@ stored on your phone. No account, no streaming, no internet permission.
 
 ### Appearance & settings
 - Material 3 with dynamic colour on Android 12+, plus colour themes
-  (Purple, Teal, Sunset, Rose, Ocean, Forest, Mono) in Settings
+  (Purple, Teal, Sunset, Rose, Ocean, Forest, Mono, White) in Settings —
+  White is a neutral white-text theme made for dark appearance
 - System / Light / Dark theme, remembered between launches
 - **Player artwork shape**: square (rounded corners) or round cover art
   on the player screen and mini player, in Settings → Appearance

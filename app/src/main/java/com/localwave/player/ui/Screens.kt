@@ -17,6 +17,7 @@ import androidx.compose.ui.text.input.ImeAction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -1047,6 +1048,7 @@ fun SettingsScreen(
                         com.localwave.player.data.AccentTheme.OCEAN -> Color(0xFF0277BD)
                         com.localwave.player.data.AccentTheme.FOREST -> Color(0xFF2E7D32)
                         com.localwave.player.data.AccentTheme.MONO -> Color(0xFF37474F)
+                        com.localwave.player.data.AccentTheme.WHITE -> Color(0xFFFFFFFF)
                     }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1055,12 +1057,19 @@ fun SettingsScreen(
                         Box(
                             Modifier.size(44.dp)
                                 .background(dot, CircleShape)
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
+                                    CircleShape
+                                )
                                 .padding(2.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             if (accentTheme == accent) {
                                 Icon(Icons.Filled.Check, contentDescription = "Selected",
-                                    tint = Color.White)
+                                    tint = if (accent ==
+                                        com.localwave.player.data.AccentTheme.WHITE
+                                    ) Color(0xFF111111) else Color.White)
                             }
                         }
                         Spacer(Modifier.height(4.dp))
@@ -1184,7 +1193,7 @@ fun SettingsScreen(
             Text("About", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Music 1.5.2 — a full-featured offline music player.\n" +
+                "Music 1.5.3 — a full-featured offline music player.\n" +
                     "$songCount songs in your library.\n\n" +
                     "Plays MP3, FLAC, AAC/M4A, OGG/Opus and WAV files stored on this phone. " +
                     "Background playback, notification and headset controls, playlists, " +
