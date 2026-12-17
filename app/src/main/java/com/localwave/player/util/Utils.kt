@@ -118,3 +118,39 @@ fun artColorTarget(
     lastExtracted != null -> lastExtracted
     else -> fallback
 }
+
+/** Blend ARGB [base] toward ARGB [toward] by [fraction] (clamped 0..1). */
+fun blendArgb(base: Int, toward: Int, fraction: Float): Int {
+    val f = fraction.coerceIn(0f, 1f)
+    fun channel(shift: Int): Int {
+        val b = (base ushr shift) and 0xFF
+        val t = (toward ushr shift) and 0xFF
+        return (b + (t - b) * f).toInt().coerceIn(0, 255)
+    }
+    return (channel(24) shl 24) or (channel(16) shl 16) or
+        (channel(8) shl 8) or channel(0)
+}
+
+/**
+ * The three vertical-gradient stops (top, middle, bottom) for the
+ * all-screens dynamic background: the theme [base] background tinted
+ * toward the cover-art colour, strongest at the top and fading back to
+ * the plain theme background at the bottom. The tint is deliberately
+ * weaker than the Now Playing gradient so list text stays readable,
+ * and weaker still on a light background, where a strong tint could
+ * fight dark text. [strength] (0..1) fades the whole tint in/out, e.g.
+ * when a song with no cover art starts; with no art colour, or zero
+ * strength, every stop is the plain theme background.
+ */
+fun dynamicGradientStops(
+    base: Int,
+    art: Int?,
+    darkBackground: Boolean,
+    strength: Float = 1f
+): List<Int> {
+    if (art == null || strength <= 0f) return listOf(base, base, base)
+    val s = strength.coerceIn(0f, 1f)
+    val top = (if (darkBackground) 0.38f else 0.20f) * s
+    val middle = (if (darkBackground) 0.20f else 0.11f) * s
+    return listOf(blendArgb(base, art, top), blendArgb(base, art, middle), base)
+}

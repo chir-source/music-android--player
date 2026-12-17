@@ -1,6 +1,8 @@
 package com.localwave.player
 
 import com.localwave.player.util.artColorTarget
+import com.localwave.player.util.blendArgb
+import com.localwave.player.util.dynamicGradientStops
 import com.localwave.player.util.formatDuration
 import com.localwave.player.util.formatSize
 import com.localwave.player.util.parseLrc
@@ -76,5 +78,35 @@ class UtilsTest {
         assertEquals(fallback, artColorTarget(true, null, null, fallback))
         // Genuinely no cover art: fallback even if a colour was seen before.
         assertEquals(fallback, artColorTarget(false, songColour, previousColour, fallback))
+    }
+
+    @Test
+    fun dynamicBackgroundGradientStops() {
+        val darkBase = 0xFF0F0D17.toInt()
+        val lightBase = 0xFFFFFBFE.toInt()
+        val art = 0xFFCC3333.toInt()
+        // No art colour, or faded out: plain theme background everywhere.
+        assertEquals(listOf(darkBase, darkBase, darkBase),
+            dynamicGradientStops(darkBase, null, darkBackground = true))
+        assertEquals(listOf(darkBase, darkBase, darkBase),
+            dynamicGradientStops(darkBase, art, darkBackground = true, strength = 0f))
+        // With art: top tinted most, middle less, bottom is the theme base.
+        val dark = dynamicGradientStops(darkBase, art, darkBackground = true)
+        assertEquals(darkBase, dark[2])
+        assertEquals(blendArgb(darkBase, art, 0.38f), dark[0])
+        assertEquals(blendArgb(darkBase, art, 0.20f), dark[1])
+        // Light background gets a weaker tint so dark text stays readable:
+        // its top stop stays closer to the base than the dark top stop
+        // is to its base (compare red-channel distance travelled).
+        val light = dynamicGradientStops(lightBase, art, darkBackground = false)
+        assertEquals(blendArgb(lightBase, art, 0.20f), light[0])
+        assertEquals(lightBase, light[2])
+        // Half strength = half the tint (fade in/out for no-art songs).
+        assertEquals(blendArgb(darkBase, art, 0.19f),
+            dynamicGradientStops(darkBase, art, true, strength = 0.5f)[0])
+        // Blend endpoints and clamping.
+        assertEquals(darkBase, blendArgb(darkBase, art, 0f))
+        assertEquals(art, blendArgb(darkBase, art, 1f))
+        assertEquals(art, blendArgb(darkBase, art, 2f))
     }
 }

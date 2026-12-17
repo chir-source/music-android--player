@@ -12,10 +12,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import com.localwave.player.util.artColorTarget
+import com.localwave.player.util.blendArgb
+import com.localwave.player.util.dynamicGradientStops
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.max
@@ -33,6 +39,50 @@ import kotlin.math.min
  */
 private object ArtColorCache {
     val cache = LruCache<String, Int>(64)
+}
+
+/**
+ * The one shared dynamic colour for the whole app, provided at the app
+ * root from a single [rememberArtColor] call. Every screen reads this
+ * instead of extracting its own colour, so navigating between screens
+ * can never restart extraction or flash back to the theme colour (the
+ * 1.5.0 bug class). [strength] fades the tint out when the current
+ * song has no cover art, leaving the plain theme background.
+ */
+data class DynamicArt(val color: Color, val strength: Float)
+
+val LocalDynamicArt = compositionLocalOf { DynamicArt(Color.Transparent, 0f) }
+
+/**
+ * Background gradient for ordinary screens: theme background tinted
+ * toward the shared cover-art colour, weaker than Now Playing so text
+ * and lists stay readable in every colour theme, light included.
+ */
+@Composable
+fun dynamicBackgroundBrush(): Brush {
+    val art = LocalDynamicArt.current
+    val base = MaterialTheme.colorScheme.background
+    val stops = dynamicGradientStops(
+        base = base.toArgb(),
+        art = art.color.withLightnessBounds(0.25f, 0.85f).toArgb(),
+        darkBackground = base.luminance() < 0.5f,
+        strength = art.strength
+    )
+    return Brush.verticalGradient(stops.map { Color(it) })
+}
+
+/** A surface/dialog colour lightly tinted toward the cover-art colour. */
+@Composable
+fun dynamicContainerColor(base: Color, fraction: Float = 0.18f): Color {
+    val art = LocalDynamicArt.current
+    if (art.strength <= 0f) return base
+    return Color(
+        blendArgb(
+            base.toArgb(),
+            art.color.withLightnessBounds(0.25f, 0.85f).toArgb(),
+            fraction * art.strength
+        )
+    )
 }
 
 @Composable

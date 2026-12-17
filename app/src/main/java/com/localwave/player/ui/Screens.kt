@@ -534,7 +534,13 @@ fun SongsScreen(
                     IconButton(onClick = { sortMenu = true }) {
                         Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Sort songs")
                     }
-                    DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                    DropdownMenu(
+                                expanded = sortMenu,
+                                onDismissRequest = { sortMenu = false },
+                                containerColor = dynamicContainerColor(
+                                    MaterialTheme.colorScheme.surfaceContainer
+                                )
+                            ) {
                         SortOrder.entries.forEach { order ->
                             DropdownMenuItem(
                                 text = { Text(order.label) },
@@ -727,7 +733,13 @@ fun PlaylistsScreen(
                                 IconButton(onClick = { menu = true }) {
                                     Icon(Icons.Filled.MoreVert, contentDescription = "Playlist options")
                                 }
-                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                DropdownMenu(
+                                    expanded = menu,
+                                    onDismissRequest = { menu = false },
+                                    containerColor = dynamicContainerColor(
+                                        MaterialTheme.colorScheme.surfaceContainer
+                                    )
+                                ) {
                                     DropdownMenuItem(
                                         text = { Text("Rename") },
                                         leadingIcon = { Icon(Icons.Filled.Edit, null) },
@@ -764,6 +776,9 @@ fun PlaylistsScreen(
     deleteTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
+            containerColor = dynamicContainerColor(
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            ),
             title = { Text("Delete playlist?") },
             text = { Text("“${target.name}” will be deleted. The songs themselves stay on your phone.") },
             confirmButton = {
@@ -787,6 +802,9 @@ fun NameDialog(
     var text by remember { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = dynamicContainerColor(
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        ),
         title = { Text(title) },
         text = {
             OutlinedTextField(
@@ -982,6 +1000,9 @@ fun SettingsScreen(
     if (showLicenses) {
         AlertDialog(
             onDismissRequest = { showLicenses = false },
+            containerColor = dynamicContainerColor(
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            ),
             title = { Text("Open-source licenses") },
             text = {
                 Column(
@@ -1163,7 +1184,7 @@ fun SettingsScreen(
             Text("About", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Music 1.5.1 — a full-featured offline music player.\n" +
+                "Music 1.5.2 — a full-featured offline music player.\n" +
                     "$songCount songs in your library.\n\n" +
                     "Plays MP3, FLAC, AAC/M4A, OGG/Opus and WAV files stored on this phone. " +
                     "Background playback, notification and headset controls, playlists, " +

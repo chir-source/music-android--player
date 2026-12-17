@@ -18,6 +18,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,7 +63,11 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -71,6 +76,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -82,6 +88,11 @@ import com.localwave.player.data.Folder
 import com.localwave.player.data.Song
 import com.localwave.player.playback.PlayerService
 import com.localwave.player.ui.AlbumArt
+import com.localwave.player.ui.DynamicArt
+import com.localwave.player.ui.LocalDynamicArt
+import com.localwave.player.ui.dynamicBackgroundBrush
+import com.localwave.player.ui.dynamicContainerColor
+import com.localwave.player.ui.rememberArtColor
 import com.localwave.player.ui.AlbumsScreen
 import com.localwave.player.ui.ArtistsScreen
 import com.localwave.player.ui.FoldersScreen
@@ -149,9 +160,45 @@ private sealed interface Detail {
     data object Settings : Detail
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * App root: owns the single shared cover-art colour for every screen.
+ * Extraction happens once here (keyed by cover, retained across song
+ * changes by [rememberArtColor]); screens only read [LocalDynamicArt],
+ * so navigation never re-extracts, resets, or flashes the background.
+ * When the current song has no cover art the tint strength fades to
+ * zero and every screen shows the plain theme background.
+ */
 @Composable
 private fun LocalWaveApp(
+    vm: MusicViewModel,
+    externalUri: Uri?,
+    onExternalConsumed: () -> Unit
+) {
+    val playerState by vm.player.state.collectAsState()
+    val hasArt = playerState.artUri != null
+    val artColor = rememberArtColor(playerState.artUri, MaterialTheme.colorScheme.primary)
+    // Keep the last art colour while the tint fades out for a no-art
+    // song, instead of shifting hue toward the theme colour mid-fade.
+    var lastArtColor by remember { mutableStateOf(artColor) }
+    LaunchedEffect(artColor, hasArt) { if (hasArt) lastArtColor = artColor }
+    val strength by animateFloatAsState(
+        targetValue = if (hasArt) 1f else 0f,
+        animationSpec = tween(durationMillis = 600),
+        label = "dynamicArtStrength"
+    )
+    CompositionLocalProvider(
+        LocalDynamicArt provides DynamicArt(
+            color = if (hasArt) artColor else lastArtColor,
+            strength = strength
+        )
+    ) {
+        LocalWaveAppContent(vm, externalUri, onExternalConsumed)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LocalWaveAppContent(
     vm: MusicViewModel,
     externalUri: Uri?,
     onExternalConsumed: () -> Unit
@@ -340,10 +387,20 @@ private fun LocalWaveApp(
         vm.playSongs(list, index, shuffle)
     }
 
+    // One dynamic gradient behind the whole app: every tab, detail,
+    // search, queue and settings screen shows it because the Scaffold
+    // and its bars are transparent and screens paint no opaque
+    // background of their own. Now Playing paints its stronger
+    // gradient over this; the mini player keeps its own tint.
+    Box(Modifier.fillMaxSize().background(dynamicBackgroundBrush())) {
     Scaffold(
+        containerColor = Color.Transparent,
         topBar = {
             if (!showNowPlaying && !showQueue && detail == null) {
                 TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent
+                    ),
                     title = {
                         Column {
                             Text("Music", fontWeight = FontWeight.Bold)
@@ -382,7 +439,7 @@ private fun LocalWaveApp(
                         onNext = { vm.player.next() },
                         artShape = artShape
                     )
-                    NavigationBar {
+                    NavigationBar(containerColor = Color.Transparent) {
                         NavigationBarItem(
                             selected = tab == Tab.HOME && detail == null,
                             onClick = { tab = Tab.HOME; detail = null },
@@ -636,10 +693,16 @@ private fun LocalWaveApp(
             }
         }
     }
+    }
 
     // ---- Song options sheet --------------------------------------------------
     menuSong?.let { song ->
-        ModalBottomSheet(onDismissRequest = { menuSong = null }) {
+        ModalBottomSheet(
+            onDismissRequest = { menuSong = null },
+            containerColor = dynamicContainerColor(
+                MaterialTheme.colorScheme.surfaceContainerLow
+            )
+        ) {
             Column(Modifier.fillMaxWidth().padding(bottom = 28.dp)) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
@@ -705,7 +768,12 @@ private fun LocalWaveApp(
 
     // ---- Add to playlist -------------------------------------------------------
     addToPlaylistSong?.let { song ->
-        ModalBottomSheet(onDismissRequest = { addToPlaylistSong = null }) {
+        ModalBottomSheet(
+            onDismissRequest = { addToPlaylistSong = null },
+            containerColor = dynamicContainerColor(
+                MaterialTheme.colorScheme.surfaceContainerLow
+            )
+        ) {
             Column(Modifier.fillMaxWidth().padding(bottom = 28.dp)) {
                 Text(
                     "Add to playlist",
@@ -771,6 +839,9 @@ private fun LocalWaveApp(
     detailsSong?.let { song ->
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { detailsSong = null },
+            containerColor = dynamicContainerColor(
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            ),
             title = { Text(song.title) },
             text = {
                 Column {
@@ -844,7 +915,7 @@ private fun DetailLine(label: String, value: String) {
 @Composable
 private fun PermissionScreen(onGrant: () -> Unit) {
     Column(
-        Modifier.fillMaxSize().padding(32.dp),
+        Modifier.fillMaxSize().background(dynamicBackgroundBrush()).padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {

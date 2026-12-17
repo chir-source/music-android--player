@@ -115,11 +115,12 @@ fun MiniPlayer(
         com.localwave.player.data.ArtShape.SQUARE
 ) {
     if (!state.hasTrack) return
-    val artColor = rememberArtColor(state.artUri, MaterialTheme.colorScheme.primary)
+    val art = LocalDynamicArt.current
     Surface(
         tonalElevation = 6.dp,
         shadowElevation = 8.dp,
-        color = MaterialTheme.colorScheme.surface.blendToward(artColor, 0.22f),
+        color = MaterialTheme.colorScheme.surface
+            .blendToward(art.color, 0.22f * art.strength),
         modifier = Modifier.fillMaxWidth().clickable { onOpen() }
     ) {
         Column {
@@ -198,17 +199,20 @@ fun NowPlayingScreen(
     val duration = state.durationMs.coerceAtLeast(1L)
     val shownPosition = scrubbing?.let { (it * duration).toLong() } ?: state.positionMs
 
-    // Dynamic background: gradient derived from the cover art colour,
-    // animated between songs; falls back to the theme colour with no art.
-    val artColor = rememberArtColor(state.artUri, MaterialTheme.colorScheme.primary)
-        .withLightnessBounds(0.25f, 0.85f)
+    // Dynamic background: the shared cover-art colour (extracted once
+    // at the app root), in a stronger gradient than ordinary screens.
+    // With no cover art the strength is zero and this is the plain
+    // theme background.
+    val art = LocalDynamicArt.current
+    val artColor = art.color.withLightnessBounds(0.25f, 0.85f)
+    val base = MaterialTheme.colorScheme.background
     Box(
         Modifier.fillMaxSize().background(
             Brush.verticalGradient(
                 listOf(
-                    artColor.copy(alpha = 0.70f),
-                    artColor.copy(alpha = 0.40f),
-                    MaterialTheme.colorScheme.background
+                    base.blendToward(artColor, 0.70f * art.strength),
+                    base.blendToward(artColor, 0.40f * art.strength),
+                    base
                 )
             )
         )
@@ -457,7 +461,12 @@ fun NowPlayingScreen(
         )
     }
     if (showLyrics) {
-        ModalBottomSheet(onDismissRequest = { showLyrics = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showLyrics = false },
+            containerColor = dynamicContainerColor(
+                MaterialTheme.colorScheme.surfaceContainerLow
+            )
+        ) {
             LyricsContent(song = currentSong, positionMs = state.positionMs)
         }
     }
@@ -567,6 +576,9 @@ private fun SleepTimerDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = dynamicContainerColor(
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        ),
         title = { Text("Sleep timer") },
         text = {
             Column {
@@ -595,6 +607,9 @@ private fun SleepTimerDialog(
 private fun SpeedDialog(current: Float, onDismiss: () -> Unit, onPick: (Float) -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = dynamicContainerColor(
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        ),
         title = { Text("Playback speed") },
         text = {
             Column {
@@ -725,9 +740,14 @@ fun QueueScreen(
                     val isDragging = draggingPos == pos
                     Surface(
                         tonalElevation = if (isDragging) 8.dp else 0.dp,
+                        // Transparent so the dynamic background shows
+                        // through the queue; only the dragged row is
+                        // lifted onto a tinted surface.
                         color = if (isDragging)
-                            MaterialTheme.colorScheme.surfaceVariant
-                        else MaterialTheme.colorScheme.surface,
+                            dynamicContainerColor(
+                                MaterialTheme.colorScheme.surfaceVariant, 0.35f
+                            )
+                        else Color.Transparent,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(72.dp)
