@@ -122,7 +122,7 @@ fun LocalWaveTheme(
             tertiary = seed.tertiary,
             onBackground = Color(0xFF17141F),
             onSurface = Color(0xFF17141F),
-            onSurfaceVariant = Color(0xFF44404A)
+            onSurfaceVariant = Color(0xFF3A3640)
         )
     }
     MaterialTheme(colorScheme = colors) {
