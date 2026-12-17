@@ -1205,7 +1205,7 @@ fun SettingsScreen(
             Text("About", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Music 1.5.4 — a full-featured offline music player.\n" +
+                "Music 1.5.5 — a full-featured offline music player.\n" +
                     "$songCount songs in your library.\n\n" +
                     "Plays MP3, FLAC, AAC/M4A, OGG/Opus and WAV files stored on this phone. " +
                     "Background playback, notification and headset controls, playlists, " +

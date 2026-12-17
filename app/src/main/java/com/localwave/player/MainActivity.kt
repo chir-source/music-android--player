@@ -64,8 +64,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -73,11 +77,16 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -111,6 +120,12 @@ import com.localwave.player.ui.SongListDetailScreen
 import com.localwave.player.ui.SongsScreen
 import com.localwave.player.util.formatDuration
 import com.localwave.player.util.formatSize
+import com.localwave.player.util.miniPlayerAlpha
+import com.localwave.player.util.playerAlpha
+import com.localwave.player.util.playerCornerDp
+import com.localwave.player.util.playerScale
+import com.localwave.player.util.playerTranslationFraction
+import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
 
@@ -238,6 +253,28 @@ private fun LocalWaveAppContent(
     var tab by remember { mutableStateOf(Tab.HOME) }
     var detail by remember { mutableStateOf<Detail?>(null) }
     var showNowPlaying by remember { mutableStateOf(false) }
+    // Player expand morph: 0 = mini player only, 1 = full player.
+    // Tapping the mini player animates it up, pull-down / down arrow /
+    // back animate it back down, and the pull gesture drives it with
+    // the finger (see NowPlayingScreen callbacks).
+    val playerProgress = remember { Animatable(0f) }
+    val playerScope = rememberCoroutineScope()
+    fun openPlayer() {
+        showNowPlaying = true
+        playerScope.launch {
+            playerProgress.animateTo(
+                1f, tween(durationMillis = 340, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+    fun closePlayer() {
+        playerScope.launch {
+            playerProgress.animateTo(
+                0f, tween(durationMillis = 300, easing = FastOutSlowInEasing)
+            )
+            showNowPlaying = false
+        }
+    }
     var showQueue by remember { mutableStateOf(false) }
     var menuSong by remember { mutableStateOf<Song?>(null) }
     var addToPlaylistSong by remember { mutableStateOf<Song?>(null) }
@@ -309,7 +346,7 @@ private fun LocalWaveAppContent(
         // Give the media controller a moment to connect.
         kotlinx.coroutines.delay(600)
         vm.player.playSongs(listOf(song))
-        showNowPlaying = true
+        openPlayer()
         onExternalConsumed()
     }
 
@@ -403,7 +440,7 @@ private fun LocalWaveAppContent(
     BackHandler(enabled = showQueue || showNowPlaying || detail != null) {
         when {
             showQueue -> showQueue = false
-            showNowPlaying -> showNowPlaying = false
+            showNowPlaying -> closePlayer()
             else -> detail = null
         }
     }
@@ -434,8 +471,15 @@ private fun LocalWaveAppContent(
     Scaffold(
         containerColor = Color.Transparent,
         topBar = {
-            if (!showNowPlaying && !showQueue && detail == null) {
+            // Bars stay composed (fading/sliding) while the player
+            // morphs over them, and leave only once it fully covers
+            // them, so the content padding never jumps mid-animation.
+            if (!showQueue && detail == null && playerProgress.value < 0.98f) {
                 TopAppBar(
+                    modifier = Modifier.graphicsLayer {
+                        alpha = miniPlayerAlpha(playerProgress.value)
+                        translationY = -size.height * playerProgress.value * 0.6f
+                    },
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = Color.Transparent
                     ),
@@ -468,11 +512,16 @@ private fun LocalWaveAppContent(
             }
         },
         bottomBar = {
-            if (!showNowPlaying && !showQueue) {
-                Column {
+            if (!showQueue && playerProgress.value < 0.98f) {
+                Column(
+                    Modifier.graphicsLayer {
+                        alpha = miniPlayerAlpha(playerProgress.value)
+                        translationY = size.height * playerProgress.value * 0.7f
+                    }
+                ) {
                     MiniPlayer(
                         state = playerState,
-                        onOpen = { showNowPlaying = true },
+                        onOpen = { openPlayer() },
                         onToggle = { vm.player.togglePlayPause() },
                         onNext = { vm.player.next() },
                         artShape = artShape
@@ -520,36 +569,6 @@ private fun LocalWaveAppContent(
                     controller = vm.player,
                     onBack = { showQueue = false }
                 )
-
-                showNowPlaying -> {
-                    val current = vm.songById(playerState.currentSongId)
-                    NowPlayingScreen(
-                        state = playerState,
-                        currentSong = current,
-                        isFavorite = current != null && current.id in favoriteIds,
-                        controller = vm.player,
-                        doubleTapSeekSec = doubleTapSeekSec,
-                        onClose = { showNowPlaying = false },
-                        onToggleFavorite = {
-                            current?.let { song ->
-                                val wasLiked = song.id in favoriteIds
-                                vm.toggleFavorite(song)
-                                toast(
-                                    if (wasLiked) "Removed from Liked songs"
-                                    else "Added to Liked songs — find it in Playlists"
-                                )
-                            }
-                        },
-                        onShare = {
-                            if (current != null) shareSong(current)
-                            else toast("Play a song from your library to share it")
-                        },
-                        onEqualizer = { openEqualizer() },
-                        onOpenQueue = { showQueue = true },
-                        artShape = artShape,
-                        swipeArtwork = swipeArtwork
-                    )
-                }
 
                 detail != null -> when (val d = detail!!) {
                     is Detail.AlbumDetail -> {
@@ -759,6 +778,97 @@ private fun LocalWaveAppContent(
             }
         }
     }
+
+    // Full player as a morphing sheet over the library: it rises from
+    // the mini player (travel + scale + fade + rounded top corners,
+    // artwork growing from thumbnail size) and sinks back the same
+    // way, following the finger during a pull-down.
+    if (showNowPlaying && !showQueue) {
+        val current = vm.songById(playerState.currentSongId)
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val heightPx = with(LocalDensity.current) { maxHeight.toPx() }
+            Box(
+                Modifier.fillMaxSize()
+                    .graphicsLayer {
+                        // Read in the layer phase, not composition, so
+                        // the morph does not recompose the player screen
+                        // on every frame.
+                        val progress = playerProgress.value
+                        translationY =
+                            playerTranslationFraction(progress) * heightPx
+                        val scale = playerScale(progress)
+                        scaleX = scale
+                        scaleY = scale
+                        alpha = playerAlpha(progress)
+                        shape = RoundedCornerShape(
+                            topStart = playerCornerDp(progress).dp,
+                            topEnd = playerCornerDp(progress).dp
+                        )
+                        clip = true
+                    }
+                    // Swallow leftover taps so nothing underneath the
+                    // sheet (mini player, nav, lists) can be hit
+                    // through its empty areas mid-animation.
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent(PointerEventPass.Final)
+                                    .changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+            ) {
+                NowPlayingScreen(
+                    state = playerState,
+                    currentSong = current,
+                    isFavorite = current != null && current.id in favoriteIds,
+                    controller = vm.player,
+                    doubleTapSeekSec = doubleTapSeekSec,
+                    onClose = { closePlayer() },
+                    onToggleFavorite = {
+                        current?.let { song ->
+                            val wasLiked = song.id in favoriteIds
+                            vm.toggleFavorite(song)
+                            toast(
+                                if (wasLiked) "Removed from Liked songs"
+                                else "Added to Liked songs — find it in Playlists"
+                            )
+                        }
+                    },
+                    onShare = {
+                        if (current != null) shareSong(current)
+                        else toast("Play a song from your library to share it")
+                    },
+                    onEqualizer = { openEqualizer() },
+                    onOpenQueue = { showQueue = true },
+                    artShape = artShape,
+                    swipeArtwork = swipeArtwork,
+                    expandProgress = { playerProgress.value },
+                    onPullDrag = { fraction ->
+                        playerScope.launch {
+                            playerProgress.snapTo(
+                                (1f - fraction).coerceIn(0f, 1f)
+                            )
+                        }
+                    },
+                    onPullRelease = { minimise ->
+                        if (minimise) {
+                            playerProgress.animateTo(
+                                0f,
+                                tween(300, easing = FastOutSlowInEasing)
+                            )
+                            showNowPlaying = false
+                        } else {
+                            playerProgress.animateTo(
+                                1f,
+                                tween(220, easing = FastOutSlowInEasing)
+                            )
+                        }
+                    }
+                )
+            }
+        }
+    }
     }
 
     // ---- Song options sheet --------------------------------------------------
@@ -787,7 +897,7 @@ private fun LocalWaveAppContent(
                     }
                 }
                 MenuRow(Icons.Filled.PlayArrow, "Play") {
-                    menuSong = null; play(listOf(song), 0, false); showNowPlaying = true
+                    menuSong = null; play(listOf(song), 0, false); openPlayer()
                 }
                 MenuRow(Icons.Filled.SkipNext, "Play next") {
                     menuSong = null; vm.player.playNext(song); toast("Playing next: ${song.title}")

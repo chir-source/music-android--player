@@ -2,11 +2,20 @@ package com.localwave.player.ui
 
 import android.content.Context
 import android.media.AudioManager
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -88,6 +97,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -112,6 +122,8 @@ import com.localwave.player.playback.PlayerUiState
 import com.localwave.player.util.formatDuration
 import com.localwave.player.util.loadSidecarLyrics
 import com.localwave.player.util.SwipeArtAction
+import com.localwave.player.util.artScaleForExpand
+import com.localwave.player.util.artTransitionDirection
 import com.localwave.player.util.shouldMinimisePull
 import com.localwave.player.util.swipeArtAction
 import kotlinx.coroutines.Dispatchers
@@ -122,6 +134,22 @@ import kotlinx.coroutines.withContext
 // ---------------------------------------------------------------------------
 // Mini player
 // ---------------------------------------------------------------------------
+
+/** One song as shown in the mini player, for the slide transition. */
+private data class MiniSlide(
+    val songId: Long?,
+    val queueIndex: Int,
+    val artwork: com.localwave.player.data.ArtworkSource?,
+    val title: String,
+    val artist: String
+)
+
+/** One song's cover in the full player, for the slide transition. */
+private data class ArtSlide(
+    val songId: Long?,
+    val queueIndex: Int,
+    val artwork: com.localwave.player.data.ArtworkSource?
+)
 
 @Composable
 fun MiniPlayer(
@@ -148,15 +176,40 @@ fun MiniPlayer(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AlbumArt(state.artwork, 48.dp, round = artShape == com.localwave.player.data.ArtShape.ROUND)
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(state.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface)
-                    Text(state.artist, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // Cover + title slide/fade to the next song instead of
+                // snapping; direction follows the queue movement.
+                AnimatedContent(
+                    targetState = MiniSlide(
+                        state.currentSongId, state.queueIndex, state.artwork,
+                        state.title, state.artist
+                    ),
+                    transitionSpec = {
+                        val direction = artTransitionDirection(
+                            initialState.queueIndex, targetState.queueIndex,
+                            state.queue.size, 0, 0
+                        )
+                        (slideInHorizontally(
+                            tween(300, easing = FastOutSlowInEasing)
+                        ) { direction * it / 3 } + fadeIn(tween(300))) togetherWith
+                            (slideOutHorizontally(
+                                tween(300, easing = FastOutSlowInEasing)
+                            ) { -direction * it / 3 } + fadeOut(tween(220)))
+                    },
+                    label = "miniPlayerSong",
+                    modifier = Modifier.weight(1f)
+                ) { slide ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AlbumArt(slide.artwork, 48.dp, round = artShape == com.localwave.player.data.ArtShape.ROUND)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(slide.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface)
+                            Text(slide.artist, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                 }
                 IconButton(onClick = onToggle) {
                     Icon(
@@ -195,7 +248,14 @@ fun NowPlayingScreen(
     onOpenQueue: () -> Unit,
     artShape: com.localwave.player.data.ArtShape =
         com.localwave.player.data.ArtShape.SQUARE,
-    swipeArtwork: Boolean = true
+    swipeArtwork: Boolean = true,
+    // 0 = mini player only, 1 = full player. Owned by the app root,
+    // which morphs this screen (travel/scale/fade) with it; the pull
+    // gesture below drives it through the callbacks so minimising
+    // animates to completion instead of snapping away.
+    expandProgress: () -> Float = { 1f },
+    onPullDrag: (Float) -> Unit = {},
+    onPullRelease: suspend (Boolean) -> Unit = {}
 ) {
     var showLyrics by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
@@ -239,8 +299,30 @@ fun NowPlayingScreen(
     var artSwipeActive by remember { mutableStateOf(false) }
     var artSwipeVelocity by remember { mutableFloatStateOf(0f) }
     val haptics = LocalHapticFeedback.current
-    LaunchedEffect(state.currentSongId) { artSwipeOffset.snapTo(0f) }
-    val pullConnection = remember(onClose, scrollState, pullThresholdPx) {
+    // Direction the user just asked for (swipe / Next / Previous), so
+    // the cover slides the right way even on a shuffle jump. It goes
+    // stale quickly (see artTransitionDirection) in case no song
+    // change follows, e.g. Previous restarting the track.
+    var pendingDirection by remember { mutableIntStateOf(0) }
+    var pendingAtMs by remember { mutableStateOf(0L) }
+    fun markPending(direction: Int) {
+        pendingDirection = direction
+        pendingAtMs = System.currentTimeMillis()
+    }
+    val screenHeightDp =
+        androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
+    val screenHeightPx = with(density) { screenHeightDp.dp.toPx() }
+    // Fully open again (snap-back finished, or a cancelled minimise):
+    // the pull accumulator must not leak into the next pull.
+    LaunchedEffect(Unit) {
+        androidx.compose.runtime.snapshotFlow { expandProgress() }.collect { progress ->
+            if (progress >= 0.999f && pullOffset.value > 0f) pullOffset.snapTo(0f)
+        }
+    }
+    val pullConnection = remember(
+        onClose, scrollState, pullThresholdPx, screenHeightPx,
+        onPullDrag, onPullRelease
+    ) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
@@ -251,18 +333,23 @@ fun NowPlayingScreen(
                 if (!pullingDown && !pushingBack) return Offset.Zero
                 val next = (pullOffset.value + available.y * 0.55f).coerceAtLeast(0f)
                 pullScope.launch { pullOffset.snapTo(next) }
+                // The app root morphs the player with the finger:
+                // progress drops as the pull grows.
+                if (screenHeightPx > 0f) onPullDrag(next / screenHeightPx)
                 return Offset(0f, available.y)
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
                 if (pullOffset.value <= 0f) return Velocity.Zero
                 if (shouldMinimisePull(pullOffset.value, available.y, pullThresholdPx)) {
-                    pullOffset.animateTo(
-                        with(density) { 420.dp.toPx() }, tween(durationMillis = 160)
-                    )
-                    onClose()
+                    // Animate the rest of the way down to the mini
+                    // player from wherever the finger left it.
+                    onPullRelease(true)
                 } else {
-                    pullOffset.animateTo(0f, tween(durationMillis = 220))
+                    pullScope.launch {
+                        pullOffset.animateTo(0f, tween(durationMillis = 220))
+                    }
+                    onPullRelease(false)
                 }
                 return available
             }
@@ -279,7 +366,6 @@ fun NowPlayingScreen(
     ) {
         Column(
             Modifier.fillMaxSize()
-                .offset { IntOffset(0, pullOffset.value.roundToInt()) }
                 .verticalScroll(scrollState)
                 .padding(horizontal = 24.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -319,6 +405,13 @@ fun NowPlayingScreen(
                         rotationZ = artSwipeOffset.value / 90f
                         alpha = 1f - (kotlin.math.abs(artSwipeOffset.value) /
                             with(density) { 600.dp.toPx() }).coerceIn(0f, 0.35f)
+                        // While the player expands/minimises the cover
+                        // grows from / shrinks toward the mini-player
+                        // thumbnail at the bottom.
+                        val artScale = artScaleForExpand(expandProgress())
+                        scaleX = artScale
+                        scaleY = artScale
+                        transformOrigin = TransformOrigin(0.5f, 1f)
                     }
                     .shadow(
                         24.dp,
@@ -385,26 +478,31 @@ fun NowPlayingScreen(
                                                 haptics.performHapticFeedback(
                                                     HapticFeedbackType.LongPress
                                                 )
-                                                artSwipeOffset.animateTo(
-                                                    -with(density) { 420.dp.toPx() },
-                                                    tween(durationMillis = 160)
-                                                )
+                                                markPending(1)
                                                 // Same route as Next button:
                                                 // queue/shuffle order and
-                                                // resume-on-next apply.
+                                                // resume-on-next apply. The
+                                                // cover transition below
+                                                // slides the old cover out
+                                                // and the new one in while
+                                                // the finger offset eases
+                                                // back to centre — no snap.
                                                 controller.next()
-                                                artSwipeOffset.snapTo(0f)
+                                                artSwipeOffset.animateTo(
+                                                    0f,
+                                                    tween(320, easing = FastOutSlowInEasing)
+                                                )
                                             }
                                             SwipeArtAction.PREVIOUS -> {
                                                 haptics.performHapticFeedback(
                                                     HapticFeedbackType.LongPress
                                                 )
-                                                artSwipeOffset.animateTo(
-                                                    with(density) { 420.dp.toPx() },
-                                                    tween(durationMillis = 160)
-                                                )
+                                                markPending(-1)
                                                 controller.previousTrack()
-                                                artSwipeOffset.snapTo(0f)
+                                                artSwipeOffset.animateTo(
+                                                    0f,
+                                                    tween(320, easing = FastOutSlowInEasing)
+                                                )
                                             }
                                             SwipeArtAction.NONE ->
                                                 artSwipeOffset.animateTo(
@@ -425,11 +523,43 @@ fun NowPlayingScreen(
                         }
                     )
             ) {
-                AlbumArt(
-                    state.artwork, 600.dp,
-                    modifier = Modifier.fillMaxSize(), corner = 32.dp,
-                    round = artShape == com.localwave.player.data.ArtShape.ROUND
-                )
+                // Smooth cover change: the outgoing cover slides/fades
+                // out the way the finger (or Next/Previous) went, the
+                // incoming cover slides in from the other side with a
+                // slight scale. AlbumArt keeps showing the previous
+                // bitmap while the new cover extracts, so there is no
+                // placeholder flash; the dynamic background colour
+                // cross-fades at the app root.
+                AnimatedContent(
+                    targetState = ArtSlide(
+                        state.currentSongId, state.queueIndex, state.artwork
+                    ),
+                    transitionSpec = {
+                        val direction = artTransitionDirection(
+                            initialState.queueIndex, targetState.queueIndex,
+                            state.queue.size, pendingDirection,
+                            System.currentTimeMillis() - pendingAtMs
+                        )
+                        (slideInHorizontally(
+                            tween(330, easing = FastOutSlowInEasing)
+                        ) { direction * it } +
+                            fadeIn(tween(330)) +
+                            scaleIn(tween(330, easing = FastOutSlowInEasing), 0.94f)) togetherWith
+                            (slideOutHorizontally(
+                                tween(330, easing = FastOutSlowInEasing)
+                            ) { -direction * it } +
+                                fadeOut(tween(260)) +
+                                scaleOut(tween(330, easing = FastOutSlowInEasing), 0.94f))
+                    },
+                    label = "playerArtwork",
+                    modifier = Modifier.fillMaxSize()
+                ) { slide ->
+                    AlbumArt(
+                        slide.artwork, 600.dp,
+                        modifier = Modifier.fillMaxSize(), corner = 32.dp,
+                        round = artShape == com.localwave.player.data.ArtShape.ROUND
+                    )
+                }
                 androidx.compose.animation.AnimatedVisibility(
                     visible = seekForward != null,
                     enter = fadeIn(),
@@ -464,17 +594,36 @@ fun NowPlayingScreen(
             Spacer(Modifier.height(24.dp))
 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(state.title.ifBlank { "Nothing playing" },
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        listOf(state.artist, state.album).filter { it.isNotBlank() }.joinToString(" • "),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
+                AnimatedContent(
+                    targetState = Triple(
+                        state.currentSongId,
+                        state.title.ifBlank { "Nothing playing" },
+                        listOf(state.artist, state.album)
+                            .filter { it.isNotBlank() }.joinToString(" • ")
+                    ),
+                    transitionSpec = {
+                        (slideInVertically(
+                            tween(300, easing = FastOutSlowInEasing)
+                        ) { it / 3 } + fadeIn(tween(300))) togetherWith
+                            (slideOutVertically(
+                                tween(300, easing = FastOutSlowInEasing)
+                            ) { -it / 3 } + fadeOut(tween(200)))
+                    },
+                    label = "playerTitle",
+                    modifier = Modifier.weight(1f)
+                ) { (_, title, subtitle) ->
+                    Column {
+                        Text(title,
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            subtitle,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 IconButton(onClick = onToggleFavorite, enabled = currentSong != null) {
                     Icon(
@@ -527,7 +676,7 @@ fun NowPlayingScreen(
                         else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(onClick = { controller.previous() }) {
+                IconButton(onClick = { markPending(-1); controller.previous() }) {
                     Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous",
                         tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(42.dp))
@@ -547,7 +696,7 @@ fun NowPlayingScreen(
                         )
                     }
                 }
-                IconButton(onClick = { controller.next() }) {
+                IconButton(onClick = { markPending(1); controller.next() }) {
                     Icon(Icons.Filled.SkipNext, contentDescription = "Next",
                         tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(42.dp))

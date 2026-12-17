@@ -298,6 +298,38 @@ fun artworkTargetBucket(targetPx: Int): Int = when {
 }
 
 /**
+ * Power-of-two sample size for decoding artwork of [width] x [height]
+ * into a [bucket] px target.
+ *
+ * Normal covers keep the previous quality rule: sample as much as
+ * possible while both decoded sides stay at or above [bucket], so a
+ * square cover decodes to between bucket and 2*bucket px per side.
+ *
+ * Extreme aspect ratios additionally cap the longest decoded side at
+ * 2*bucket. Without that cap a 100000x1024 embedded image at bucket
+ * 1024 sampled by 1 (halving would drop the short side below the
+ * bucket) and decoded ~102M pixels. With it, that image samples by
+ * 64 to about 1563x16. Each decoded side is therefore at most
+ * 2*bucket, so the bitmap is at most (2*bucket)^2 pixels
+ * (4M px / ~16 MB ARGB at the 1024 player bucket, less at 256/512).
+ *
+ * Invalid dimensions or bucket return 1; callers reject non-positive
+ * image bounds before decoding.
+ */
+fun artworkSampleSize(width: Int, height: Int, bucket: Int): Int {
+    if (width <= 0 || height <= 0 || bucket <= 0) return 1
+    var sample = 1
+    // Long arithmetic: sample can reach 2^30 for pathological bounds,
+    // where sample * 2 would overflow Int.
+    while (width / (sample * 2L) >= bucket &&
+        height / (sample * 2L) >= bucket
+    ) sample *= 2
+    val longest = maxOf(width, height)
+    while (longest > 2L * bucket * sample) sample *= 2
+    return sample
+}
+
+/**
  * Cache identity for one song's artwork. Keyed by the song itself
  * (id + file uri), never by album alone: two songs with the same
  * album tag but different embedded covers must not share an entry.
@@ -344,3 +376,70 @@ fun swipeArtAction(
 /** [items] with every entry for [deletedId] removed (delete-from-list). */
 fun <T> withoutSong(items: List<T>, deletedId: Long, idOf: (T) -> Long): List<T> =
     items.filter { idOf(it) != deletedId }
+
+// ---------------------------------------------------------------------------
+// Transition animation logic (1.5.5). Pure functions so the direction and
+// progress mapping can be unit-tested without a device.
+// ---------------------------------------------------------------------------
+
+/**
+ * Which way the artwork should slide when the song changes:
+ * +1 = forward (new cover enters from the right, as on Next / swipe
+ * left / auto-advance), -1 = backward (enters from the left).
+ *
+ * A direction the user just asked for ([pendingDirection], set by the
+ * swipe or the Next/Previous buttons) wins while it is fresh; a stale
+ * one (e.g. Previous restarted the same track, so no song change
+ * followed) is ignored. Without a pending direction, only an exact
+ * step backward in the queue (including wrap from first to last)
+ * counts as backward — auto-advance and shuffle jumps are forward.
+ */
+fun artTransitionDirection(
+    previousIndex: Int,
+    newIndex: Int,
+    queueSize: Int,
+    pendingDirection: Int,
+    pendingAgeMs: Long
+): Int {
+    if (pendingDirection != 0 && pendingAgeMs in 0..1500L) {
+        return if (pendingDirection > 0) 1 else -1
+    }
+    if (previousIndex < 0 || newIndex < 0 || queueSize <= 1) return 1
+    if (newIndex == previousIndex - 1) return -1
+    if (previousIndex == 0 && newIndex == queueSize - 1) return -1
+    return 1
+}
+
+/**
+ * Player expand progress mapping. Progress is 0 = mini player only,
+ * 1 = full player. All functions clamp their input so an overshooting
+ * animation or an over-long pull can never produce a wild transform.
+ */
+
+/** Fraction of the screen height the full player is shifted down. */
+fun playerTranslationFraction(progress: Float): Float =
+    (1f - progress.coerceIn(0f, 1f)) * 0.94f
+
+/** Full-player scale: slightly shrunk while it is still travelling. */
+fun playerScale(progress: Float): Float =
+    0.92f + 0.08f * progress.coerceIn(0f, 1f)
+
+/** Full-player opacity: fades in over the first part of the travel. */
+fun playerAlpha(progress: Float): Float =
+    (progress.coerceIn(0f, 1f) / 0.55f).coerceIn(0f, 1f)
+
+/** Mini player / bars opacity: the mirror of the player opening. */
+fun miniPlayerAlpha(progress: Float): Float =
+    1f - (progress.coerceIn(0f, 1f) / 0.45f).coerceIn(0f, 1f)
+
+/**
+ * Artwork scale inside the player while expanding/minimising: the
+ * cover grows from near the mini-player thumbnail toward full size
+ * (combined with the whole-player transform).
+ */
+fun artScaleForExpand(progress: Float): Float =
+    0.72f + 0.28f * progress.coerceIn(0f, 1f)
+
+/** Top corner radius (dp) of the player sheet while it travels. */
+fun playerCornerDp(progress: Float): Float =
+    (1f - progress.coerceIn(0f, 1f)) * 28f

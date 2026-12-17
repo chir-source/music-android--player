@@ -7,6 +7,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.LruCache
 import com.localwave.player.util.ArtworkSourceKind
+import com.localwave.player.util.artworkSampleSize
 import com.localwave.player.util.artworkSourceKind
 import com.localwave.player.util.artworkTargetBucket
 import kotlinx.coroutines.CompletableDeferred
@@ -145,6 +146,12 @@ object SongArtworkLoader {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, songUri)
+            // MediaMetadataRetriever has no size query or streaming
+            // read for the embedded picture: it allocates the whole
+            // ByteArray before this cap can run, so an oversized
+            // picture still costs one transient allocation. The cap
+            // does stop it reaching the decoder, and the sampled
+            // decode (artworkSampleSize) bounds the bitmap itself.
             val bytes = retriever.embeddedPicture ?: return null
             if (bytes.isEmpty() || bytes.size > MAX_EMBEDDED_BYTES) return null
             decodeBytes(bytes, bucket)
@@ -163,7 +170,7 @@ object SongArtworkLoader {
             }
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
             val options = BitmapFactory.Options().apply {
-                inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, bucket)
+                inSampleSize = artworkSampleSize(bounds.outWidth, bounds.outHeight, bucket)
             }
             context.contentResolver.openInputStream(uri)?.use { input ->
                 BitmapFactory.decodeStream(input, null, options)
@@ -172,20 +179,14 @@ object SongArtworkLoader {
 
     /** Sampled decode of raw image bytes (embedded picture / metadata). */
     fun decodeBytes(bytes: ByteArray, bucket: Int): Bitmap? = runCatching {
+        if (bytes.isEmpty() || bytes.size > MAX_EMBEDDED_BYTES) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         val options = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, bucket)
+            inSampleSize = artworkSampleSize(bounds.outWidth, bounds.outHeight, bucket)
         }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
     }.getOrNull()
 
-    private fun sampleSize(width: Int, height: Int, bucket: Int): Int {
-        var sample = 1
-        while (width / (sample * 2) >= bucket &&
-            height / (sample * 2) >= bucket
-        ) sample *= 2
-        return sample
-    }
 }

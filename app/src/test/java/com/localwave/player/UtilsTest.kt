@@ -3,6 +3,7 @@ package com.localwave.player
 import com.localwave.player.util.ArtworkSourceKind
 import com.localwave.player.util.artColorTarget
 import com.localwave.player.util.artworkCacheKey
+import com.localwave.player.util.artworkSampleSize
 import com.localwave.player.util.artworkSourceKind
 import com.localwave.player.util.artworkTargetBucket
 import com.localwave.player.util.blendArgb
@@ -12,6 +13,13 @@ import com.localwave.player.util.SwipeArtAction
 import com.localwave.player.util.shouldMinimisePull
 import com.localwave.player.util.swipeArtAction
 import com.localwave.player.util.withoutSong
+import com.localwave.player.util.artScaleForExpand
+import com.localwave.player.util.artTransitionDirection
+import com.localwave.player.util.miniPlayerAlpha
+import com.localwave.player.util.playerAlpha
+import com.localwave.player.util.playerCornerDp
+import com.localwave.player.util.playerScale
+import com.localwave.player.util.playerTranslationFraction
 import com.localwave.player.util.vividArtStop
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
@@ -254,5 +262,101 @@ class UtilsTest {
         assertEquals(listOf(1L, 3L), withoutSong(songs, 2L) { it })
         assertEquals(songs, withoutSong(songs, 99L) { it })
         assertEquals(emptyList<Long>(), withoutSong(listOf(5L), 5L) { it })
+    }
+
+    @Test
+    fun artworkSamplingBoundsExtremeAspectRatios() {
+        fun decoded(dim: Int, sample: Int) = (dim + sample - 1) / sample
+        fun assertBounded(width: Int, height: Int, bucket: Int) {
+            val sample = artworkSampleSize(width, height, bucket)
+            assertTrue("sample is a power of two", sample > 0 && sample and (sample - 1) == 0)
+            assertTrue("decoded width bounded", decoded(width, sample) <= 2 * bucket)
+            assertTrue("decoded height bounded", decoded(height, sample) <= 2 * bucket)
+            assertTrue(
+                "decoded pixels bounded",
+                decoded(width, sample).toLong() * decoded(height, sample) <=
+                    4L * bucket * bucket
+            )
+        }
+        // The 1.5.4 audit edge: extremely wide-but-short embedded art
+        // used to sample by 1 at the player bucket (~102M pixels).
+        assertEquals(64, artworkSampleSize(100_000, 1_024, 1_024))
+        assertEquals(64, artworkSampleSize(1_024, 100_000, 1_024))
+        assertEquals(256, artworkSampleSize(100_000, 1_024, 256))
+        assertBounded(100_000, 1_024, 1_024)
+        assertBounded(1_024, 100_000, 512)
+        assertBounded(Int.MAX_VALUE, 1, 1_024)
+        assertBounded(1, Int.MAX_VALUE, 256)
+        // Normal covers keep the previous quality exactly.
+        assertEquals(2, artworkSampleSize(3_000, 3_000, 1_024))
+        assertEquals(2, artworkSampleSize(2_048, 2_048, 1_024))
+        assertEquals(1, artworkSampleSize(1_024, 1_024, 1_024))
+        assertEquals(2, artworkSampleSize(4_000, 2_000, 1_024))
+        assertEquals(2, artworkSampleSize(800, 600, 256))
+        // Tiny art is never upscaled or sampled away.
+        assertEquals(1, artworkSampleSize(100, 50, 256))
+        assertEquals(1, artworkSampleSize(1, 1, 1_024))
+        // Invalid input is safe; callers reject bad bounds first.
+        assertEquals(1, artworkSampleSize(0, 1_024, 1_024))
+        assertEquals(1, artworkSampleSize(1_024, 0, 1_024))
+        assertEquals(1, artworkSampleSize(-5, -5, 256))
+        assertEquals(1, artworkSampleSize(1_024, 1_024, 0))
+        assertEquals(1, artworkSampleSize(1_024, 1_024, -1))
+    }
+
+    @Test
+    fun artTransitionDirections() {
+        // Fresh user intent wins (swipe / buttons), even on a shuffle jump.
+        assertEquals(1, artTransitionDirection(3, 7, 10, 1, 100))
+        assertEquals(-1, artTransitionDirection(3, 7, 10, -1, 100))
+        assertEquals(-1, artTransitionDirection(0, 9, 10, -1, 0))
+        // Stale intent (Previous restarted the track) is ignored.
+        assertEquals(1, artTransitionDirection(3, 4, 10, -1, 5_000))
+        // No intent: auto-advance and shuffle jumps go forward,
+        // an exact step back (incl. wrap) goes backward.
+        assertEquals(1, artTransitionDirection(3, 4, 10, 0, 0))
+        assertEquals(1, artTransitionDirection(9, 0, 10, 0, 0))
+        assertEquals(1, artTransitionDirection(3, 8, 10, 0, 0))
+        assertEquals(-1, artTransitionDirection(4, 3, 10, 0, 0))
+        assertEquals(-1, artTransitionDirection(0, 9, 10, 0, 0))
+        // Degenerate queues / unknown indices default to forward.
+        assertEquals(1, artTransitionDirection(-1, 0, 10, 0, 0))
+        assertEquals(1, artTransitionDirection(0, 0, 1, 0, 0))
+        assertEquals(1, artTransitionDirection(0, 0, 0, 0, 0))
+    }
+
+    @Test
+    fun playerExpandProgressMapping() {
+        fun close(expected: Float, actual: Float) =
+            assertTrue("$expected vs $actual", kotlin.math.abs(expected - actual) < 0.001f)
+        // Endpoints: mini only -> full player.
+        close(0.94f, playerTranslationFraction(0f))
+        close(0f, playerTranslationFraction(1f))
+        close(0.92f, playerScale(0f))
+        close(1f, playerScale(1f))
+        close(0f, playerAlpha(0f))
+        close(1f, playerAlpha(1f))
+        close(1f, miniPlayerAlpha(0f))
+        close(0f, miniPlayerAlpha(1f))
+        close(0.72f, artScaleForExpand(0f))
+        close(1f, artScaleForExpand(1f))
+        close(28f, playerCornerDp(0f))
+        close(0f, playerCornerDp(1f))
+        // Out-of-range progress is clamped, never wild.
+        close(0.94f, playerTranslationFraction(-2f))
+        close(0f, playerTranslationFraction(3f))
+        close(1f, playerAlpha(3f))
+        close(0f, miniPlayerAlpha(3f))
+        close(1f, artScaleForExpand(3f))
+        // Monotonic through the travel.
+        var prevTranslation = Float.MAX_VALUE
+        var prevAlpha = -1f
+        for (i in 0..10) {
+            val p = i / 10f
+            assertTrue(playerTranslationFraction(p) <= prevTranslation)
+            assertTrue(playerAlpha(p) >= prevAlpha)
+            prevTranslation = playerTranslationFraction(p)
+            prevAlpha = playerAlpha(p)
+        }
     }
 }
