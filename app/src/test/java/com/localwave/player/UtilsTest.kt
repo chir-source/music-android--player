@@ -1,5 +1,23 @@
 package com.localwave.player
 
+import com.localwave.player.util.DuplicateInput
+import com.localwave.player.util.LyricLine
+import com.localwave.player.util.M3uEntry
+import com.localwave.player.util.PlayStatInput
+import com.localwave.player.util.buildM3u
+import com.localwave.player.util.canSwipeRemoveQueueRow
+import com.localwave.player.util.combinedVolumeFactor
+import com.localwave.player.util.crossfadeVolumeFactor
+import com.localwave.player.util.currentLyricIndex
+import com.localwave.player.util.duplicateGroups
+import com.localwave.player.util.lyricsAreSynced
+import com.localwave.player.util.mostPlayedIds
+import com.localwave.player.util.movedOrder
+import com.localwave.player.util.normalizeForDuplicate
+import com.localwave.player.util.pagerCoverLeftPx
+import com.localwave.player.util.pagerNeighbourVisibleAtRest
+import com.localwave.player.util.recentlyPlayedIds
+import com.localwave.player.util.sleepFadeFactor
 import com.localwave.player.util.ArtworkSourceKind
 import com.localwave.player.util.artColorTarget
 import com.localwave.player.util.artworkCacheKey
@@ -571,5 +589,124 @@ class UtilsTest {
         assertEquals(0.5f, pullTravelFraction(940f, 2000f), 0.001f)
         assertEquals(1f, pullTravelFraction(5000f, 2000f), 0.001f)
         assertEquals(0f, pullTravelFraction(100f, 0f), 0.001f)
+    }
+
+    @Test
+    fun crossfadeAndSleepVolumeCurves() {
+        // Off = full volume everywhere.
+        assertEquals(1f, crossfadeVolumeFactor(0, 200_000, 0), 0.001f)
+        // 4s crossfade: silent-ish at very start/end, full in middle.
+        assertEquals(0f, crossfadeVolumeFactor(0, 200_000, 4_000), 0.001f)
+        assertEquals(0.5f, crossfadeVolumeFactor(2_000, 200_000, 4_000), 0.01f)
+        assertEquals(1f, crossfadeVolumeFactor(100_000, 200_000, 4_000), 0.001f)
+        assertEquals(0.5f, crossfadeVolumeFactor(198_000, 200_000, 4_000), 0.01f)
+        assertEquals(0f, crossfadeVolumeFactor(200_000, 200_000, 4_000), 0.001f)
+        // Short track: window capped at a quarter, middle stays full.
+        assertEquals(1f, crossfadeVolumeFactor(4_000, 8_000, 6_000), 0.001f)
+        // Manual skip: short fade-in only.
+        assertEquals(1f, crossfadeVolumeFactor(1_500, 200_000, 4_000, 1_000), 0.001f)
+        // Sleep: full until last minute, then ramp to 0.
+        assertEquals(1f, sleepFadeFactor(120_000, 1_800_000), 0.001f)
+        assertEquals(0.5f, sleepFadeFactor(30_000, 1_800_000), 0.01f)
+        assertEquals(0f, sleepFadeFactor(0, 1_800_000), 0.001f)
+        // Short timer: last 10% window.
+        assertEquals(1f, sleepFadeFactor(40_000, 300_000), 0.001f)
+        assertEquals(0.5f, sleepFadeFactor(15_000, 300_000), 0.01f)
+        // Combined owner multiplies and clamps.
+        assertEquals(0.25f, combinedVolumeFactor(0.5f, 0.5f), 0.001f)
+        assertEquals(1f, combinedVolumeFactor(2f, 1f), 0.001f)
+    }
+
+    @Test
+    fun smartPlaylistRanking() {
+        val stats = listOf(
+            PlayStatInput(1, 5, 100), PlayStatInput(2, 9, 50),
+            PlayStatInput(3, 9, 200), PlayStatInput(4, 0, 300),
+            PlayStatInput(5, 1, 0)
+        )
+        assertEquals(listOf(3L, 2L, 1L, 5L), mostPlayedIds(stats))
+        assertEquals(listOf(4L, 3L, 1L, 2L), recentlyPlayedIds(stats))
+        assertEquals(listOf(3L, 2L), mostPlayedIds(stats, limit = 2))
+        assertTrue(mostPlayedIds(emptyList()).isEmpty())
+    }
+
+    @Test
+    fun m3uExportFormat() {
+        val text = buildM3u(listOf(
+            M3uEntry("আমি চিনি গো", "Kishore Kumar", 168_000,
+                "/storage/Music/ami.mp3"),
+            M3uEntry("Line\nBreak", "", 0, "content://media/1")
+        ))
+        assertTrue(text.startsWith("#EXTM3U\n"))
+        assertTrue(text.contains("#EXTINF:168,Kishore Kumar - আমি চিনি গো"))
+        assertTrue(text.contains("/storage/Music/ami.mp3"))
+        assertTrue(text.contains("#EXTINF:0,Line Break"))
+        assertFalse(text.contains("Line\nBreak"))
+    }
+
+    @Test
+    fun duplicateGrouping() {
+        val inputs = listOf(
+            DuplicateInput(1, "Ami Chini Go!", "Kishore Kumar", 168_000, 5_000),
+            DuplicateInput(2, "ami chini go", "kishore kumar", 168_900, 9_000),
+            DuplicateInput(3, "Ami Chini Go", "Other Artist", 168_000, 7_000),
+            DuplicateInput(4, "Unique", "Kishore Kumar", 100_000, 1_000)
+        )
+        val groups = duplicateGroups(inputs)
+        assertEquals(1, groups.size)
+        // Biggest file first = the copy to keep.
+        assertEquals(listOf(2L, 1L), groups[0].map { it.songId })
+        assertEquals("ami chini go", normalizeForDuplicate(" Ami--Chini  Go! "))
+    }
+
+    @Test
+    fun lyricTimingAndQueueRules() {
+        val synced = listOf(
+            LyricLine(0, "intro"), LyricLine(10_000, "a"),
+            LyricLine(20_000, "b")
+        )
+        assertTrue(lyricsAreSynced(synced))
+        assertEquals(0, currentLyricIndex(synced, 5_000))
+        assertEquals(1, currentLyricIndex(synced, 10_000))
+        assertEquals(2, currentLyricIndex(synced, 99_000))
+        val plain = listOf(LyricLine(0, "a"), LyricLine(0, "b"))
+        assertFalse(lyricsAreSynced(plain))
+        assertEquals(-1, currentLyricIndex(plain, 50_000))
+        // Queue reorder + swipe-remove protection.
+        assertEquals(listOf(1, 3, 2, 4), movedOrder(listOf(1, 2, 3, 4), 2, 1))
+        assertEquals(listOf(1, 2), movedOrder(listOf(1, 2), 5, 0))
+        assertFalse(canSwipeRemoveQueueRow(2, 2, 5))
+        assertTrue(canSwipeRemoveQueueRow(3, 2, 5))
+        assertFalse(canSwipeRemoveQueueRow(9, 2, 5))
+    }
+
+    @Test
+    fun pagerNeighboursFullyOffScreenAtRest() {
+        // Device-density maths: 1080px screen, 24dp padding each
+        // side at density 2.75 -> viewport = 1080 - 132 = 948px.
+        // Cover fills the viewport, gap 16dp = 44px.
+        val viewport = 948f
+        val cover = viewport
+        val gap = 44f
+        assertFalse(pagerNeighbourVisibleAtRest(viewport, cover, gap))
+        // Next cover starts a full gap beyond the right edge;
+        // previous cover ends a full gap before the left edge.
+        assertEquals(viewport + gap, pagerCoverLeftPx(1, cover, gap, 0f), 0.01f)
+        assertEquals(
+            -gap,
+            pagerCoverLeftPx(-1, cover, gap, 0f) + cover, 0.01f
+        )
+        // No shadow is drawn on pager covers (1.6.0), so nothing
+        // can blur across that gap into the viewport at rest.
+        // During a drag the neighbour enters exactly with the
+        // finger: 100px drag -> next cover 100px into view.
+        assertEquals(
+            viewport + gap - 100f,
+            pagerCoverLeftPx(1, cover, gap, -100f), 0.01f
+        )
+        // The old 94%-width cover DID peek at rest (regression).
+        assertTrue(
+            pagerNeighbourVisibleAtRest(viewport, viewport * 0.94f, gap)
+        )
     }
 }

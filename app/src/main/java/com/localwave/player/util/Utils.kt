@@ -685,3 +685,153 @@ fun artScaleForExpand(progress: Float): Float =
 /** Top corner radius (dp) of the player sheet while it travels. */
 fun playerCornerDp(progress: Float): Float =
     (1f - progress.coerceIn(0f, 1f)) * 28f
+
+// ---------------------------------------------------------------------------
+// 1.6.0 feature logic. Pure functions, unit-tested on the JVM.
+// ---------------------------------------------------------------------------
+
+/** Smooth (cosine) 0..1 ramp for a fade progress in 0..1. */
+fun fadeCurve(progress: Float): Float {
+    val p = progress.coerceIn(0f, 1f)
+    return (0.5f - 0.5f * kotlin.math.cos(Math.PI.toFloat() * p))
+}
+
+/**
+ * Pseudo-crossfade volume factor for one track: fade in over the
+ * first [crossfadeMs], fade out over the last [crossfadeMs].
+ * Media3 has one ExoPlayer here, so songs do not truly overlap;
+ * the end of one song fades down and the start of the next fades
+ * up. Short tracks use at most a quarter of their length per side
+ * so the middle is never silent. 0 crossfade = always 1.
+ */
+fun crossfadeVolumeFactor(
+    positionMs: Long,
+    durationMs: Long,
+    crossfadeMs: Long,
+    fadeInMs: Long = crossfadeMs
+): Float {
+    if (crossfadeMs <= 0L || durationMs <= 0L) return 1f
+    val window = minOf(crossfadeMs, durationMs / 4).coerceAtLeast(1L)
+    val inWindow = minOf(fadeInMs, window).coerceAtLeast(0L)
+    val fadeIn = if (inWindow <= 0L || positionMs >= inWindow) 1f
+        else fadeCurve(positionMs.toFloat() / inWindow)
+    val remaining = durationMs - positionMs
+    val fadeOut = if (remaining >= window) 1f
+        else fadeCurve((remaining.coerceAtLeast(0L)).toFloat() / window)
+    return minOf(fadeIn, fadeOut).coerceIn(0f, 1f)
+}
+
+/**
+ * Sleep-timer fade factor: full volume until the final fade window
+ * (last 60 seconds, or last 10% of a shorter timer), then a smooth
+ * ramp to silence at zero remaining.
+ */
+fun sleepFadeFactor(remainingMs: Long, totalMs: Long): Float {
+    if (totalMs <= 0L) return 1f
+    if (remainingMs <= 0L) return 0f
+    val window = minOf(60_000L, (totalMs * 0.10).toLong()).coerceAtLeast(1L)
+    if (remainingMs >= window) return 1f
+    return fadeCurve(remainingMs.toFloat() / window)
+}
+
+/** Single volume owner: crossfade and sleep fade multiply. */
+fun combinedVolumeFactor(crossfade: Float, sleep: Float): Float =
+    (crossfade.coerceIn(0f, 1f) * sleep.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+
+data class PlayStatInput(val songId: Long, val playCount: Int, val lastPlayedAt: Long)
+
+/** Most-played song ids: play count, then most recent, top [limit]. */
+fun mostPlayedIds(stats: List<PlayStatInput>, limit: Int = 50): List<Long> =
+    stats.filter { it.playCount > 0 }
+        .sortedWith(compareByDescending<PlayStatInput> { it.playCount }
+            .thenByDescending { it.lastPlayedAt })
+        .take(limit.coerceAtLeast(0)).map { it.songId }
+
+/** Recently-played song ids: last played first, top [limit]. */
+fun recentlyPlayedIds(stats: List<PlayStatInput>, limit: Int = 50): List<Long> =
+    stats.filter { it.lastPlayedAt > 0 }
+        .sortedByDescending { it.lastPlayedAt }
+        .take(limit.coerceAtLeast(0)).map { it.songId }
+
+data class M3uEntry(
+    val title: String,
+    val artist: String,
+    val durationMs: Long,
+    val location: String
+)
+
+private fun m3uClean(text: String): String =
+    text.replace(Regex("[\\r\\n]+"), " ").trim()
+
+/**
+ * Extended M3U playlist text (UTF-8 when written). Locations are
+ * file paths when known so other players on the phone can resolve
+ * them; otherwise the content URI is written as-is.
+ */
+fun buildM3u(entries: List<M3uEntry>): String {
+    val out = StringBuilder("#EXTM3U\n")
+    for (entry in entries) {
+        val seconds = (entry.durationMs / 1000).coerceAtLeast(0L)
+        val label = listOf(m3uClean(entry.artist), m3uClean(entry.title))
+            .filter { it.isNotEmpty() }.joinToString(" - ")
+        out.append("#EXTINF:").append(seconds).append(',')
+            .append(label.ifEmpty { "Unknown" }).append('\n')
+        out.append(m3uClean(entry.location)).append('\n')
+    }
+    return out.toString()
+}
+
+data class DuplicateInput(
+    val songId: Long,
+    val title: String,
+    val artist: String,
+    val durationMs: Long,
+    val sizeBytes: Long
+)
+
+/** Normalised title/artist for duplicate matching. */
+fun normalizeForDuplicate(text: String): String =
+    text.lowercase(Locale.ROOT)
+        .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+        .trim().replace(Regex("\\s+"), " ")
+
+/**
+ * Duplicate groups: same normalised title + artist and duration
+ * within the same 2-second bucket. Only groups of 2+ are returned,
+ * largest group first; within a group the biggest file first
+ * (usually the best copy to keep).
+ */
+fun duplicateGroups(inputs: List<DuplicateInput>): List<List<DuplicateInput>> =
+    inputs.filter { normalizeForDuplicate(it.title).isNotEmpty() }
+        .groupBy {
+            normalizeForDuplicate(it.title) + "|" +
+                normalizeForDuplicate(it.artist) + "|" +
+                (it.durationMs / 2000L)
+        }
+        .values.filter { it.size > 1 }
+        .map { group -> group.sortedByDescending { it.sizeBytes } }
+        .sortedWith(compareByDescending<List<DuplicateInput>> { it.size }
+            .thenBy { normalizeForDuplicate(it.first().title) })
+
+/** True when lyric lines carry real timestamps (synced .lrc). */
+fun lyricsAreSynced(lines: List<LyricLine>): Boolean =
+    lines.any { it.timeMs > 0L }
+
+/** Index of the lyric line playing at [positionMs], or -1. */
+fun currentLyricIndex(lines: List<LyricLine>, positionMs: Long): Int =
+    if (!lyricsAreSynced(lines)) -1
+    else lines.indexOfLast { it.timeMs <= positionMs }
+
+/** [order] with the entry at [from] moved to [to] (queue reorder). */
+fun <T> movedOrder(order: List<T>, from: Int, to: Int): List<T> {
+    if (from !in order.indices || to !in order.indices || from == to) return order
+    return order.toMutableList().apply { add(to, removeAt(from)) }
+}
+
+/**
+ * Whether a queue row may be swipe-removed: never the currently
+ * playing song (removing it would interrupt playback); every other
+ * row can go, with Undo to put it back.
+ */
+fun canSwipeRemoveQueueRow(index: Int, currentIndex: Int, queueSize: Int): Boolean =
+    index in 0 until queueSize && index != currentIndex

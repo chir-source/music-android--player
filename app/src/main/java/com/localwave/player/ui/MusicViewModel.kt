@@ -18,6 +18,11 @@ import com.localwave.player.data.AccentTheme
 import com.localwave.player.data.ArtShape
 import com.localwave.player.data.ThemeMode
 import com.localwave.player.playback.PlayerController
+import com.localwave.player.util.DuplicateInput
+import com.localwave.player.util.PlayStatInput
+import com.localwave.player.util.duplicateGroups
+import com.localwave.player.util.mostPlayedIds
+import com.localwave.player.util.recentlyPlayedIds
 import com.localwave.player.util.resumablePosition
 import com.localwave.player.util.withoutSong
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -109,6 +114,12 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     private val _swipeArtwork = MutableStateFlow(prefs.getBoolean("swipe_artwork", true))
     val swipeArtwork: StateFlow<Boolean> = _swipeArtwork.asStateFlow()
 
+    /** Crossfade length in seconds (0 = off, default). */
+    private val _crossfadeSec = MutableStateFlow(
+        prefs.getInt("crossfade_sec", 0).takeIf { it in CROSSFADE_OPTIONS } ?: 0
+    )
+    val crossfadeSec: StateFlow<Int> = _crossfadeSec.asStateFlow()
+
     /**
      * Songs deleted from the device this session. MediaStore can lag
      * behind a delete, so refreshes filter these out instead of
@@ -151,20 +162,22 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             favs.mapNotNull { byId[it.songId] }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    // Smart playlists (1.6.0): top 50 from the existing play_stats
+    // table (playCount + lastPlayedAt already tracked; no migration).
     val recentlyPlayed: StateFlow<List<Song>> =
         combine(_songs, statsFlow) { songs, stats ->
             val byId = songs.associateBy { it.id }
-            stats.filter { it.lastPlayedAt > 0 }
-                .sortedByDescending { it.lastPlayedAt }
-                .mapNotNull { byId[it.songId] }
+            recentlyPlayedIds(
+                stats.map { PlayStatInput(it.songId, it.playCount, it.lastPlayedAt) }
+            ).mapNotNull { byId[it] }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val mostPlayed: StateFlow<List<Song>> =
         combine(_songs, statsFlow) { songs, stats ->
             val byId = songs.associateBy { it.id }
-            stats.filter { it.playCount > 0 }
-                .sortedByDescending { it.playCount }
-                .mapNotNull { byId[it.songId] }
+            mostPlayedIds(
+                stats.map { PlayStatInput(it.songId, it.playCount, it.lastPlayedAt) }
+            ).mapNotNull { byId[it] }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val playCounts: StateFlow<Map<Long, Int>> = statsFlow
@@ -194,6 +207,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         player.onPositionChanged = { songId, positionMs, durationMs ->
             viewModelScope.launch { dao.savePlaybackPosition(songId, positionMs, durationMs) }
         }
+        player.setCrossfadeSeconds(_crossfadeSec.value)
         player.connect()
         // Restore the previous session once the controller is connected and
         // the library is loaded (whichever happens last).
@@ -305,6 +319,17 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             .map { (name, list) -> Folder(name, list.sortedBy { it.title.lowercase() }) }
             .sortedBy { it.name.lowercase() }
 
+    /** Duplicate groups (same title/artist/duration), biggest file first. */
+    fun duplicates(): List<List<Song>> {
+        val byId = _songs.value.associateBy { it.id }
+        return duplicateGroups(
+            _songs.value.map {
+                DuplicateInput(it.id, it.title, it.artist, it.durationMs, it.sizeBytes)
+            }
+        ).map { group -> group.mapNotNull { byId[it.songId] } }
+            .filter { it.size > 1 }
+    }
+
     fun search(query: String): List<Song> {
         val q = query.trim().lowercase()
         if (q.isEmpty()) return emptyList()
@@ -404,6 +429,13 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putBoolean("next_resume", enabled).apply()
     }
 
+    fun setCrossfadeSec(seconds: Int) {
+        if (seconds !in CROSSFADE_OPTIONS) return
+        _crossfadeSec.value = seconds
+        prefs.edit().putInt("crossfade_sec", seconds).apply()
+        player.setCrossfadeSeconds(seconds)
+    }
+
     fun setSwipeArtwork(enabled: Boolean) {
         _swipeArtwork.value = enabled
         prefs.edit().putBoolean("swipe_artwork", enabled).apply()
@@ -429,3 +461,6 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
 
 /** Choices offered for the double-tap seek amount, in seconds. */
 val DOUBLE_TAP_SEEK_OPTIONS = listOf(0, 5, 10, 15, 30)
+
+/** Crossfade choices offered in Settings, in seconds (0 = off). */
+val CROSSFADE_OPTIONS = listOf(0, 2, 4, 6)

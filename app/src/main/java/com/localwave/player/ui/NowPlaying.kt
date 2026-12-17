@@ -83,7 +83,13 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
@@ -98,9 +104,9 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -142,6 +148,9 @@ import com.localwave.player.util.pagerSnapTarget
 import com.localwave.player.util.pagerSlotIndex
 import com.localwave.player.util.shownSeekPositionMs
 import com.localwave.player.util.queueScrollTargetIndex
+import com.localwave.player.util.canSwipeRemoveQueueRow
+import com.localwave.player.util.currentLyricIndex
+import com.localwave.player.util.lyricsAreSynced
 import com.localwave.player.util.shouldAutoScrollQueue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -302,8 +311,9 @@ fun NowPlayingScreen(
     onPullDrag: (Float) -> Unit = {},
     onPullRelease: suspend (Boolean) -> Unit = {}
 ) {
-    // Previous cover at player bucket, held while the next extracts.
-    val playerArtLoad = rememberSongArtKeyed(state.artwork, 1024)
+    // No held previous bitmap in the pager (1.6.0): adjacent
+    // covers are prefetched, and a lagging extraction shows the
+    // plain gradient rather than the previous song's cover.
     var showLyrics by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
     var showSpeed by remember { mutableStateOf(false) }
@@ -515,6 +525,15 @@ fun NowPlayingScreen(
                 animatePagerTo(0f, 330)
                 externalOldArtwork = null
             }
+        }
+    }
+    // The exit-slot (previous) cover must never linger: the moment
+    // the strip is centred, it is cleared — even if its slide
+    // animation was interrupted/cancelled before the clear at the
+    // end of the animation block could run (1.6.0).
+    LaunchedEffect(pagerOffsetPx) {
+        if (pagerOffsetPx == 0f && externalOldArtwork != null) {
+            externalOldArtwork = null
         }
     }
     val screenHeightDp =
@@ -827,15 +846,22 @@ fun NowPlayingScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     // The pager strip: previous / current / next
-                    // covers (plus the outer pair, so a committed
-                    // page does not pop a new sliver in at the
-                    // edge), same height, small gap, no fade or
-                    // scale. Adjacent covers are prefetched and
-                    // render here before any drag, so there is no
-                    // placeholder; the centre cover holds the
-                    // previous bitmap only while its own extracts.
+                    // covers only (1.6.0: the outer pair is gone —
+                    // a new neighbour after a commit sits fully
+                    // outside the clipped viewport, so it cannot
+                    // pop in visibly, and fewer covers means no
+                    // stray previous/next art at the edges).
+                    // Adjacent covers are prefetched, so the
+                    // incoming cover is ready before commit; if
+                    // extraction still lags, the slot shows the
+                    // plain gradient, NEVER the previous song's
+                    // cover (holdBitmap removed here: it made the
+                    // previous art linger in the centre slot
+                    // during button/auto transitions, on top of
+                    // the exit-slot copy — Sathi's 1.5.9 report).
                     Box(
                         Modifier.size(coverDp)
+                            .clipToBounds()
                             .graphicsLayer {
                                 translationX = pagerOffsetPx
                             }
@@ -845,7 +871,22 @@ fun NowPlayingScreen(
                         // shadow) must never draw over the centred
                         // cover — the double-cover overlap in the
                         // 1.5.8 recording.
-                        for (slot in listOf(-2, 2, -1, 1, 0)) {
+                        // At rest ONLY the centre cover is composed
+                        // (1.6.0): neighbour slivers at the edges
+                        // are then impossible regardless of clip/
+                        // shadow/layer behaviour. While dragging,
+                        // only the one neighbour being pulled in
+                        // is composed — never a third cover, never
+                        // overlap; the 16dp gap is maintained by
+                        // the slot offsets. Adjacent covers are
+                        // prefetched, so the entering cover is
+                        // ready on the first drag frame.
+                        val visibleSlots = when {
+                            pagerOffsetPx < 0f -> listOf(1, 0)
+                            pagerOffsetPx > 0f -> listOf(-1, 0)
+                            else -> listOf(0)
+                        }
+                        for (slot in visibleSlots) {
                             val slotIndex = when (slot) {
                                 -1 -> previousPagerIndex
                                 1 -> nextPagerIndex
@@ -865,25 +906,19 @@ fun NowPlayingScreen(
                             if (slot == 0 || artwork != null) {
                                 AlbumArt(
                                     artwork, coverDp,
+                                    // No shadow on pager covers
+                                    // (1.6.0): a neighbour's shadow
+                                    // blurred across the 16dp gap
+                                    // into the viewport at rest,
+                                    // reading as a sliver of the
+                                    // previous/next cover at the
+                                    // edge. Flat covers, YT style.
                                     modifier = Modifier.size(coverDp)
-                                        .offset(x = (coverDp + gapDp) * slot)
-                                        // 12dp < 16dp gap: a neighbour's
-                                        // shadow cannot reach into the
-                                        // viewport at rest.
-                                        .shadow(
-                                            12.dp,
-                                            if (artShape ==
-                                                com.localwave.player.data
-                                                    .ArtShape.ROUND
-                                            ) CircleShape
-                                            else RoundedCornerShape(32.dp)
-                                        ),
+                                        .offset(x = (coverDp + gapDp) * slot),
                                     corner = 32.dp,
                                     round = artShape ==
                                         com.localwave.player.data.ArtShape.ROUND,
-                                    holdBitmap = if (slot == 0 &&
-                                        anchorIsCurrent
-                                    ) playerArtLoad.bitmap else null
+                                    holdBitmap = null
                                 )
                             }
                         }
@@ -1142,7 +1177,8 @@ fun NowPlayingScreen(
                 MaterialTheme.colorScheme.surfaceContainerLow
             )
         ) {
-            LyricsContent(song = currentSong, positionMs = state.positionMs)
+            LyricsContent(song = currentSong, positionMs = state.positionMs,
+                onSeek = { controller.seekTo(it) })
         }
     }
 }
@@ -1260,6 +1296,14 @@ private fun SleepTimerDialog(
         title = { Text("Sleep timer") },
         text = {
             Column {
+                Text(
+                    "Volume fades out gently in the last minute, " +
+                        "then playback pauses. Turning the timer off " +
+                        "restores the volume.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
                 if (current != null) {
                     Text("Playback will pause in ${current / 60} min ${current % 60} sec.")
                     Spacer(Modifier.height(10.dp))
@@ -1308,7 +1352,7 @@ private fun SpeedDialog(current: Float, onDismiss: () -> Unit, onPick: (Float) -
 }
 
 @Composable
-private fun LyricsContent(song: Song?, positionMs: Long) {
+private fun LyricsContent(song: Song?, positionMs: Long, onSeek: (Long) -> Unit = {}) {
     var lines by remember(song?.id) { mutableStateOf<List<com.localwave.player.util.LyricLine>?>(null) }
     LaunchedEffect(song?.id) {
         lines = withContext(Dispatchers.IO) { loadSidecarLyrics(song?.path) }
@@ -1332,12 +1376,27 @@ private fun LyricsContent(song: Song?, positionMs: Long) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             else -> {
-                val currentIndex = lines!!.indexOfLast { it.timeMs <= positionMs }
+                val synced = lyricsAreSynced(lines!!)
+                val currentIndex = currentLyricIndex(lines!!, positionMs)
                 val listState = rememberLazyListState()
+                // Auto-scroll follows the singing line, but never
+                // fights the user's own scrolling.
                 LaunchedEffect(currentIndex) {
-                    if (currentIndex >= 0) {
-                        listState.animateScrollToItem((currentIndex - 2).coerceAtLeast(0))
+                    if (synced && currentIndex >= 0 &&
+                        !listState.isScrollInProgress
+                    ) {
+                        listState.animateScrollToItem(
+                            (currentIndex - 2).coerceAtLeast(0)
+                        )
                     }
+                }
+                if (synced) {
+                    Text(
+                        "Tap a line to jump to it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(6.dp))
                 }
                 LazyColumn(state = listState, modifier = Modifier.height(420.dp)) {
                     itemsIndexed(lines!!) { index, line ->
@@ -1346,10 +1405,18 @@ private fun LyricsContent(song: Song?, positionMs: Long) {
                             style = if (index == currentIndex)
                                 MaterialTheme.typography.titleMedium
                             else MaterialTheme.typography.bodyLarge,
-                            fontWeight = if (index == currentIndex) FontWeight.Bold else FontWeight.Normal,
-                            color = if (index == currentIndex) MaterialTheme.colorScheme.primary
+                            fontWeight = if (index == currentIndex)
+                                FontWeight.Bold else FontWeight.Normal,
+                            color = if (index == currentIndex)
+                                MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)
+                            modifier = Modifier.fillMaxWidth()
+                                .then(
+                                    if (synced) Modifier.clickable {
+                                        onSeek(line.timeMs)
+                                    } else Modifier
+                                )
+                                .padding(vertical = 5.dp)
                         )
                     }
                 }
@@ -1397,7 +1464,8 @@ fun QueueScreen(
             EmptyState("Queue is empty", "Play a song and the queue will appear here.")
         } else {
             Text(
-                "Hold and drag a song to rearrange the queue",
+                "Hold and drag to rearrange \u2022 swipe a song " +
+                    "sideways to remove it (the playing song cannot be removed)",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
@@ -1407,6 +1475,12 @@ fun QueueScreen(
                 mutableStateListOf<Int>().apply { addAll(state.queue.indices) }
             }
             var draggingPos by remember { mutableStateOf<Int?>(null) }
+            // After a drag-reorder (especially dragging the
+            // now-playing row down from the top), the queue index
+            // changes and the auto-scroll-to-top would yank the
+            // list back — the awkward jump in Sathi's video.
+            // Suppress it briefly after every reorder commit.
+            var reorderSuppressUntil by remember { mutableStateOf(0L) }
             var dragOffsetY by remember { mutableFloatStateOf(0f) }
             val rowHeightPx = with(androidx.compose.ui.platform.LocalDensity.current) {
                 72.dp.toPx()
@@ -1425,6 +1499,7 @@ fun QueueScreen(
             LaunchedEffect(state.currentSongId, state.queueIndex) {
                 val target = order.indexOf(state.queueIndex)
                 if (target >= 0 &&
+                    System.currentTimeMillis() > reorderSuppressUntil &&
                     shouldAutoScrollQueue(
                         listState.isScrollInProgress, draggingPos != null
                     ) &&
@@ -1433,20 +1508,84 @@ fun QueueScreen(
                     listState.animateScrollToItem(target)
                 }
             }
-            LazyColumn(Modifier.fillMaxSize(), state = listState) {
+            val snackbarHostState = remember { SnackbarHostState() }
+            val queueScope = rememberCoroutineScope()
+            Box(Modifier.fillMaxSize()) {
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                state = listState,
+                userScrollEnabled = draggingPos == null
+            ) {
                 itemsIndexed(order, key = { _, original -> "q-$original" }) { pos, original ->
                     val item = state.queue[original]
                     val isCurrent = original == state.queueIndex
                     val isDragging = draggingPos == pos
+                    val canRemove = canSwipeRemoveQueueRow(
+                        original, state.queueIndex, state.queue.size
+                    )
+                    val dismissState = rememberSwipeToDismissBoxState(
+                        confirmValueChange = { value ->
+                            if (value == SwipeToDismissBoxValue.EndToStart &&
+                                canRemove
+                            ) {
+                                controller.removeFromQueue(original)
+                                queueScope.launch {
+                                    val result =
+                                        snackbarHostState.showSnackbar(
+                                            message = "Removed \u201c" +
+                                                item.title +
+                                                "\u201d from queue",
+                                            actionLabel = "Undo"
+                                        )
+                                    if (result ==
+                                        SnackbarResult.ActionPerformed
+                                    ) {
+                                        controller.undoRemoveFromQueue()
+                                    }
+                                }
+                                true
+                            } else false
+                        }
+                    )
+                    SwipeToDismissBox(
+                        modifier = Modifier
+                            .then(
+                                if (isDragging) Modifier
+                                else Modifier.animateItem()
+                            )
+                            .zIndex(if (isDragging) 1f else 0f),
+                        state = dismissState,
+                        enableDismissFromStartToEnd = false,
+                        enableDismissFromEndToStart = canRemove && !isDragging,
+                        backgroundContent = {
+                            Box(
+                                Modifier.fillMaxSize()
+                                    .background(
+                                        MaterialTheme.colorScheme.errorContainer
+                                    )
+                                    .padding(horizontal = 20.dp),
+                                contentAlignment = Alignment.CenterEnd
+                            ) {
+                                Icon(
+                                    Icons.Filled.Delete,
+                                    contentDescription = "Remove from queue",
+                                    tint = MaterialTheme.colorScheme
+                                        .onErrorContainer
+                                )
+                            }
+                        }
+                    ) {
                     Surface(
                         tonalElevation = if (isDragging) 8.dp else 0.dp,
                         // Transparent so the dynamic background shows
                         // through the queue; only the dragged row is
                         // lifted onto a tinted surface.
                         color = when {
-                            isDragging -> dynamicContainerColor(
-                                MaterialTheme.colorScheme.surfaceVariant, 0.35f
-                            )
+                            // Opaque while dragging (1.6.0): the
+                            // translucent tint let rows underneath
+                            // ghost through the dragged row.
+                            isDragging ->
+                                MaterialTheme.colorScheme.surfaceContainerHigh
                             // Now-playing row highlighted so it is
                             // easy to find at the top.
                             isCurrent -> dynamicContainerColor(
@@ -1485,6 +1624,8 @@ fun QueueScreen(
                                     onDragEnd = {
                                         draggingPos = null
                                         dragOffsetY = 0f
+                                        reorderSuppressUntil =
+                                            System.currentTimeMillis() + 2_000L
                                         controller.reorderQueue(order.toList())
                                     },
                                     onDragCancel = {
@@ -1534,12 +1675,21 @@ fun QueueScreen(
                             }
                             Icon(
                                 Icons.Filled.DragHandle,
-                                contentDescription = "Hold and drag to rearrange",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                contentDescription =
+                                    "Hold and drag to rearrange",
+                                tint = MaterialTheme.colorScheme
+                                    .onSurfaceVariant
                             )
                         }
                     }
+                    }
                 }
+            }
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter)
+                    .padding(16.dp)
+            )
             }
         }
     }

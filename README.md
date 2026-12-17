@@ -3,7 +3,7 @@
 A full-featured, completely offline music player for the audio files already
 stored on your phone. No account, no streaming, no internet permission.
 
-**Package:** `com.localwave.player` · **Version:** 1.5.9 · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
+**Package:** `com.localwave.player` · **Version:** 1.6.0 · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
 
 ## Features
 
@@ -54,13 +54,17 @@ stored on your phone. No account, no streaming, no internet permission.
 - **Shuffle, repeat off / all / one**, next / previous (restart-track behaviour)
 - **Play queue**: opens with the currently playing song at the top,
   highlighted (scroll up for previous songs, down for next; follows
-  song changes while open); jump to, hold and drag to reorder, remove,
-  clear, play-next, add-to-queue
-- **Sleep timer** (5–90 minutes) with live countdown
+  song changes while open); jump to, hold and drag to reorder, swipe
+  sideways to remove (with Undo), clear, play-next, add-to-queue
+- **Sleep timer** (5–90 minutes) with live countdown and gentle volume
+  fade-out in the last minute
+- **Crossfade** (Settings → Playback, Off/2/4/6 seconds, off by default):
+  each song fades out at the end and the next fades in
 - **Playback speed** 0.5×–2×
 - Device **volume slider**, system **equalizer** panel
 - **Lyrics**: put a same-name `.lrc` file beside a song (e.g. `song.lrc` next to
-  `song.mp3`) and lines highlight in time with playback
+  `song.mp3`) and lines highlight and auto-scroll in time with playback;
+  tap a line to jump to it
 - Opens audio files from a file manager ("Open with Music")
 - **Session restore**: kill the app and reopen it — your last queue, song and
   position come back paused, ready to resume
@@ -69,7 +73,13 @@ stored on your phone. No account, no streaming, no internet permission.
   played song resumes from its last position
 
 ### Organise
-- **Playlists**: create, rename, delete, add/remove songs, reorder songs
+- **Playlists**: create, rename, delete, add/remove songs, reorder songs,
+  export any playlist (including Liked) as an .m3u file
+- **Smart playlists**: Most played and Recently played (top 50), automatic
+  from your on-device play history, pinned in Playlists
+- **Duplicate finder** (Settings → Library): groups the same song saved
+  more than once; you choose which copies to delete, nothing is automatic
+- **Folders**: Play all / Shuffle buttons on every folder
 - **Favourites** with one tap from the player or any song menu
 - Recently played and most played are tracked on-device (SQLite database)
 - Song menu: play, play next, add to queue/playlist, favourite, go to

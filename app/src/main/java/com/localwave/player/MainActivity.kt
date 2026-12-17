@@ -123,7 +123,10 @@ import com.localwave.player.ui.QueueScreen
 import com.localwave.player.ui.SearchScreen
 import com.localwave.player.ui.SettingsScreen
 import com.localwave.player.ui.SongListDetailScreen
+import com.localwave.player.ui.DuplicatesScreen
 import com.localwave.player.ui.SongsScreen
+import com.localwave.player.util.M3uEntry
+import com.localwave.player.util.buildM3u
 import com.localwave.player.util.formatDuration
 import com.localwave.player.util.formatSize
 import com.localwave.player.util.miniPlayerAlpha
@@ -180,6 +183,9 @@ private sealed interface Detail {
     data class PlaylistDetail(val playlistId: Long) : Detail
     data object Folders : Detail
     data object Favorites : Detail
+    data object MostPlayed : Detail
+    data object RecentlyPlayed : Detail
+    data object Duplicates : Detail
     data object Search : Detail
     data object Settings : Detail
 }
@@ -293,6 +299,7 @@ private fun LocalWaveAppContent(
     val resumePosition by vm.resumePosition.collectAsState()
     val nextResume by vm.nextResume.collectAsState()
     val swipeArtwork by vm.swipeArtwork.collectAsState()
+    val crossfadeSec by vm.crossfadeSec.collectAsState()
     val continueListening by vm.continueListening.collectAsState()
     val playerState by vm.player.state.collectAsState()
 
@@ -510,6 +517,48 @@ private fun LocalWaveAppContent(
         runCatching {
             context.startActivity(Intent.createChooser(intent, "Share song"))
         }.onFailure { toast("No app available to share with") }
+    }
+
+    // ---- Export playlist as .m3u (SAF save, UTF-8) -------------------------
+    var pendingExport by remember { mutableStateOf<String?>(null) }
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("audio/x-mpegurl")
+    ) { uri ->
+        val content = pendingExport
+        pendingExport = null
+        if (uri != null && content != null) {
+            val written = runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(content.toByteArray(Charsets.UTF_8))
+                } ?: error("no stream")
+            }.isSuccess
+            toast(
+                if (written) "Playlist exported as .m3u"
+                else "Could not write the .m3u file"
+            )
+        }
+    }
+    fun exportM3u(name: String, songs: List<Song>) {
+        if (songs.isEmpty()) {
+            toast("Nothing to export yet")
+            return
+        }
+        pendingExport = buildM3u(songs.map { song ->
+            M3uEntry(
+                title = song.title,
+                artist = song.artist,
+                durationMs = song.durationMs,
+                location = song.path?.takeIf { it.isNotBlank() }
+                    ?: song.uri.toString()
+            )
+        })
+        val safeName = name.replace(Regex("[\\/:*?\"<>|]"), "_")
+            .ifBlank { "playlist" }
+        runCatching { exportLauncher.launch("$safeName.m3u") }
+            .onFailure {
+                pendingExport = null
+                toast("No app available to save the file")
+            }
     }
 
     fun openEqualizer() {
@@ -736,13 +785,16 @@ private fun LocalWaveAppContent(
                                 },
                                 onMove = { from, to ->
                                     vm.moveInPlaylist(playlist.id, playlist.songs, from, to)
+                                },
+                                onExport = {
+                                    exportM3u(playlist.name, playlist.songs)
                                 }
                             )
                         }
                     }
                     Detail.Folders -> Column(Modifier.fillMaxSize()) {
                         DetailHeader("Folders") { detail = null }
-                        FoldersScreen(vm.folders(songs)) { detail = Detail.FolderDetail(it.name) }
+                        FoldersScreen(vm.folders(songs), { detail = Detail.FolderDetail(it.name) }, play)
                     }
                     Detail.Favorites -> SongListDetailScreen(
                         title = "Liked songs",
@@ -753,8 +805,46 @@ private fun LocalWaveAppContent(
                         favoriteIds = favoriteIds,
                         onBack = { detail = null },
                         onPlay = play,
-                        onMenu = { menuSong = it }
+                        onMenu = { menuSong = it },
+                        onExport = { exportM3u("Liked songs", favorites) }
                     )
+                    Detail.MostPlayed -> SongListDetailScreen(
+                        title = "Most played",
+                        subtitle = "Top ${mostPlayed.size} by play count",
+                        songs = mostPlayed,
+                        artwork = mostPlayed.firstOrNull()?.artwork,
+                        currentSongId = playerState.currentSongId,
+                        favoriteIds = favoriteIds,
+                        onBack = { detail = null },
+                        onPlay = play,
+                        onMenu = { menuSong = it },
+                        onExport = { exportM3u("Most played", mostPlayed) }
+                    )
+                    Detail.RecentlyPlayed -> SongListDetailScreen(
+                        title = "Recently played",
+                        subtitle = "Last ${recentlyPlayed.size} songs you played",
+                        songs = recentlyPlayed,
+                        artwork = recentlyPlayed.firstOrNull()?.artwork,
+                        currentSongId = playerState.currentSongId,
+                        favoriteIds = favoriteIds,
+                        onBack = { detail = null },
+                        onPlay = play,
+                        onMenu = { menuSong = it },
+                        onExport = {
+                            exportM3u("Recently played", recentlyPlayed)
+                        }
+                    )
+                    Detail.Duplicates -> Column(Modifier.fillMaxSize()) {
+                        DetailHeader("Duplicate songs") { detail = null }
+                        DuplicatesScreen(
+                            groups = remember(songs) { vm.duplicates() },
+                            currentSongId = playerState.currentSongId,
+                            favoriteIds = favoriteIds,
+                            onPlay = play,
+                            onMenu = { menuSong = it },
+                            onDelete = { deleteSong(it) }
+                        )
+                    }
                     Detail.Search -> Column(Modifier.fillMaxSize()) {
                         DetailHeader("Search") { detail = null }
                         SearchScreen(
@@ -785,6 +875,9 @@ private fun LocalWaveAppContent(
                             onNextResumeChange = { vm.setNextResume(it) },
                             swipeArtwork = swipeArtwork,
                             onSwipeArtworkChange = { vm.setSwipeArtwork(it) },
+                            crossfadeSec = crossfadeSec,
+                            onCrossfadeChange = { vm.setCrossfadeSec(it) },
+                            onOpenDuplicates = { detail = Detail.Duplicates },
                             onHideShortChange = { vm.setHideShort(it) },
                             songCount = songs.size,
                             onRefresh = {
@@ -837,6 +930,15 @@ private fun LocalWaveAppContent(
                         playlists = playlists,
                         likedCount = favorites.size,
                         onOpenLiked = { detail = Detail.Favorites },
+                        mostPlayedCount = mostPlayed.size,
+                        recentlyPlayedCount = recentlyPlayed.size,
+                        onOpenMostPlayed = { detail = Detail.MostPlayed },
+                        onOpenRecentlyPlayed = {
+                            detail = Detail.RecentlyPlayed
+                        },
+                        onExport = { playlist ->
+                            exportM3u(playlist.name, playlist.songs)
+                        },
                         onOpen = { detail = Detail.PlaylistDetail(it.id) },
                         onCreate = { name ->
                             vm.createPlaylist(name)

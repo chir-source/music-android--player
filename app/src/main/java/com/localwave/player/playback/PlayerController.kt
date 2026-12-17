@@ -14,7 +14,10 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import com.localwave.player.data.ArtworkSource
 import com.localwave.player.data.Song
+import com.localwave.player.util.combinedVolumeFactor
+import com.localwave.player.util.crossfadeVolumeFactor
 import com.localwave.player.util.seekTarget
+import com.localwave.player.util.sleepFadeFactor
 import com.localwave.player.widget.LocalWaveWidgets
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -86,6 +89,18 @@ class PlayerController(private val context: Context) {
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
     private var sleepJob: Job? = null
+    private var volumeJob: Job? = null
+
+    // ---- Volume automation (1.6.0): ONE owner for player volume.
+    // Crossfade (pseudo: fade out end / fade in start on the single
+    // ExoPlayer) and sleep-timer fade multiply into controller.volume.
+    // Nothing else may set volume, or the two would fight.
+    @Volatile private var crossfadeMs: Long = 0L
+    @Volatile private var fadeInMs: Long = 0L
+    @Volatile private var sleepTotalMs: Long = 0L
+    @Volatile private var sleepDeadlineMs: Long = 0L
+    private var lastRemovedItem: MediaItem? = null
+    private var lastRemovedIndex: Int = -1
 
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
@@ -109,6 +124,15 @@ class PlayerController(private val context: Context) {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            // Auto-advance gets the full fade-in; a manual skip gets a
+            // short one so it still feels responsive; repeat-one and
+            // playlist changes do not fade.
+            fadeInMs = when (reason) {
+                Player.MEDIA_ITEM_TRANSITION_REASON_AUTO -> crossfadeMs
+                Player.MEDIA_ITEM_TRANSITION_REASON_SEEK ->
+                    minOf(crossfadeMs, 1_000L)
+                else -> 0L
+            }
             val id = mediaItem?.mediaId?.toLongOrNull()
             if (restoring) {
                 // Restoring the previous session is not a new play.
@@ -137,16 +161,65 @@ class PlayerController(private val context: Context) {
                 c.addListener(listener)
                 refresh(c)
                 startPositionTicker()
+                startVolumeAutomation()
             }
         }, MoreExecutors.directExecutor())
     }
 
     fun release() {
         sleepJob?.cancel()
+        volumeJob?.cancel()
+        runCatching { controller?.volume = 1f }
         controller?.removeListener(listener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
         controller = null
+    }
+
+    /** Crossfade length in seconds (0 = off), from Settings. */
+    fun setCrossfadeSeconds(seconds: Int) {
+        crossfadeMs = seconds.coerceIn(0, 12) * 1000L
+        if (crossfadeMs == 0L) fadeInMs = 0L
+        applyVolume()
+    }
+
+    private fun startVolumeAutomation() {
+        if (volumeJob != null) return
+        volumeJob = scope.launch {
+            while (true) {
+                delay(100)
+                applyVolume()
+            }
+        }
+    }
+
+    /**
+     * The single place player volume is set. Repeat-one never
+     * crossfades (the same song loops); paused playback is left at
+     * full volume so pressing play is never silent.
+     */
+    private fun applyVolume() {
+        val c = controller ?: return
+        val sleepFactor = if (sleepDeadlineMs > 0L) {
+            sleepFadeFactor(
+                (sleepDeadlineMs - System.currentTimeMillis()).coerceAtLeast(0L),
+                sleepTotalMs
+            )
+        } else 1f
+        val crossFactor = if (crossfadeMs > 0L && c.playWhenReady &&
+            c.repeatMode != Player.REPEAT_MODE_ONE
+        ) {
+            crossfadeVolumeFactor(
+                c.currentPosition.coerceAtLeast(0),
+                c.duration.takeIf { it > 0 } ?: 0L,
+                crossfadeMs,
+                fadeInMs
+            )
+        } else 1f
+        val target = combinedVolumeFactor(crossFactor, sleepFactor)
+        if (kotlin.math.abs(c.volume - target) > 0.005f) {
+            c.volume = target
+        }
     }
 
     private fun startPositionTicker() {
@@ -400,10 +473,26 @@ class PlayerController(private val context: Context) {
 
     fun removeFromQueue(index: Int) {
         val c = controller ?: return
-        if (index in 0 until c.mediaItemCount) {
+        if (index in 0 until c.mediaItemCount &&
+            index != c.currentMediaItemIndex
+        ) {
+            // Stash for Undo (swipe-to-remove snackbar).
+            lastRemovedItem = c.getMediaItemAt(index)
+            lastRemovedIndex = index
             c.removeMediaItem(index)
             refresh(c)
         }
+    }
+
+    /** Put back the last swipe-removed queue song at its old place. */
+    fun undoRemoveFromQueue() {
+        val c = controller ?: return
+        val item = lastRemovedItem ?: return
+        val index = lastRemovedIndex.coerceIn(0, c.mediaItemCount)
+        lastRemovedItem = null
+        lastRemovedIndex = -1
+        c.addMediaItem(index, item)
+        refresh(c)
     }
 
     fun moveInQueue(from: Int, to: Int) {
@@ -541,15 +630,24 @@ class PlayerController(private val context: Context) {
         refresh(c)
     }
 
-    /** Pause playback after [minutes]; null cancels. */
+    /**
+     * Pause playback after [minutes]; null cancels. Volume fades
+     * out over the final minute (or last 10% of a short timer)
+     * through the shared volume owner; cancelling restores it.
+     */
     fun setSleepTimer(minutes: Int?) {
         sleepJob?.cancel()
         sleepJob = null
+        sleepDeadlineMs = 0L
+        sleepTotalMs = 0L
         if (minutes == null) {
             _state.value = _state.value.copy(sleepRemainingSec = null)
+            applyVolume()
             return
         }
         val totalSec = minutes * 60L
+        sleepTotalMs = totalSec * 1000L
+        sleepDeadlineMs = System.currentTimeMillis() + sleepTotalMs
         _state.value = _state.value.copy(sleepRemainingSec = totalSec)
         sleepJob = scope.launch {
             var remaining = totalSec
@@ -559,7 +657,10 @@ class PlayerController(private val context: Context) {
                 _state.value = _state.value.copy(sleepRemainingSec = remaining)
             }
             controller?.pause()
+            sleepDeadlineMs = 0L
+            sleepTotalMs = 0L
             _state.value = _state.value.copy(sleepRemainingSec = null)
+            applyVolume()
         }
     }
 }

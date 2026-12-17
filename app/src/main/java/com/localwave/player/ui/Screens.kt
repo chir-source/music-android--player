@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
@@ -627,7 +628,11 @@ fun ArtistsScreen(artists: List<Artist>, onOpen: (Artist) -> Unit) {
 }
 
 @Composable
-fun FoldersScreen(folders: List<Folder>, onOpen: (Folder) -> Unit) {
+fun FoldersScreen(
+    folders: List<Folder>,
+    onOpen: (Folder) -> Unit,
+    onPlay: (List<Song>, Int, Boolean) -> Unit = { _, _, _ -> }
+) {
     if (folders.isEmpty()) {
         EmptyState("No folders", "Folders containing music will appear here.")
         return
@@ -638,11 +643,27 @@ fun FoldersScreen(folders: List<Folder>, onOpen: (Folder) -> Unit) {
                 modifier = Modifier.clickable { onOpen(folder) },
                 headlineContent = { Text(folder.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 supportingContent = {
-                    Text("${folder.songs.size} songs • ${formatTotalDuration(folder.songs.sumOf { it.durationMs })}")
+                    Text("${folder.songs.size} songs \u2022 ${formatTotalDuration(folder.songs.sumOf { it.durationMs })}")
                 },
                 leadingContent = {
                     Icon(Icons.Filled.Folder, contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(40.dp))
+                },
+                trailingContent = {
+                    Row {
+                        IconButton(onClick = {
+                            if (folder.songs.isNotEmpty()) onPlay(folder.songs, 0, false)
+                        }) {
+                            Icon(Icons.Filled.PlayArrow,
+                                contentDescription = "Play all in folder")
+                        }
+                        IconButton(onClick = {
+                            if (folder.songs.isNotEmpty()) onPlay(folder.songs, 0, true)
+                        }) {
+                            Icon(Icons.Filled.Shuffle,
+                                contentDescription = "Shuffle folder")
+                        }
+                    }
                 }
             )
         }
@@ -654,6 +675,11 @@ fun PlaylistsScreen(
     playlists: List<PlaylistUi>,
     likedCount: Int = 0,
     onOpenLiked: () -> Unit = {},
+    mostPlayedCount: Int = 0,
+    recentlyPlayedCount: Int = 0,
+    onOpenMostPlayed: () -> Unit = {},
+    onOpenRecentlyPlayed: () -> Unit = {},
+    onExport: (PlaylistUi) -> Unit = {},
     onOpen: (PlaylistUi) -> Unit,
     onCreate: (String) -> Unit,
     onRename: (Long, String) -> Unit,
@@ -710,6 +736,27 @@ fun PlaylistsScreen(
                 }
             }
         }
+        // Smart playlists (1.6.0): automatic, from play history.
+        SmartPlaylistCard(
+            title = "Most played",
+            subtitle = if (mostPlayedCount == 0)
+                "Songs you play most will appear here"
+            else "Top $mostPlayedCount by play count",
+            icon = { Icon(Icons.AutoMirrored.Filled.TrendingUp, null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(36.dp)) },
+            onClick = onOpenMostPlayed
+        )
+        SmartPlaylistCard(
+            title = "Recently played",
+            subtitle = if (recentlyPlayedCount == 0)
+                "Songs you played recently will appear here"
+            else "Last $recentlyPlayedCount songs you played",
+            icon = { Icon(Icons.Filled.History, null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(36.dp)) },
+            onClick = onOpenRecentlyPlayed
+        )
         if (playlists.isEmpty()) {
             EmptyState(
                 "No playlists yet",
@@ -743,6 +790,11 @@ fun PlaylistsScreen(
                                         MaterialTheme.colorScheme.surfaceContainer
                                     )
                                 ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Export as .m3u") },
+                                        leadingIcon = { Icon(Icons.Filled.Share, null) },
+                                        onClick = { menu = false; onExport(playlist) }
+                                    )
                                     DropdownMenuItem(
                                         text = { Text("Rename") },
                                         leadingIcon = { Icon(Icons.Filled.Edit, null) },
@@ -795,6 +847,34 @@ fun PlaylistsScreen(
 }
 
 @Composable
+private fun SmartPlaylistCard(
+    title: String,
+    subtitle: String,
+    icon: @Composable () -> Unit,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .clickable { onClick() },
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant
+        )
+    ) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            icon()
+            Spacer(Modifier.width(14.dp))
+            Column {
+                Text(title, style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold)
+                Text(subtitle, style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
 fun NameDialog(
     title: String,
     initial: String,
@@ -842,7 +922,8 @@ fun SongListDetailScreen(
     onPlay: (List<Song>, Int, Boolean) -> Unit,
     onMenu: (Song) -> Unit,
     onRemoveFromList: ((Song) -> Unit)? = null,
-    onMove: ((Int, Int) -> Unit)? = null
+    onMove: ((Int, Int) -> Unit)? = null,
+    onExport: (() -> Unit)? = null
 ) {
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -871,7 +952,7 @@ fun SongListDetailScreen(
                 enabled = songs.isNotEmpty(), modifier = Modifier.weight(1f)
             ) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                Spacer(Modifier.width(6.dp)); Text("Play")
+                Spacer(Modifier.width(6.dp)); Text("Play all")
             }
             OutlinedButton(
                 onClick = { if (songs.isNotEmpty()) onPlay(songs, 0, true) },
@@ -879,6 +960,16 @@ fun SongListDetailScreen(
             ) {
                 Icon(Icons.Filled.Shuffle, contentDescription = null)
                 Spacer(Modifier.width(6.dp)); Text("Shuffle")
+            }
+        }
+        if (onExport != null && songs.isNotEmpty()) {
+            OutlinedButton(
+                onClick = onExport,
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp)
+            ) {
+                Icon(Icons.Filled.Share, contentDescription = null)
+                Spacer(Modifier.width(6.dp)); Text("Export as .m3u")
             }
         }
         if (songs.isEmpty()) {
@@ -998,6 +1089,9 @@ fun SettingsScreen(
     onNextResumeChange: (Boolean) -> Unit,
     swipeArtwork: Boolean = true,
     onSwipeArtworkChange: (Boolean) -> Unit = {},
+    crossfadeSec: Int = 0,
+    onCrossfadeChange: (Int) -> Unit = {},
+    onOpenDuplicates: () -> Unit = {},
     songCount: Int,
     onRefresh: () -> Unit
 ) {
@@ -1164,6 +1258,29 @@ fun SettingsScreen(
                 Switch(checked = swipeArtwork, onCheckedChange = onSwipeArtworkChange)
             }
             Spacer(Modifier.height(12.dp))
+            Text("Crossfade between songs")
+            Text(
+                "The end of each song fades out and the next song " +
+                    "fades in, like a radio DJ. Songs do not overlap. " +
+                    "Manual skips fade in quickly; repeat-one does not fade.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            CROSSFADE_OPTIONS.forEach { seconds ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { onCrossfadeChange(seconds) }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = crossfadeSec == seconds,
+                        onClick = { onCrossfadeChange(seconds) }
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (seconds == 0) "Off" else "$seconds seconds")
+                }
+            }
+            Spacer(Modifier.height(12.dp))
             Text("Double-tap seek")
             Text(
                 "On the player screen, double-tap the left side of the artwork " +
@@ -1209,11 +1326,23 @@ fun SettingsScreen(
             }
             Spacer(Modifier.height(12.dp))
             OutlinedButton(onClick = onRefresh) { Text("Rescan music library") }
+            Spacer(Modifier.height(10.dp))
+            Text("Duplicate songs", fontWeight = FontWeight.SemiBold)
+            Text(
+                "Find the same song saved more than once. Nothing is " +
+                    "deleted automatically \u2014 you choose each copy.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = onOpenDuplicates) {
+                Text("Find duplicate songs")
+            }
             Spacer(Modifier.height(20.dp))
             Text("About", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Music 1.5.5 — a full-featured offline music player.\n" +
+                "Music 1.6.0 \u2014 a full-featured offline music player.\n" +
                     "$songCount songs in your library.\n\n" +
                     "Plays MP3, FLAC, AAC/M4A, OGG/Opus and WAV files stored on this phone. " +
                     "Background playback, notification and headset controls, playlists, " +
@@ -1246,6 +1375,97 @@ fun SettingsScreen(
             Spacer(Modifier.height(16.dp))
             OutlinedButton(onClick = { showLicenses = true }) {
                 Text("Open-source licenses")
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Duplicate finder (1.6.0)
+// ---------------------------------------------------------------------------
+
+@Composable
+fun DuplicatesScreen(
+    groups: List<List<Song>>,
+    currentSongId: Long?,
+    favoriteIds: Set<Long>,
+    onPlay: (List<Song>, Int, Boolean) -> Unit,
+    onMenu: (Song) -> Unit,
+    onDelete: (Song) -> Unit
+) {
+    if (groups.isEmpty()) {
+        EmptyState(
+            "No duplicates found",
+            "No two songs share the same title, artist and length. " +
+                "Your library looks clean."
+        )
+        return
+    }
+    val extraCopies = groups.sumOf { it.size - 1 }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+        item {
+            Text(
+                "${groups.size} duplicated songs \u2022 $extraCopies extra copies",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+            Text(
+                "Keep one copy of each song (the biggest file is shown " +
+                    "first and marked Keep) and delete the others if you " +
+                    "want. Nothing is deleted automatically.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp)
+            )
+        }
+        groups.forEachIndexed { groupIndex, group ->
+            item(key = "dup-head-$groupIndex") {
+                SectionTitle(
+                    "${group.first().title} \u2014 ${group.first().artist} " +
+                        "(${group.size} copies)"
+                )
+            }
+            itemsIndexed(group, key = { _, s -> "dup-${s.id}" }) { index, song ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) {
+                        SongRow(
+                            song, song.id == currentSongId,
+                            song.id in favoriteIds,
+                            onClick = { onPlay(group, index, false) },
+                            onMenu = { onMenu(song) }
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (index == 0) {
+                            Text(
+                                "Keep",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            com.localwave.player.util.formatSize(song.sizeBytes),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            song.folder,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.width(90.dp)
+                        )
+                    }
+                    IconButton(onClick = { onDelete(song) }) {
+                        Icon(
+                            Icons.Filled.Delete,
+                            contentDescription = "Delete this copy from device"
+                        )
+                    }
+                }
             }
         }
     }
