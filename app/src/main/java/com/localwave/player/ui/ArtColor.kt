@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import com.localwave.player.data.SongArtworkLoader
 import com.localwave.player.util.artColorTarget
+import com.localwave.player.util.blendGradientStops
 import com.localwave.player.util.blendArgb
 import com.localwave.player.util.oklabLerpArgb
 import com.localwave.player.util.dynamicGradientStops
@@ -53,7 +54,13 @@ private object ArtColorCache {
  * 1.5.0 bug class). [strength] fades the tint out when the current
  * song has no cover art, leaving the plain theme background.
  */
-data class DynamicArt(val color: Color, val strength: Float)
+data class DynamicArt(
+    val color: Color,
+    val strength: Float,
+    // Animated gradient stops, blended stop-to-stop at the app root
+    // (1.5.9). Empty = derive from [color] (fallback / previews).
+    val stops: List<Int> = emptyList()
+)
 
 val LocalDynamicArt = compositionLocalOf { DynamicArt(Color.Transparent, 0f) }
 
@@ -69,12 +76,13 @@ val LocalDynamicArt = compositionLocalOf { DynamicArt(Color.Transparent, 0f) }
 fun dynamicBackgroundBrush(): Brush {
     val art = LocalDynamicArt.current
     val base = MaterialTheme.colorScheme.background
-    val stops = dynamicGradientStops(
-        base = base.toArgb(),
-        art = art.color.toArgb(),
-        darkBackground = base.luminance() < 0.5f,
-        strength = art.strength
-    )
+    val stops = art.stops.takeIf { it.size == 3 }
+        ?: dynamicGradientStops(
+            base = base.toArgb(),
+            art = art.color.toArgb(),
+            darkBackground = base.luminance() < 0.5f,
+            strength = art.strength
+        )
     return Brush.verticalGradient(stops.map { Color(it) })
 }
 
@@ -101,11 +109,21 @@ fun dynamicContainerColor(base: Color, fraction: Float = 0.30f): Color {
  * Keyed by song identity, not album: songs sharing an album tag can
  * embed different covers, and the background must follow each song.
  */
+data class ArtColour(
+    /** Oklab-blended colour for tinted surfaces. */
+    val animated: Color,
+    /** The current song's colour, unblended: gradient stops are
+     * derived from this and blended stop-to-stop (see MainActivity). */
+    val target: Color,
+    /** true = has art, false = genuinely none, null = loading. */
+    val hasArt: Boolean?
+)
+
 @Composable
 fun rememberArtColor(
     artwork: ArtworkSource?,
     fallback: Color
-): Pair<Color, Boolean?> {
+): ArtColour {
     val key = artwork?.identityKey
     // The bitmap is tagged with the song it belongs to, so a previous
     // song's art still showing while the next cover loads can never be
@@ -191,7 +209,38 @@ fun rememberArtColor(
     // Keep the snapshot current so an interrupted blend restarts
     // from what is actually on screen, not a stale colour.
     LaunchedEffect(animated) { shownColour = animated.toArgb() }
-    return animated to hasArt
+    return ArtColour(animated, target, hasArt)
+}
+
+/**
+ * Animate dynamic-background gradient stops directly old -> new
+ * (1.5.9). Previously the extracted colour was blended and vivid
+ * stops derived from each intermediate colour: near the grey
+ * midpoint of e.g. red->blue the hue is unstable and the saturation
+ * boost amplified it, so the background jumped red -> purple ->
+ * blue -> olive instead of gliding. Stop-to-stop every frame is a
+ * plain mix of the two real gradients. A target that changes
+ * mid-blend (extraction landing late) restarts from the stops
+ * actually on screen, never from a stale colour.
+ */
+@Composable
+fun rememberAnimatedGradientStops(targetStops: List<Int>): List<Int> {
+    var startStops by remember { mutableStateOf(targetStops) }
+    var shownStops by remember { mutableStateOf(targetStops) }
+    val fraction = remember { Animatable(1f) }
+    LaunchedEffect(targetStops) {
+        if (targetStops == shownStops) return@LaunchedEffect
+        startStops = shownStops
+        fraction.snapTo(0f)
+        fraction.animateTo(
+            1f,
+            tween(durationMillis = 550, easing = FastOutSlowInEasing)
+        )
+        shownStops = targetStops
+    }
+    val animated = blendGradientStops(startStops, targetStops, fraction.value)
+    LaunchedEffect(animated) { shownStops = animated }
+    return animated
 }
 
 /**

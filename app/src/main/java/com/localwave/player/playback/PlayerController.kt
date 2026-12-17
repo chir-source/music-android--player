@@ -31,7 +31,11 @@ data class QueueItem(
     val title: String,
     val artist: String,
     val artwork: ArtworkSource?,
-    val album: String = ""
+    val album: String = "",
+    // Library duration, so the player can show the incoming song's
+    // duration immediately instead of the old song's / 0 while the
+    // player catches up (seek-bar flicker, 1.5.9).
+    val durationMs: Long = 0L
 )
 
 data class PlayerUiState(
@@ -248,7 +252,9 @@ class PlayerController(private val context: Context) {
                 title = mi.mediaMetadata.title?.toString() ?: "Unknown title",
                 artist = mi.mediaMetadata.artist?.toString() ?: "Unknown artist",
                 artwork = artworkOf(mi),
-                album = mi.mediaMetadata.albumTitle?.toString() ?: ""
+                album = mi.mediaMetadata.albumTitle?.toString() ?: "",
+                durationMs = mi.mediaMetadata.extras
+                    ?.getLong("songDurationMs") ?: 0L
             )
         }
         _state.value = _state.value.copy(
@@ -325,6 +331,7 @@ class PlayerController(private val context: Context) {
             putString("songUri", uri.toString())
             putLong("songSize", sizeBytes)
             putLong("songModified", dateModifiedSec)
+            putLong("songDurationMs", durationMs)
         }
         return MediaItem.Builder()
             .setMediaId(id.toString())

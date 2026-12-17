@@ -21,6 +21,10 @@ import com.localwave.player.util.pagerDragOffset
 import com.localwave.player.util.pagerReleaseAction
 import com.localwave.player.util.pagerSnapTarget
 import com.localwave.player.util.pagerSlotIndex
+import com.localwave.player.util.shownSeekPositionMs
+import com.localwave.player.util.blendGradientStops
+import com.localwave.player.util.pagerNeighbourVisibleAtRest
+import com.localwave.player.util.pagerCoverLeftPx
 import com.localwave.player.util.withoutSong
 import com.localwave.player.util.artScaleForExpand
 import com.localwave.player.util.artTransitionDirection
@@ -357,6 +361,53 @@ class UtilsTest {
         assertEquals(-1, pagerSlotIndex(0, 1, 1, true))
         assertEquals(-1, pagerSlotIndex(-1, 1, 10, true))
         assertEquals(-1, pagerSlotIndex(0, 1, 0, true))
+    }
+
+    @Test
+    fun pagerNeighboursOutsideViewportAtRest() {
+        // 1.5.9 geometry: cover fills the padded viewport, 16dp gap
+        // (48px at 3x). Neighbours fully outside at rest.
+        val viewport = 984f
+        val gap = 48f
+        assertTrue(!pagerNeighbourVisibleAtRest(viewport, viewport, gap))
+        // Centre cover exactly fills the viewport, unclipped.
+        assertEquals(0f, pagerCoverLeftPx(0, viewport, gap, 0f), 0.001f)
+        // Next cover's inner edge is a gap beyond the viewport;
+        // previous cover's inner edge a gap before it.
+        assertEquals(viewport + gap,
+            pagerCoverLeftPx(1, viewport, gap, 0f), 0.001f)
+        assertEquals(-gap,
+            pagerCoverLeftPx(-1, viewport, gap, 0f) + viewport, 0.001f)
+        // Dragging left by gap+100 brings the next cover 100px in.
+        assertEquals(viewport - 100f,
+            pagerCoverLeftPx(1, viewport, gap, -(gap + 100f)), 0.001f)
+        // The 1.5.8 geometry (94% cover, unclipped) peeked at rest.
+        assertTrue(pagerNeighbourVisibleAtRest(viewport, viewport * 0.94f, gap))
+        assertTrue(!pagerNeighbourVisibleAtRest(0f, viewport, gap))
+    }
+
+    @Test
+    fun gradientStopsBlendDirectlyAndSeekDisplay() {
+        val from = listOf(0xFF800000.toInt(), 0xFF400000.toInt(), 0xFF200000.toInt())
+        val to = listOf(0xFF000080.toInt(), 0xFF000040.toInt(), 0xFF000020.toInt())
+        assertEquals(from, blendGradientStops(from, to, 0f))
+        assertEquals(to, blendGradientStops(from, to, 1f))
+        val mid = blendGradientStops(from, to, 0.5f)
+        // Every mid stop is between its endpoints on both channels:
+        // a plain mix, no hue swing to a third colour family.
+        for (i in 0..2) {
+            val r = (mid[i] ushr 16) and 0xFF
+            val b = mid[i] and 0xFF
+            val g = (mid[i] ushr 8) and 0xFF
+            assertTrue(r in 1..0x80 && b in 1..0x80 && g < 40)
+        }
+        assertEquals(to, blendGradientStops(emptyList(), to, 0.5f))
+        // Seek display: 0 while the anchor is ahead of the player,
+        // clamped to the displayed duration once current.
+        assertEquals(0L, shownSeekPositionMs(false, 120_000L, 180_000L))
+        assertEquals(5_000L, shownSeekPositionMs(true, 5_000L, 180_000L))
+        assertEquals(180_000L, shownSeekPositionMs(true, 999_000L, 180_000L))
+        assertEquals(0L, shownSeekPositionMs(true, -5L, 180_000L))
     }
 
     @Test

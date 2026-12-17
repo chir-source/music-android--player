@@ -5,6 +5,7 @@ import android.media.AudioManager
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -98,6 +99,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -138,6 +140,7 @@ import com.localwave.player.util.pagerDragOffset
 import com.localwave.player.util.pagerReleaseAction
 import com.localwave.player.util.pagerSnapTarget
 import com.localwave.player.util.pagerSlotIndex
+import com.localwave.player.util.shownSeekPositionMs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -318,8 +321,6 @@ fun NowPlayingScreen(
         }
     }
 
-    val duration = state.durationMs.coerceAtLeast(1L)
-    val shownPosition = scrubbing?.let { (it * duration).toLong() } ?: state.positionMs
 
     // Pull down anywhere to minimise (YouTube Music style) and swipe
     // the artwork sideways for next/previous. Gesture robustness
@@ -348,7 +349,15 @@ fun NowPlayingScreen(
     // neighbour in the same frame the strip settles on it, so the
     // player state catching up a moment later changes nothing on
     // screen (no jump, no placeholder, no ghost).
-    val pagerOffset = remember { Animatable(0f) }
+    // Strip offset as plain snapshot state, NOT an Animatable:
+    // commit swaps the anchor and resets this to 0 in one
+    // synchronous block, so both land in the same frame. With
+    // Animatable.snapTo (a suspend call) the anchor swap could
+    // recompose first and show the new cover shifted one page for
+    // a frame — the commit jump/flicker in the 1.5.8 recording.
+    // Drag events also set it directly instead of launching a
+    // coroutine per move event.
+    var pagerOffsetPx by remember { mutableFloatStateOf(0f) }
     var pagerJob by remember { mutableStateOf<Job?>(null) }
     var pagerPagePx by remember { mutableFloatStateOf(0f) }
     var anchorIndex by remember { mutableIntStateOf(state.queueIndex) }
@@ -401,10 +410,35 @@ fun NowPlayingScreen(
         nextPagerIndex != anchorIndex
     val hasPreviousNeighbour = previousPagerIndex in state.queue.indices &&
         previousPagerIndex != anchorIndex
+    // Seek display follows the anchor song: its own duration (from
+    // the queue item) and 0 while a commit is in flight, so the bar
+    // and times never show the old song's position/duration against
+    // the new cover, then jump (1.5.8 flicker). The player's real
+    // duration is only a fallback when the queue item lacks one.
+    val duration = (anchorItem?.durationMs?.takeIf { it > 0L }
+        ?: state.durationMs).coerceAtLeast(1L)
+    val shownPosition = scrubbing?.let { (it * duration).toLong() }
+        ?: shownSeekPositionMs(anchorIsCurrent, state.positionMs, duration)
     // Settle the strip on the neighbour, swap the anchor in the same
     // frame, then change the song through the same route as the
     // Next/Previous buttons (queue/shuffle order, resume settings).
-    fun commitPager(action: SwipeArtAction) {
+    suspend fun animatePagerTo(
+        target: Float,
+        durationMillis: Int,
+        velocity: Float = 0f
+    ) {
+        val start = pagerOffsetPx
+        if (start == target) return
+        animate(
+            initialValue = start,
+            targetValue = target,
+            initialVelocity = velocity,
+            animationSpec = tween(
+                durationMillis, easing = FastOutSlowInEasing
+            )
+        ) { value, _ -> pagerOffsetPx = value }
+    }
+    fun commitPager(action: SwipeArtAction, velocity: Float = 0f) {
         val targetIndex = when (action) {
             SwipeArtAction.NEXT -> nextPagerIndex
             SwipeArtAction.PREVIOUS -> previousPagerIndex
@@ -416,7 +450,7 @@ fun NowPlayingScreen(
             pagerPagePx <= 0f
         ) {
             pagerJob = pullScope.launch {
-                pagerOffset.animateTo(0f, tween(durationMillis = 220))
+                animatePagerTo(0f, 220, velocity)
                 externalOldArtwork = null
             }
             return
@@ -425,15 +459,17 @@ fun NowPlayingScreen(
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         markPending(direction)
         pagerJob = pullScope.launch {
-            pagerOffset.animateTo(
-                pagerSnapTarget(action, pagerPagePx),
-                tween(280, easing = FastOutSlowInEasing)
+            animatePagerTo(
+                pagerSnapTarget(action, pagerPagePx), 280, velocity
             )
+            // Atomic: anchor swap + offset reset in one synchronous
+            // block = one recomposition, neighbour cover stays
+            // exactly where the settle left it (now slot 0 at 0).
             expectedSongId = target.songId
             anchorIndex = targetIndex
             anchorSongId = target.songId
             externalOldArtwork = null
-            pagerOffset.snapTo(0f)
+            pagerOffsetPx = 0f
             if (action == SwipeArtAction.NEXT) controller.next()
             else controller.previousTrack()
         }
@@ -457,18 +493,24 @@ fun NowPlayingScreen(
             anchorIndex, state.queueIndex, state.queue.size,
             pendingDirection, System.currentTimeMillis() - pendingAtMs
         )
+        // Atomic: anchor, exit-slot cover and the starting offset
+        // all land in one frame. Previously the anchor swapped
+        // first and snapTo ran in a launched coroutine, so the new
+        // cover flashed centred, jumped to the side, then slid in.
+        pagerJob?.cancel()
+        if (hadAnchor && pagerPagePx > 0f) {
+            externalOldArtwork = oldArtwork
+            externalDirection = direction
+            pagerOffsetPx = direction * pagerPagePx
+        } else {
+            pagerOffsetPx = 0f
+        }
         anchorIndex = state.queueIndex
         anchorSongId = songId
         expectedSongId = null
         if (hadAnchor && pagerPagePx > 0f) {
-            externalOldArtwork = oldArtwork
-            externalDirection = direction
-            pagerJob?.cancel()
             pagerJob = pullScope.launch {
-                pagerOffset.snapTo(direction * pagerPagePx)
-                pagerOffset.animateTo(
-                    0f, tween(330, easing = FastOutSlowInEasing)
-                )
+                animatePagerTo(0f, 330)
                 externalOldArtwork = null
             }
         }
@@ -576,15 +618,26 @@ fun NowPlayingScreen(
             )
             val currentPagerPagePx by rememberUpdatedState(pagerPagePx)
             val currentCommitPager by rememberUpdatedState(
-                { action: SwipeArtAction -> commitPager(action) }
+                { action: SwipeArtAction, velocity: Float ->
+                    commitPager(action, velocity)
+                }
             )
             BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val coverDp = maxWidth * 0.94f
+                // Cover fills the padded viewport exactly (1.5.9).
+                // At 94% with no clipping, both neighbours peeked
+                // into the 24dp side padding at rest. Now a
+                // neighbour's inner edge is a full gap beyond the
+                // viewport and the strip is clipped to the viewport,
+                // so at rest only the current cover shows, fully,
+                // with side margins — neighbours enter only while
+                // dragging, like YouTube Music.
+                val coverDp = maxWidth
                 val gapDp = 16.dp
                 val pagePx = with(density) { (coverDp + gapDp).toPx() }
                 LaunchedEffect(pagePx) { pagerPagePx = pagePx }
                 Box(
                     Modifier.fillMaxWidth().height(coverDp)
+                        .clipToBounds()
                         .graphicsLayer {
                             // While the player expands/minimises the
                             // covers grow from / shrink toward the
@@ -648,7 +701,7 @@ fun NowPlayingScreen(
                                     // wherever the strip is, so
                                     // rapid repeated swipes work.
                                     pagerJob?.cancel()
-                                    baseOffset = pagerOffset.value
+                                    baseOffset = pagerOffsetPx
                                 },
                                 onDrag = { change, _ ->
                                     change.consume()
@@ -665,16 +718,16 @@ fun NowPlayingScreen(
                                     }
                                     when (axis) {
                                         GestureAxis.HORIZONTAL ->
-                                            pullScope.launch {
-                                                pagerOffset.snapTo(
-                                                    pagerDragOffset(
-                                                        baseOffset + totalDx,
-                                                        currentPagerPagePx,
-                                                        currentHasPrevious,
-                                                        currentHasNext
-                                                    )
-                                                )
-                                            }
+                                            // Direct set, no coroutine
+                                            // per move event: the strip
+                                            // tracks the finger in the
+                                            // same frame.
+                                            pagerOffsetPx = pagerDragOffset(
+                                                baseOffset + totalDx,
+                                                currentPagerPagePx,
+                                                currentHasPrevious,
+                                                currentHasNext
+                                            )
                                         GestureAxis.VERTICAL -> {
                                             val pull =
                                                 totalDy.coerceAtLeast(0f)
@@ -698,14 +751,29 @@ fun NowPlayingScreen(
                                         GestureAxis.HORIZONTAL ->
                                             currentCommitPager(
                                                 pagerReleaseAction(
-                                                    pagerOffset.value,
+                                                    pagerOffsetPx,
                                                     velocity.x,
                                                     artSwipeThresholdPx,
                                                     currentHasPrevious,
                                                     currentHasNext
-                                                )
+                                                ),
+                                                velocity.x
                                             )
                                         GestureAxis.VERTICAL -> {
+                                            // A pull-down that interrupted
+                                            // a pager slide/settle must
+                                            // not leave the strip offset
+                                            // with the old cover centred
+                                            // when the player reopens.
+                                            if (pagerOffsetPx != 0f ||
+                                                externalOldArtwork != null
+                                            ) {
+                                                pagerJob?.cancel()
+                                                pagerJob = pullScope.launch {
+                                                    animatePagerTo(0f, 220)
+                                                    externalOldArtwork = null
+                                                }
+                                            }
                                             val minimise =
                                                 shouldMinimisePull(
                                                     pullOffset.value,
@@ -734,7 +802,7 @@ fun NowPlayingScreen(
                                     artGestureActive = false
                                     if (axis == GestureAxis.HORIZONTAL) {
                                         currentCommitPager(
-                                            SwipeArtAction.NONE
+                                            SwipeArtAction.NONE, 0f
                                         )
                                     }
                                     if (axis == GestureAxis.VERTICAL &&
@@ -767,10 +835,15 @@ fun NowPlayingScreen(
                     Box(
                         Modifier.size(coverDp)
                             .graphicsLayer {
-                                translationX = pagerOffset.value
+                                translationX = pagerOffsetPx
                             }
                     ) {
-                        for (slot in -2..2) {
+                        // Centre cover drawn last, on top: an
+                        // outgoing/incoming neighbour (or its
+                        // shadow) must never draw over the centred
+                        // cover — the double-cover overlap in the
+                        // 1.5.8 recording.
+                        for (slot in listOf(-2, 2, -1, 1, 0)) {
                             val slotIndex = when (slot) {
                                 -1 -> previousPagerIndex
                                 1 -> nextPagerIndex
@@ -792,8 +865,11 @@ fun NowPlayingScreen(
                                     artwork, coverDp,
                                     modifier = Modifier.size(coverDp)
                                         .offset(x = (coverDp + gapDp) * slot)
+                                        // 12dp < 16dp gap: a neighbour's
+                                        // shadow cannot reach into the
+                                        // viewport at rest.
                                         .shadow(
-                                            24.dp,
+                                            12.dp,
                                             if (artShape ==
                                                 com.localwave.player.data
                                                     .ArtShape.ROUND
@@ -864,13 +940,16 @@ fun NowPlayingScreen(
                             .joinToString(" • ")
                     ),
                     transitionSpec = {
+                        // Outgoing title is gone in 120ms before the
+                        // incoming fades in: no double-text ghost
+                        // over the new cover (1.5.8 recording).
                         (slideInVertically(
-                            tween(300, easing = FastOutSlowInEasing)
-                        ) { it / 4 } +
-                            fadeIn(tween(200, delayMillis = 70))) togetherWith
+                            tween(260, easing = FastOutSlowInEasing)
+                        ) { it / 5 } +
+                            fadeIn(tween(180, delayMillis = 90))) togetherWith
                             (slideOutVertically(
-                                tween(300, easing = FastOutSlowInEasing)
-                            ) { -it / 4 } + fadeOut(tween(130)))
+                                tween(200, easing = FastOutSlowInEasing)
+                            ) { -it / 5 } + fadeOut(tween(120)))
                     },
                     label = "playerTitle",
                     modifier = Modifier.weight(1f)

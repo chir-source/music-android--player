@@ -531,6 +531,73 @@ fun pagerSlotIndex(
     return ((index % queueSize) + queueSize) % queueSize
 }
 
+/**
+ * Left edge of pager cover [slot] relative to the artwork viewport's
+ * left edge, for a cover [coverWidthPx] wide, [gapPx] between covers
+ * and strip offset [offsetPx] (0 at rest, centre cover filling the
+ * viewport). The viewport is the padded player width and the strip
+ * is clipped to it (1.5.9): in 1.5.8 the cover was 94% of the
+ * viewport and unclipped, so slivers of both neighbours showed in
+ * the side padding at rest and the current cover looked clipped by
+ * the screen edge. With cover width == viewport width, a neighbour's
+ * inner edge sits at viewport + gap — fully outside, entering only
+ * while dragging, YouTube-Music style.
+ */
+fun pagerCoverLeftPx(
+    slot: Int,
+    coverWidthPx: Float,
+    gapPx: Float,
+    offsetPx: Float
+): Float = slot * (coverWidthPx + gapPx) + offsetPx
+
+/** True when a neighbour cover would peek into the viewport at rest. */
+fun pagerNeighbourVisibleAtRest(
+    viewportWidthPx: Float,
+    coverWidthPx: Float,
+    gapPx: Float
+): Boolean {
+    if (viewportWidthPx <= 0f || coverWidthPx <= 0f) return false
+    // Next cover's left edge / previous cover's right edge at rest.
+    val nextLeft = pagerCoverLeftPx(1, coverWidthPx, gapPx, 0f)
+    val previousRight = pagerCoverLeftPx(-1, coverWidthPx, gapPx, 0f) +
+        coverWidthPx
+    return nextLeft < viewportWidthPx || previousRight > 0f
+}
+
+/**
+ * Blend two dynamic-background gradient stop lists directly, stop by
+ * stop in Oklab. Blending the extracted art colour first and then
+ * deriving vivid stops from the intermediate colour (pre-1.5.9) made
+ * the hue swing through unrelated colours — the saturation boost
+ * amplified whatever hue the near-grey midpoint happened to have —
+ * which read as background flicker (red -> purple -> blue -> olive).
+ * Stop-to-stop, every frame is a plain mix of the two real gradients.
+ */
+fun blendGradientStops(
+    from: List<Int>,
+    to: List<Int>,
+    fraction: Float
+): List<Int> {
+    if (from.size != to.size || from.isEmpty()) return to
+    return from.zip(to).map { (a, b) -> oklabLerpArgb(a, b, fraction) }
+}
+
+/**
+ * Seek-bar position to display. While the pager anchor is ahead of
+ * the player (commit settling, song change in flight) the player's
+ * position still belongs to the old song, so show 0 for the incoming
+ * song instead of the old position jumping to 0 a moment later.
+ * Always clamp into the displayed duration.
+ */
+fun shownSeekPositionMs(
+    anchorIsCurrent: Boolean,
+    positionMs: Long,
+    durationMs: Long
+): Long {
+    if (!anchorIsCurrent) return 0L
+    return positionMs.coerceIn(0L, durationMs.coerceAtLeast(0L))
+}
+
 /** [items] with every entry for [deletedId] removed (delete-from-list). */
 fun <T> withoutSong(items: List<T>, deletedId: Long, idOf: (T) -> Long): List<T> =
     items.filter { idOf(it) != deletedId }

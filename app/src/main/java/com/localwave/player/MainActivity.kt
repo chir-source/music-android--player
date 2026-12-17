@@ -84,6 +84,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -105,6 +107,7 @@ import com.localwave.player.ui.dynamicContainerColor
 import com.localwave.player.data.SongArtworkLoader
 import com.localwave.player.ui.prefetchArtColor
 import com.localwave.player.ui.rememberArtColor
+import com.localwave.player.ui.rememberAnimatedGradientStops
 import com.localwave.player.ui.AlbumsScreen
 import com.localwave.player.ui.ArtistsScreen
 import com.localwave.player.ui.FoldersScreen
@@ -200,9 +203,11 @@ private fun LocalWaveApp(
     // the background follows each song even within one album tag.
     // hasArt is null while the cover loads; keep the previous state
     // then, so the tint never flashes off between songs.
-    val (artColor, artKnown) = rememberArtColor(
+    val artColour = rememberArtColor(
         playerState.artwork, MaterialTheme.colorScheme.primary
     )
+    val artColor = artColour.animated
+    val artKnown = artColour.hasArt
     var lastHasArt by remember { mutableStateOf(false) }
     LaunchedEffect(artKnown) { if (artKnown != null) lastHasArt = artKnown }
     val hasArt = artKnown ?: lastHasArt
@@ -239,10 +244,24 @@ private fun LocalWaveApp(
             }
         }
     }
+    // Gradient stops from the TARGET colour, blended stop-to-stop
+    // (1.5.9): deriving vivid stops from a blended intermediate
+    // colour swung the hue through unrelated colours (flicker).
+    // Strength is folded into the target stops; the stop blend
+    // itself is the fade for no-art songs.
+    val baseBackground = MaterialTheme.colorScheme.background
+    val targetStops = com.localwave.player.util.dynamicGradientStops(
+        base = baseBackground.toArgb(),
+        art = artColour.target.toArgb(),
+        darkBackground = baseBackground.luminance() < 0.5f,
+        strength = if (hasArt) 1f else 0f
+    )
+    val animatedStops = rememberAnimatedGradientStops(targetStops)
     CompositionLocalProvider(
         LocalDynamicArt provides DynamicArt(
             color = if (hasArt) artColor else lastArtColor,
-            strength = strength
+            strength = strength,
+            stops = animatedStops
         )
     ) {
         LocalWaveAppContent(vm, externalUri, onExternalConsumed)
