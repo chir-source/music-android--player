@@ -28,8 +28,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 
 data class QueueItem(
+    // Unique per queue ENTRY (not per song): the same song can be
+    // queued twice, and rows must keep their identity when an
+    // earlier entry is removed. Keying queue rows by index made
+    // the next song inherit a dismissed row's state (blank row
+    // with a trash icon, 1.6.0 screenshot).
+    val entryId: Long = 0L,
     val songId: Long,
     val title: String,
     val artist: String,
@@ -101,6 +108,10 @@ class PlayerController(private val context: Context) {
     @Volatile private var sleepDeadlineMs: Long = 0L
     private var lastRemovedItem: MediaItem? = null
     private var lastRemovedIndex: Int = -1
+
+    companion object {
+        private val nextQueueEntryId = AtomicLong(0L)
+    }
 
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
@@ -321,6 +332,8 @@ class PlayerController(private val context: Context) {
         val queue = (0 until player.mediaItemCount).map { i ->
             val mi = player.getMediaItemAt(i)
             QueueItem(
+                entryId = mi.mediaMetadata.extras
+                    ?.getLong("queueEntryId") ?: 0L,
                 songId = mi.mediaId.toLongOrNull() ?: -1L,
                 title = mi.mediaMetadata.title?.toString() ?: "Unknown title",
                 artist = mi.mediaMetadata.artist?.toString() ?: "Unknown artist",
@@ -405,6 +418,7 @@ class PlayerController(private val context: Context) {
             putLong("songSize", sizeBytes)
             putLong("songModified", dateModifiedSec)
             putLong("songDurationMs", durationMs)
+            putLong("queueEntryId", nextQueueEntryId.incrementAndGet())
         }
         return MediaItem.Builder()
             .setMediaId(id.toString())

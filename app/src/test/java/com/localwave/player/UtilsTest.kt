@@ -6,6 +6,9 @@ import com.localwave.player.util.M3uEntry
 import com.localwave.player.util.PlayStatInput
 import com.localwave.player.util.buildM3u
 import com.localwave.player.util.canSwipeRemoveQueueRow
+import com.localwave.player.util.queueEntryKey
+import com.localwave.player.util.queueDragTargetPos
+import com.localwave.player.util.queueRowShiftPx
 import com.localwave.player.util.combinedVolumeFactor
 import com.localwave.player.util.crossfadeVolumeFactor
 import com.localwave.player.util.currentLyricIndex
@@ -678,6 +681,26 @@ class UtilsTest {
         assertFalse(canSwipeRemoveQueueRow(2, 2, 5))
         assertTrue(canSwipeRemoveQueueRow(3, 2, 5))
         assertFalse(canSwipeRemoveQueueRow(9, 2, 5))
+        // Queue row identity (1.6.1): key follows the ENTRY when
+        // indices shift after a removal, so a dismissed row's
+        // state can never land on the next song (blank rows).
+        assertEquals(queueEntryKey(7L, 42L, 3), queueEntryKey(7L, 42L, 2))
+        // Same song queued twice = two different entries/keys.
+        assertFalse(queueEntryKey(7L, 42L, 3) == queueEntryKey(8L, 42L, 4))
+        // Legacy entries without an id still get distinct keys.
+        assertFalse(queueEntryKey(0L, 42L, 3) == queueEntryKey(0L, 42L, 4))
+        // Drag-reorder target/shift (1.6.1): list not mutated
+        // mid-drag; rows between from and target shift one row.
+        assertEquals(0, queueDragTargetPos(0, 30f, 100f, 10))
+        assertEquals(1, queueDragTargetPos(0, 60f, 100f, 10))
+        assertEquals(3, queueDragTargetPos(0, 260f, 100f, 10))
+        assertEquals(9, queueDragTargetPos(0, 5000f, 100f, 10))
+        assertEquals(0, queueDragTargetPos(2, -5000f, 100f, 10))
+        assertEquals(-100, queueRowShiftPx(1, 0, 3, 100f))
+        assertEquals(-100, queueRowShiftPx(3, 0, 3, 100f))
+        assertEquals(0, queueRowShiftPx(4, 0, 3, 100f))
+        assertEquals(100, queueRowShiftPx(1, 3, 1, 100f))
+        assertEquals(0, queueRowShiftPx(0, 3, 1, 100f))
     }
 
     @Test

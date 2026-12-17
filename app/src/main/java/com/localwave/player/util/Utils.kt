@@ -829,9 +829,45 @@ fun <T> movedOrder(order: List<T>, from: Int, to: Int): List<T> {
 }
 
 /**
+ * Target slot while drag-reordering the queue. The list itself is
+ * NOT mutated during the drag (1.6.1): moving items mid-drag made
+ * LazyColumn re-anchor its scroll position to the dragged row —
+ * dragging the now-playing row down from the top-anchored position
+ * jumped awkwardly, while after scrolling it behaved. Rows shift
+ * visually by offset instead; the reorder commits once on release.
+ */
+fun queueDragTargetPos(
+    from: Int, dragOffsetPx: Float, rowHeightPx: Float, queueSize: Int
+): Int {
+    if (from !in 0 until queueSize || rowHeightPx <= 0f) return from
+    val steps = kotlin.math.round(dragOffsetPx / rowHeightPx).toInt()
+    return (from + steps).coerceIn(0, queueSize - 1)
+}
+
+/** Visual Y shift for a non-dragged row while [from] drags to [target]. */
+fun queueRowShiftPx(
+    pos: Int, from: Int, target: Int, rowHeightPx: Float
+): Int = when {
+    from < target && pos in (from + 1)..target -> -rowHeightPx.toInt()
+    target < from && pos in target until from -> rowHeightPx.toInt()
+    else -> 0
+}
+
+/**
  * Whether a queue row may be swipe-removed: never the currently
  * playing song (removing it would interrupt playback); every other
  * row can go, with Undo to put it back.
  */
 fun canSwipeRemoveQueueRow(index: Int, currentIndex: Int, queueSize: Int): Boolean =
     index in 0 until queueSize && index != currentIndex
+
+/**
+ * Stable LazyColumn key for a queue row. Must identify the queue
+ * ENTRY, never its index: after a swipe-remove, indices shift and
+ * an index key hands the dismissed row's SwipeToDismissBox state
+ * to the next song, leaving a blank row showing the dismiss
+ * background (1.6.0 bug). Legacy entries without an id fall back
+ * to song + index.
+ */
+fun queueEntryKey(entryId: Long, songId: Long, index: Int): String =
+    if (entryId != 0L) "q-entry-$entryId" else "q-legacy-$songId-$index"

@@ -83,6 +83,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -149,9 +150,13 @@ import com.localwave.player.util.pagerSlotIndex
 import com.localwave.player.util.shownSeekPositionMs
 import com.localwave.player.util.queueScrollTargetIndex
 import com.localwave.player.util.canSwipeRemoveQueueRow
+import com.localwave.player.util.queueEntryKey
 import com.localwave.player.util.currentLyricIndex
 import com.localwave.player.util.lyricsAreSynced
 import com.localwave.player.util.shouldAutoScrollQueue
+import com.localwave.player.util.movedOrder
+import com.localwave.player.util.queueDragTargetPos
+import com.localwave.player.util.queueRowShiftPx
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -1465,7 +1470,8 @@ fun QueueScreen(
         } else {
             Text(
                 "Hold and drag to rearrange \u2022 swipe a song " +
-                    "sideways to remove it (the playing song cannot be removed)",
+                    "sideways or tap \u2715 to remove it from the queue " +
+                    "(the playing song cannot be removed)",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
@@ -1475,6 +1481,7 @@ fun QueueScreen(
                 mutableStateListOf<Int>().apply { addAll(state.queue.indices) }
             }
             var draggingPos by remember { mutableStateOf<Int?>(null) }
+            var dragTargetPos by remember { mutableStateOf<Int?>(null) }
             // After a drag-reorder (especially dragging the
             // now-playing row down from the top), the queue index
             // changes and the auto-scroll-to-top would yank the
@@ -1509,6 +1516,10 @@ fun QueueScreen(
                 }
             }
             val snackbarHostState = remember { SnackbarHostState() }
+            // Latest queue for dismiss/X handlers: indices shift
+            // after removals, so resolve the entry's CURRENT index
+            // at action time instead of trusting a captured one.
+            val latestQueueState by rememberUpdatedState(state)
             val queueScope = rememberCoroutineScope()
             Box(Modifier.fillMaxSize()) {
             LazyColumn(
@@ -1516,7 +1527,19 @@ fun QueueScreen(
                 state = listState,
                 userScrollEnabled = draggingPos == null
             ) {
-                itemsIndexed(order, key = { _, original -> "q-$original" }) { pos, original ->
+                itemsIndexed(
+                    order,
+                    // Key by queue ENTRY identity, never index:
+                    // indices shift after a removal, and an
+                    // index key gave the next song the dismissed
+                    // row's state (blank trash-icon rows, 1.6.0).
+                    key = { _, original ->
+                        val q = state.queue.getOrNull(original)
+                        queueEntryKey(
+                            q?.entryId ?: 0L, q?.songId ?: -1L, original
+                        )
+                    }
+                ) { pos, original ->
                     val item = state.queue[original]
                     val isCurrent = original == state.queueIndex
                     val isDragging = draggingPos == pos
@@ -1525,17 +1548,35 @@ fun QueueScreen(
                     )
                     val dismissState = rememberSwipeToDismissBoxState(
                         confirmValueChange = { value ->
+                            val live = latestQueueState
+                            val liveIndex = if (item.entryId != 0L)
+                                live.queue.indexOfFirst {
+                                    it.entryId == item.entryId
+                                } else original
                             if (value == SwipeToDismissBoxValue.EndToStart &&
-                                canRemove
+                                canSwipeRemoveQueueRow(
+                                    liveIndex, live.queueIndex,
+                                    live.queue.size
+                                )
                             ) {
-                                controller.removeFromQueue(original)
+                                controller.removeFromQueue(liveIndex)
                                 queueScope.launch {
+                                    // Replace any previous Undo
+                                    // message; Short duration so it
+                                    // auto-dismisses (with an
+                                    // action label the default is
+                                    // Indefinite — it stayed
+                                    // forever in 1.6.0).
+                                    snackbarHostState
+                                        .currentSnackbarData?.dismiss()
                                     val result =
                                         snackbarHostState.showSnackbar(
                                             message = "Removed \u201c" +
                                                 item.title +
                                                 "\u201d from queue",
-                                            actionLabel = "Undo"
+                                            actionLabel = "Undo",
+                                            duration =
+                                                SnackbarDuration.Short
                                         )
                                     if (result ==
                                         SnackbarResult.ActionPerformed
@@ -1550,7 +1591,10 @@ fun QueueScreen(
                     SwipeToDismissBox(
                         modifier = Modifier
                             .then(
-                                if (isDragging) Modifier
+                                // No placement animation during a
+                                // drag: rows shift by manual
+                                // offset (see below).
+                                if (draggingPos != null) Modifier
                                 else Modifier.animateItem()
                             )
                             .zIndex(if (isDragging) 1f else 0f),
@@ -1567,7 +1611,7 @@ fun QueueScreen(
                                 contentAlignment = Alignment.CenterEnd
                             ) {
                                 Icon(
-                                    Icons.Filled.Delete,
+                                    Icons.Filled.Close,
                                     contentDescription = "Remove from queue",
                                     tint = MaterialTheme.colorScheme
                                         .onErrorContainer
@@ -1596,40 +1640,72 @@ fun QueueScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(72.dp)
-                            .then(
-                                if (isDragging) Modifier.offset {
+                            .offset {
+                                if (isDragging) {
                                     IntOffset(0, dragOffsetY.roundToInt())
-                                } else Modifier
-                            )
+                                } else {
+                                    IntOffset(
+                                        0,
+                                        queueRowShiftPx(
+                                            pos,
+                                            draggingPos ?: pos,
+                                            dragTargetPos ?: pos,
+                                            rowHeightPx
+                                        )
+                                    )
+                                }
+                            }
                             .pointerInput(original) {
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = {
-                                        draggingPos = order.indexOf(original)
+                                        // Manual-offset drag (1.6.1):
+                                        // the list is NOT mutated
+                                        // while dragging. Mutating it
+                                        // made LazyColumn re-anchor
+                                        // scroll to the dragged row,
+                                        // so dragging the now-playing
+                                        // row down from the
+                                        // top-anchored position jumped
+                                        // awkwardly (normal after
+                                        // scrolling first). Rows shift
+                                        // by offset; reorder commits
+                                        // once, on release.
+                                        val start = order.indexOf(original)
+                                        draggingPos = start
+                                        dragTargetPos = start
                                         dragOffsetY = 0f
                                     },
                                     onDrag = { change, dragAmount ->
                                         change.consume()
                                         dragOffsetY += dragAmount.y
-                                        val from = draggingPos ?: return@detectDragGesturesAfterLongPress
-                                        val target = (from +
-                                            (dragOffsetY / rowHeightPx).roundToInt())
-                                            .coerceIn(0, order.lastIndex)
-                                        if (target != from) {
-                                            val moved = order.removeAt(from)
-                                            order.add(target, moved)
-                                            dragOffsetY -= (target - from) * rowHeightPx
-                                            draggingPos = target
-                                        }
+                                        val from = draggingPos
+                                            ?: return@detectDragGesturesAfterLongPress
+                                        dragTargetPos = queueDragTargetPos(
+                                            from, dragOffsetY,
+                                            rowHeightPx, order.size
+                                        )
                                     },
                                     onDragEnd = {
+                                        val from = draggingPos
+                                        val to = dragTargetPos
                                         draggingPos = null
+                                        dragTargetPos = null
                                         dragOffsetY = 0f
                                         reorderSuppressUntil =
                                             System.currentTimeMillis() + 2_000L
-                                        controller.reorderQueue(order.toList())
+                                        if (from != null && to != null &&
+                                            from != to
+                                        ) {
+                                            val newOrder =
+                                                movedOrder(order.toList(), from, to)
+                                            order.clear()
+                                            order.addAll(newOrder)
+                                            controller.reorderQueue(newOrder)
+                                        }
                                     },
                                     onDragCancel = {
                                         draggingPos = null
+                                        dragTargetPos = null
                                         dragOffsetY = 0f
                                     }
                                 )
@@ -1667,7 +1743,15 @@ fun QueueScreen(
                             }
                             if (!isCurrent) {
                                 IconButton(onClick = {
-                                    controller.removeFromQueue(original)
+                                    val live = latestQueueState
+                                    val liveIndex =
+                                        if (item.entryId != 0L)
+                                            live.queue.indexOfFirst {
+                                                it.entryId == item.entryId
+                                            } else original
+                                    if (liveIndex >= 0) {
+                                        controller.removeFromQueue(liveIndex)
+                                    }
                                 }) {
                                     Icon(Icons.Filled.Close,
                                         contentDescription = "Remove from queue")
