@@ -21,6 +21,8 @@ import com.localwave.player.util.pagerDragOffset
 import com.localwave.player.util.pagerReleaseAction
 import com.localwave.player.util.pagerSnapTarget
 import com.localwave.player.util.pagerSlotIndex
+import com.localwave.player.util.shouldAutoScrollQueue
+import com.localwave.player.util.queueScrollTargetIndex
 import com.localwave.player.util.shownSeekPositionMs
 import com.localwave.player.util.blendGradientStops
 import com.localwave.player.util.pagerNeighbourVisibleAtRest
@@ -408,6 +410,21 @@ class UtilsTest {
         assertEquals(5_000L, shownSeekPositionMs(true, 5_000L, 180_000L))
         assertEquals(180_000L, shownSeekPositionMs(true, 999_000L, 180_000L))
         assertEquals(0L, shownSeekPositionMs(true, -5L, 180_000L))
+    }
+
+    @Test
+    fun queueAnchorsCurrentSongAtTop() {
+        assertEquals(0, queueScrollTargetIndex(0, 10))
+        assertEquals(5, queueScrollTargetIndex(5, 10))
+        assertEquals(9, queueScrollTargetIndex(9, 10))
+        assertEquals(-1, queueScrollTargetIndex(-1, 10))
+        assertEquals(-1, queueScrollTargetIndex(10, 10))
+        assertEquals(-1, queueScrollTargetIndex(0, 0))
+        // Auto-scroll only when the user is not touching the list.
+        assertTrue(shouldAutoScrollQueue(false, false))
+        assertTrue(!shouldAutoScrollQueue(true, false))
+        assertTrue(!shouldAutoScrollQueue(false, true))
+        assertTrue(!shouldAutoScrollQueue(true, true))
     }
 
     @Test

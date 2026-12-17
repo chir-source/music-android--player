@@ -141,6 +141,8 @@ import com.localwave.player.util.pagerReleaseAction
 import com.localwave.player.util.pagerSnapTarget
 import com.localwave.player.util.pagerSlotIndex
 import com.localwave.player.util.shownSeekPositionMs
+import com.localwave.player.util.queueScrollTargetIndex
+import com.localwave.player.util.shouldAutoScrollQueue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -1409,7 +1411,29 @@ fun QueueScreen(
             val rowHeightPx = with(androidx.compose.ui.platform.LocalDensity.current) {
                 72.dp.toPx()
             }
-            LazyColumn(Modifier.fillMaxSize()) {
+            // Current song anchored at the TOP of the viewport on
+            // open (full queue order preserved: scroll up for
+            // previous songs, down for next). When the song changes
+            // while the queue is open, glide the new current song
+            // to the top — unless the user is actively scrolling
+            // or drag-reordering, so the list never fights them.
+            val listState = rememberLazyListState(
+                initialFirstVisibleItemIndex = queueScrollTargetIndex(
+                    state.queueIndex, state.queue.size
+                ).coerceAtLeast(0)
+            )
+            LaunchedEffect(state.currentSongId, state.queueIndex) {
+                val target = order.indexOf(state.queueIndex)
+                if (target >= 0 &&
+                    shouldAutoScrollQueue(
+                        listState.isScrollInProgress, draggingPos != null
+                    ) &&
+                    listState.firstVisibleItemIndex != target
+                ) {
+                    listState.animateScrollToItem(target)
+                }
+            }
+            LazyColumn(Modifier.fillMaxSize(), state = listState) {
                 itemsIndexed(order, key = { _, original -> "q-$original" }) { pos, original ->
                     val item = state.queue[original]
                     val isCurrent = original == state.queueIndex
@@ -1419,11 +1443,17 @@ fun QueueScreen(
                         // Transparent so the dynamic background shows
                         // through the queue; only the dragged row is
                         // lifted onto a tinted surface.
-                        color = if (isDragging)
-                            dynamicContainerColor(
+                        color = when {
+                            isDragging -> dynamicContainerColor(
                                 MaterialTheme.colorScheme.surfaceVariant, 0.35f
                             )
-                        else Color.Transparent,
+                            // Now-playing row highlighted so it is
+                            // easy to find at the top.
+                            isCurrent -> dynamicContainerColor(
+                                MaterialTheme.colorScheme.primaryContainer, 0.45f
+                            )
+                            else -> Color.Transparent
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(72.dp)
@@ -1482,10 +1512,16 @@ fun QueueScreen(
                                     else MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    item.artist, maxLines = 1,
+                                    if (isCurrent)
+                                        "Now playing • " + item.artist
+                                    else item.artist,
+                                    maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (isCurrent)
+                                        MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme
+                                        .onSurfaceVariant
                                 )
                             }
                             if (!isCurrent) {

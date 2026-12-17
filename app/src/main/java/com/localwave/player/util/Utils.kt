@@ -598,6 +598,23 @@ fun shownSeekPositionMs(
     return positionMs.coerceIn(0L, durationMs.coerceAtLeast(0L))
 }
 
+/**
+ * Queue-screen scroll target: the currently playing song's index in
+ * the displayed queue order, or -1 when there is none. The list is
+ * NOT reordered — the current song is anchored at the top of the
+ * viewport, previous songs above (scroll up), next songs below.
+ */
+fun queueScrollTargetIndex(currentIndex: Int, queueSize: Int): Int =
+    if (currentIndex in 0 until queueSize) currentIndex else -1
+
+/**
+ * Whether the queue may auto-scroll to the new current song: never
+ * while the user is actively scrolling or drag-reordering, so the
+ * list never fights the finger.
+ */
+fun shouldAutoScrollQueue(isScrollInProgress: Boolean, isDragging: Boolean): Boolean =
+    !isScrollInProgress && !isDragging
+
 /** [items] with every entry for [deletedId] removed (delete-from-list). */
 fun <T> withoutSong(items: List<T>, deletedId: Long, idOf: (T) -> Long): List<T> =
     items.filter { idOf(it) != deletedId }

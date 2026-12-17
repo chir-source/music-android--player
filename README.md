@@ -52,8 +52,10 @@ stored on your phone. No account, no streaming, no internet permission.
   black background, artwork, song title/artist and playback controls
   (the large widget also has favourite, shuffle and repeat)
 - **Shuffle, repeat off / all / one**, next / previous (restart-track behaviour)
-- **Play queue**: view, jump to, hold and drag to reorder, remove, clear,
-  play-next, add-to-queue
+- **Play queue**: opens with the currently playing song at the top,
+  highlighted (scroll up for previous songs, down for next; follows
+  song changes while open); jump to, hold and drag to reorder, remove,
+  clear, play-next, add-to-queue
 - **Sleep timer** (5–90 minutes) with live countdown
 - **Playback speed** 0.5×–2×
 - Device **volume slider**, system **equalizer** panel
