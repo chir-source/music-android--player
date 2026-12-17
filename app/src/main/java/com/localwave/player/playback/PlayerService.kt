@@ -56,6 +56,9 @@ class PlayerService : MediaSessionService() {
 
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(openApp)
+            // Notification/lock-screen art: per-song embedded cover
+            // first, shared album art fallback (see SongBitmapLoader).
+            .setBitmapLoader(SongBitmapLoader(this))
             .build()
 
         // Keep widgets in step from the service itself. Previously only
@@ -66,10 +69,10 @@ class PlayerService : MediaSessionService() {
                 val item = player.currentMediaItem
                 val title = item?.mediaMetadata?.title?.toString().orEmpty()
                 val artist = item?.mediaMetadata?.artist?.toString().orEmpty()
-                val artUri = item?.mediaMetadata?.artworkUri
+                val artwork = item?.let { artworkOf(it) }
                 val playing = player.playWhenReady &&
                     player.playbackState != Player.STATE_ENDED
-                val key = "$title|$artist|$artUri|$playing|" +
+                val key = "$title|$artist|${artwork?.identityKey}|$playing|" +
                     "${player.shuffleModeEnabled}|${player.repeatMode}"
                 if (key != lastWidgetKey) {
                     lastWidgetKey = key
@@ -78,7 +81,7 @@ class PlayerService : MediaSessionService() {
                         .AppDatabase.get(this@PlayerService).musicDao()
                         .isFavorite(songId)
                     LocalWaveWidgets.update(
-                        this@PlayerService, title, artist, artUri, playing,
+                        this@PlayerService, title, artist, artwork, playing,
                         positionMs = player.currentPosition.coerceAtLeast(0),
                         durationMs = player.duration.takeIf { it > 0 } ?: 0L,
                         songId = songId,
@@ -119,6 +122,22 @@ class PlayerService : MediaSessionService() {
             DefaultMediaNotificationProvider.Builder(this).build().apply {
                 setSmallIcon(R.drawable.ic_notification)
             }
+        )
+    }
+
+    /** Per-song artwork identity carried by a media item. */
+    private fun artworkOf(
+        item: androidx.media3.common.MediaItem
+    ): com.localwave.player.data.ArtworkSource {
+        val extras = item.mediaMetadata.extras
+        return com.localwave.player.data.ArtworkSource(
+            identity = "song:${item.mediaId}",
+            songUri = extras?.getString("songUri")
+                ?.let { android.net.Uri.parse(it) }
+                ?: item.localConfiguration?.uri,
+            albumArtUri = item.mediaMetadata.artworkUri,
+            sizeBytes = extras?.getLong("songSize") ?: 0L,
+            modifiedSec = extras?.getLong("songModified") ?: 0L
         )
     }
 

@@ -1,10 +1,17 @@
 package com.localwave.player
 
+import com.localwave.player.util.ArtworkSourceKind
 import com.localwave.player.util.artColorTarget
+import com.localwave.player.util.artworkCacheKey
+import com.localwave.player.util.artworkSourceKind
+import com.localwave.player.util.artworkTargetBucket
 import com.localwave.player.util.blendArgb
 import com.localwave.player.util.contrastRatio
 import com.localwave.player.util.hslOf
+import com.localwave.player.util.SwipeArtAction
 import com.localwave.player.util.shouldMinimisePull
+import com.localwave.player.util.swipeArtAction
+import com.localwave.player.util.withoutSong
 import com.localwave.player.util.vividArtStop
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
@@ -173,5 +180,79 @@ class UtilsTest {
         assertFalse(shouldMinimisePull(10f, 3000f, threshold))
         // Upward fling never minimises by itself.
         assertFalse(shouldMinimisePull(60f, -2000f, threshold))
+    }
+
+    @Test
+    fun embeddedArtWinsOverSharedAlbumArt() {
+        // Same album tag: embedded per-song cover first, album fallback.
+        assertEquals(ArtworkSourceKind.EMBEDDED, artworkSourceKind(true, true))
+        assertEquals(ArtworkSourceKind.EMBEDDED, artworkSourceKind(true, false))
+        assertEquals(ArtworkSourceKind.ALBUM, artworkSourceKind(false, true))
+        assertEquals(ArtworkSourceKind.NONE, artworkSourceKind(false, false))
+    }
+
+    @Test
+    fun artworkCacheKeyIsPerSongNotPerAlbum() {
+        val albumArt = "content://media/external/audio/albumart/42"
+        val songA = artworkCacheKey(
+            "song:1", "content://media/external/audio/media/1",
+            albumArt, 5_000_000, 1_700_000_000, 256
+        )
+        val songB = artworkCacheKey(
+            "song:2", "content://media/external/audio/media/2",
+            albumArt, 6_000_000, 1_700_000_000, 256
+        )
+        // Same album-art uri, different songs: different entries, so
+        // different embedded covers can never collide in the cache.
+        assertTrue(songA != songB)
+        // Same song, same file: stable key (no re-extraction).
+        assertEquals(songA, artworkCacheKey(
+            "song:1", "content://media/external/audio/media/1",
+            albumArt, 5_000_000, 1_700_000_000, 200
+        ))
+        // File changed (size or modified time): new key.
+        assertTrue(songA != artworkCacheKey(
+            "song:1", "content://media/external/audio/media/1",
+            albumArt, 5_100_000, 1_700_000_000, 256
+        ))
+        assertTrue(songA != artworkCacheKey(
+            "song:1", "content://media/external/audio/media/1",
+            albumArt, 5_000_000, 1_700_100_000, 256
+        ))
+        // Size buckets: list/card/player decode separately.
+        assertEquals(256, artworkTargetBucket(160))
+        assertEquals(512, artworkTargetBucket(400))
+        assertEquals(1024, artworkTargetBucket(900))
+        assertTrue(songA != artworkCacheKey(
+            "song:1", "content://media/external/audio/media/1",
+            albumArt, 5_000_000, 1_700_000_000, 1024
+        ))
+    }
+
+    @Test
+    fun swipeArtworkNextPrevious() {
+        val threshold = 90f
+        // Swipe left past threshold: next. Right: previous.
+        assertEquals(SwipeArtAction.NEXT, swipeArtAction(-90f, 0f, threshold))
+        assertEquals(SwipeArtAction.NEXT, swipeArtAction(-200f, 500f, threshold))
+        assertEquals(SwipeArtAction.PREVIOUS, swipeArtAction(90f, 0f, threshold))
+        assertEquals(SwipeArtAction.PREVIOUS, swipeArtAction(200f, -500f, threshold))
+        // Short fast flings count.
+        assertEquals(SwipeArtAction.NEXT, swipeArtAction(-40f, -1500f, threshold))
+        assertEquals(SwipeArtAction.PREVIOUS, swipeArtAction(40f, 1500f, threshold))
+        // Small slow swipes snap back.
+        assertEquals(SwipeArtAction.NONE, swipeArtAction(-40f, -300f, threshold))
+        assertEquals(SwipeArtAction.NONE, swipeArtAction(40f, 300f, threshold))
+        assertEquals(SwipeArtAction.NONE, swipeArtAction(0f, 0f, threshold))
+        // Wrong-direction velocity does not trigger.
+        assertEquals(SwipeArtAction.NONE, swipeArtAction(-40f, 2000f, threshold))
+    }
+
+    @Test
+    fun deletedSongRemovedFromListState() {
+        val songs = listOf(1L, 2L, 3L, 2L)
+        assertEquals(listOf(1L, 3L), withoutSong(songs, 2L) { it })
+        assertEquals(songs, withoutSong(songs, 99L) { it })
+        assertEquals(emptyList<Long>(), withoutSong(listOf(5L), 5L) { it })
     }
 }

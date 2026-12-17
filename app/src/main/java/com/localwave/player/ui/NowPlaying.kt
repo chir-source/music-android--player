@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -87,6 +88,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -107,7 +111,9 @@ import com.localwave.player.playback.PlayerController
 import com.localwave.player.playback.PlayerUiState
 import com.localwave.player.util.formatDuration
 import com.localwave.player.util.loadSidecarLyrics
+import com.localwave.player.util.SwipeArtAction
 import com.localwave.player.util.shouldMinimisePull
+import com.localwave.player.util.swipeArtAction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -142,7 +148,7 @@ fun MiniPlayer(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AlbumArt(state.artUri, 48.dp, round = artShape == com.localwave.player.data.ArtShape.ROUND)
+                AlbumArt(state.artwork, 48.dp, round = artShape == com.localwave.player.data.ArtShape.ROUND)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(state.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -188,7 +194,8 @@ fun NowPlayingScreen(
     onEqualizer: () -> Unit,
     onOpenQueue: () -> Unit,
     artShape: com.localwave.player.data.ArtShape =
-        com.localwave.player.data.ArtShape.SQUARE
+        com.localwave.player.data.ArtShape.SQUARE,
+    swipeArtwork: Boolean = true
 ) {
     var showLyrics by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
@@ -225,10 +232,19 @@ fun NowPlayingScreen(
     val pullThresholdPx = with(density) { 110.dp.toPx() }
     val pullOffset = remember { Animatable(0f) }
     val pullScope = rememberCoroutineScope()
+    // Artwork swipe (left = next, right = previous). Direction-locked
+    // against pull-down: whichever gesture wins the touch slop first
+    // owns the drag, the other is ignored until release.
+    val artSwipeOffset = remember { Animatable(0f) }
+    var artSwipeActive by remember { mutableStateOf(false) }
+    var artSwipeVelocity by remember { mutableFloatStateOf(0f) }
+    val haptics = LocalHapticFeedback.current
+    LaunchedEffect(state.currentSongId) { artSwipeOffset.snapTo(0f) }
     val pullConnection = remember(onClose, scrollState, pullThresholdPx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
+                if (artSwipeActive) return Offset.Zero
                 val pullingDown = available.y > 0f &&
                     (scrollState.value == 0 || pullOffset.value > 0f)
                 val pushingBack = available.y < 0f && pullOffset.value > 0f
@@ -298,6 +314,12 @@ fun NowPlayingScreen(
             Spacer(Modifier.height(12.dp))
             Box(
                 Modifier.fillMaxWidth(0.94f).aspectRatio(1f)
+                    .graphicsLayer {
+                        translationX = artSwipeOffset.value
+                        rotationZ = artSwipeOffset.value / 90f
+                        alpha = 1f - (kotlin.math.abs(artSwipeOffset.value) /
+                            with(density) { 600.dp.toPx() }).coerceIn(0f, 0.35f)
+                    }
                     .shadow(
                         24.dp,
                         if (artShape == com.localwave.player.data.ArtShape.ROUND)
@@ -325,9 +347,86 @@ fun NowPlayingScreen(
                         )
                         }
                     )
+                    .then(
+                        if (!swipeArtwork) Modifier
+                        else Modifier.pointerInput(swipeArtwork) {
+                            val thresholdPx = with(density) { 90.dp.toPx() }
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    // Pull-down already owns this drag.
+                                    artSwipeActive = pullOffset.value <= 0f
+                                    artSwipeVelocity = 0f
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    if (!artSwipeActive) return@detectHorizontalDragGestures
+                                    change.consume()
+                                    val dt = (change.uptimeMillis -
+                                        change.previousUptimeMillis)
+                                        .coerceAtLeast(1L)
+                                    artSwipeVelocity =
+                                        dragAmount / dt * 1000f
+                                    pullScope.launch {
+                                        artSwipeOffset.snapTo(
+                                            artSwipeOffset.value + dragAmount * 0.85f
+                                        )
+                                    }
+                                },
+                                onDragEnd = {
+                                    if (!artSwipeActive) return@detectHorizontalDragGestures
+                                    artSwipeActive = false
+                                    val action = swipeArtAction(
+                                        artSwipeOffset.value,
+                                        artSwipeVelocity,
+                                        thresholdPx
+                                    )
+                                    pullScope.launch {
+                                        when (action) {
+                                            SwipeArtAction.NEXT -> {
+                                                haptics.performHapticFeedback(
+                                                    HapticFeedbackType.LongPress
+                                                )
+                                                artSwipeOffset.animateTo(
+                                                    -with(density) { 420.dp.toPx() },
+                                                    tween(durationMillis = 160)
+                                                )
+                                                // Same route as Next button:
+                                                // queue/shuffle order and
+                                                // resume-on-next apply.
+                                                controller.next()
+                                                artSwipeOffset.snapTo(0f)
+                                            }
+                                            SwipeArtAction.PREVIOUS -> {
+                                                haptics.performHapticFeedback(
+                                                    HapticFeedbackType.LongPress
+                                                )
+                                                artSwipeOffset.animateTo(
+                                                    with(density) { 420.dp.toPx() },
+                                                    tween(durationMillis = 160)
+                                                )
+                                                controller.previousTrack()
+                                                artSwipeOffset.snapTo(0f)
+                                            }
+                                            SwipeArtAction.NONE ->
+                                                artSwipeOffset.animateTo(
+                                                    0f, tween(durationMillis = 200)
+                                                )
+                                        }
+                                    }
+                                },
+                                onDragCancel = {
+                                    artSwipeActive = false
+                                    pullScope.launch {
+                                        artSwipeOffset.animateTo(
+                                            0f, tween(durationMillis = 200)
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                    )
             ) {
                 AlbumArt(
-                    state.artUri, 600.dp,
+                    state.artwork, 600.dp,
                     modifier = Modifier.fillMaxSize(), corner = 32.dp,
                     round = artShape == com.localwave.player.data.ArtShape.ROUND
                 )
@@ -860,7 +959,7 @@ fun QueueScreen(
                             Modifier.fillMaxSize().padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            AlbumArt(item.artUri, 48.dp)
+                            AlbumArt(item.artwork, 48.dp)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(

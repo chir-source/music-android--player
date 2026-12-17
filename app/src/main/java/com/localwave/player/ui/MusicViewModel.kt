@@ -19,6 +19,7 @@ import com.localwave.player.data.ArtShape
 import com.localwave.player.data.ThemeMode
 import com.localwave.player.playback.PlayerController
 import com.localwave.player.util.resumablePosition
+import com.localwave.player.util.withoutSong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -103,6 +104,17 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _nextResume = MutableStateFlow(prefs.getBoolean("next_resume", true))
     val nextResume: StateFlow<Boolean> = _nextResume.asStateFlow()
+
+    /** Swipe the player artwork left/right for next/previous song. */
+    private val _swipeArtwork = MutableStateFlow(prefs.getBoolean("swipe_artwork", true))
+    val swipeArtwork: StateFlow<Boolean> = _swipeArtwork.asStateFlow()
+
+    /**
+     * Songs deleted from the device this session. MediaStore can lag
+     * behind a delete, so refreshes filter these out instead of
+     * resurrecting the row until the next manual rescan.
+     */
+    private val deletedSongIds = mutableSetOf<Long>()
 
     private val favoritesFlow = dao.observeFavorites()
     private val statsFlow = dao.observePlayStats()
@@ -245,13 +257,26 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching {
                 repository.loadSongs(if (_hideShort.value) 30_000L else 0L)
-            }.onSuccess {
-                _songs.value = it
+            }.onSuccess { loaded ->
+                _songs.value = loaded.filter { it.id !in deletedSongIds }
                 tryRestoreSession()
             }
             _loading.value = false
             _loadedOnce.value = true
         }
+    }
+
+    /**
+     * A song was successfully deleted from the device: remove it from
+     * every list immediately (all screens derive from [_songs]), drop
+     * its local references, and take it out of the play queue. No
+     * manual refresh needed.
+     */
+    fun onSongDeleted(songId: Long) {
+        deletedSongIds += songId
+        _songs.value = withoutSong(_songs.value, songId) { it.id }
+        player.removeSongFromQueue(songId)
+        viewModelScope.launch { dao.removeSongReferences(songId) }
     }
 
     fun songById(id: Long?): Song? = id?.let { wanted -> _songs.value.firstOrNull { it.id == wanted } }
@@ -377,6 +402,11 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     fun setNextResume(enabled: Boolean) {
         _nextResume.value = enabled
         prefs.edit().putBoolean("next_resume", enabled).apply()
+    }
+
+    fun setSwipeArtwork(enabled: Boolean) {
+        _swipeArtwork.value = enabled
+        prefs.edit().putBoolean("swipe_artwork", enabled).apply()
     }
 
     fun setDoubleTapSeekSec(seconds: Int) {

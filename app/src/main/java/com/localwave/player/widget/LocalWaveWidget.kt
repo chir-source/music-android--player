@@ -6,13 +6,13 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.RemoteViews
 import androidx.media3.common.Player
 import com.localwave.player.MainActivity
 import com.localwave.player.R
+import com.localwave.player.data.ArtworkSource
+import com.localwave.player.data.SongArtworkLoader
 import com.localwave.player.playback.PlayerService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +43,10 @@ object LocalWaveWidgets {
     private const val KEY_TITLE = "title"
     private const val KEY_ARTIST = "artist"
     private const val KEY_ART_URI = "art_uri"
+    private const val KEY_SONG_URI = "song_uri"
+    private const val KEY_ART_IDENTITY = "art_identity"
+    private const val KEY_SONG_SIZE = "song_size"
+    private const val KEY_SONG_MODIFIED = "song_modified"
     private const val KEY_PLAYING = "playing"
     private const val KEY_POSITION = "position_ms"
     private const val KEY_DURATION = "duration_ms"
@@ -53,7 +57,8 @@ object LocalWaveWidgets {
 
     /** Called by the player whenever the track or play state changes. */
     fun update(
-        context: Context, title: String, artist: String, artUri: Uri?,
+        context: Context, title: String, artist: String,
+        artwork: ArtworkSource?,
         isPlaying: Boolean, positionMs: Long = -1L, durationMs: Long = -1L,
         songId: Long = -1L, liked: Boolean = false,
         shuffle: Boolean = false, repeatMode: Int = 0
@@ -61,7 +66,11 @@ object LocalWaveWidgets {
         val editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_TITLE, title)
             .putString(KEY_ARTIST, artist)
-            .putString(KEY_ART_URI, artUri?.toString())
+            .putString(KEY_ART_URI, artwork?.albumArtUri?.toString())
+            .putString(KEY_SONG_URI, artwork?.songUri?.toString())
+            .putString(KEY_ART_IDENTITY, artwork?.identity)
+            .putLong(KEY_SONG_SIZE, artwork?.sizeBytes ?: 0L)
+            .putLong(KEY_SONG_MODIFIED, artwork?.modifiedSec ?: 0L)
             .putBoolean(KEY_PLAYING, isPlaying)
             .putLong(KEY_SONG_ID, songId)
             .putBoolean(KEY_LIKED, liked)
@@ -115,7 +124,17 @@ object LocalWaveWidgets {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val title = prefs.getString(KEY_TITLE, "").orEmpty()
         val artist = prefs.getString(KEY_ARTIST, "").orEmpty()
-        val artUri = prefs.getString(KEY_ART_URI, null)?.let { Uri.parse(it) }
+        // Per-song artwork: embedded cover first, album art fallback.
+        // Older installs only stored the album-art uri; that still
+        // works as the fallback until the next track update.
+        val artwork = ArtworkSource(
+            identity = prefs.getString(KEY_ART_IDENTITY, null)
+                ?: "song:${prefs.getLong(KEY_SONG_ID, -1L)}",
+            songUri = prefs.getString(KEY_SONG_URI, null)?.let { Uri.parse(it) },
+            albumArtUri = prefs.getString(KEY_ART_URI, null)?.let { Uri.parse(it) },
+            sizeBytes = prefs.getLong(KEY_SONG_SIZE, 0L),
+            modifiedSec = prefs.getLong(KEY_SONG_MODIFIED, 0L)
+        ).takeIf { it.songUri != null || it.albumArtUri != null }
         val playing = prefs.getBoolean(KEY_PLAYING, false)
         val positionMs = prefs.getLong(KEY_POSITION, 0L)
         val durationMs = prefs.getLong(KEY_DURATION, 0L)
@@ -176,7 +195,15 @@ object LocalWaveWidgets {
             else R.drawable.ic_widget_heart_outline
         )
 
-        val art = artUri?.let { decodeArtwork(context, it) }
+        val art = SongArtworkLoader.peek(artwork, 256)
+        if (art == null && artwork != null &&
+            !SongArtworkLoader.isKnownNoArt(artwork)
+        ) {
+            // Extract off the main thread, then redraw with the cover.
+            SongArtworkLoader.loadAsync(context, artwork, 256) {
+                refreshAll(context)
+            }
+        }
         if (art != null) {
             views.setImageViewBitmap(R.id.widget_art, art)
         } else {
@@ -232,21 +259,6 @@ object LocalWaveWidgets {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
     }
-
-    /** Decode album art downscaled for a widget; null when unavailable. */
-    private fun decodeArtwork(context: Context, uri: Uri): Bitmap? = runCatching {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, bounds)
-        }
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        var sample = 1
-        while (bounds.outWidth / sample > 256 || bounds.outHeight / sample > 256) sample *= 2
-        val options = BitmapFactory.Options().apply { inSampleSize = sample }
-        context.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, options)
-        }
-    }.getOrNull()
 
     private val PROVIDERS: List<Pair<Class<out AppWidgetProvider>, Int>> = listOf(
         LocalWaveWidgetProvider::class.java to R.layout.widget_localwave,
@@ -354,7 +366,18 @@ abstract class BaseLocalWaveWidgetProvider(
             context,
             title = item?.mediaMetadata?.title?.toString().orEmpty(),
             artist = item?.mediaMetadata?.artist?.toString().orEmpty(),
-            artUri = item?.mediaMetadata?.artworkUri,
+            artwork = item?.let {
+                val extras = it.mediaMetadata.extras
+                ArtworkSource(
+                    identity = "song:${it.mediaId}",
+                    songUri = extras?.getString("songUri")
+                        ?.let { uri -> Uri.parse(uri) }
+                        ?: it.localConfiguration?.uri,
+                    albumArtUri = it.mediaMetadata.artworkUri,
+                    sizeBytes = extras?.getLong("songSize") ?: 0L,
+                    modifiedSec = extras?.getLong("songModified") ?: 0L
+                )
+            },
             isPlaying = player.playWhenReady &&
                 player.playbackState != Player.STATE_ENDED,
             positionMs = player.currentPosition.coerceAtLeast(0),

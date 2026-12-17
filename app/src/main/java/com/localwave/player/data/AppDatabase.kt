@@ -282,6 +282,18 @@ class MusicDao(context: Context) {
         refreshAll()
     }
 
+    /** Drop every local reference to a song deleted from the device. */
+    suspend fun removeSongReferences(songId: Long) {
+        synchronized(this) {
+            val args = arrayOf(songId.toString())
+            db.delete("playlist_songs", "songId = ?", args)
+            db.delete("favorites", "songId = ?", args)
+            db.delete("playback_positions", "songId = ?", args)
+            db.delete("play_stats", "songId = ?", args)
+        }
+        refreshAll()
+    }
+
     // ---- Favourites ----------------------------------------------------------
 
     fun observeFavorites(): Flow<List<FavoriteEntity>> = favoritesFlow

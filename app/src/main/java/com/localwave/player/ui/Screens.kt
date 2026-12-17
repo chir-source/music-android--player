@@ -1,9 +1,6 @@
 package com.localwave.player.ui
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.net.Uri
-import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.produceState
@@ -14,8 +11,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -98,6 +93,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.localwave.player.data.Album
+import com.localwave.player.data.ArtworkSource
+import com.localwave.player.data.SongArtworkLoader
 import com.localwave.player.data.Artist
 import com.localwave.player.data.Folder
 import com.localwave.player.data.Song
@@ -113,7 +110,7 @@ import com.localwave.player.util.formatTotalDuration
 
 @Composable
 fun AlbumArt(
-    uri: Uri?,
+    artwork: ArtworkSource?,
     size: Dp,
     modifier: Modifier = Modifier,
     corner: Dp = 10.dp,
@@ -140,7 +137,7 @@ fun AlbumArt(
             modifier = Modifier.size(size * 0.45f)
         )
         run {
-            val bitmap = rememberAlbumArt(uri)
+            val bitmap = rememberSongArt(artwork, artTargetPx(size))
             if (bitmap != null) {
                 Image(
                     bitmap = bitmap.asImageBitmap(),
@@ -154,67 +151,64 @@ fun AlbumArt(
 }
 
 
-/** Small in-memory album-art cache; art is decoded off the main thread. */
-internal object AlbumArtCache {
-    val cache = LruCache<String, Bitmap>(64)
+/** Decode bucket for an artwork slot: lists 256, cards 512, player 1024. */
+internal fun artTargetPx(size: Dp): Int = when {
+    size >= 300.dp -> 1024
+    size >= 100.dp -> 512
+    else -> 256
 }
 
+/** One artwork load, tagged with the song identity it belongs to. */
+internal data class ArtworkLoad(
+    val key: String?,
+    val bitmap: Bitmap?,
+    val finished: Boolean
+)
+
 @Composable
-internal fun rememberAlbumArt(uri: Uri?): Bitmap? =
-    rememberAlbumArtKeyed(uri).second
+internal fun rememberSongArt(artwork: ArtworkSource?, targetPx: Int): Bitmap? =
+    rememberSongArtKeyed(artwork, targetPx).bitmap
 
 /**
- * Album art for [uri], tagged with the uri it belongs to.
+ * Per-song artwork (embedded cover first, shared album art fallback),
+ * tagged with the song identity it belongs to.
  *
  * The tag matters: produceState keeps its previous value while a new
- * cover loads, so callers that cache per-cover results (the dynamic
- * background colour) must be able to tell "bitmap for this cover" from
- * "previous cover's bitmap still showing". The bitmap is only ever
- * paired with its own key, and a key change never resets it to null
- * and back, which used to make the background colour flash and revert.
+ * cover loads, so callers that cache per-song results (the dynamic
+ * background colour) must be able to tell "bitmap for this song" from
+ * "previous song's bitmap still showing" — two songs can share an
+ * album tag yet embed different covers. [ArtworkLoad.finished] tells
+ * "still loading" apart from "this song genuinely has no art".
  */
 @Composable
-internal fun rememberAlbumArtKeyed(uri: Uri?): Pair<String?, Bitmap?> {
+internal fun rememberSongArtKeyed(
+    artwork: ArtworkSource?,
+    targetPx: Int
+): ArtworkLoad {
     val context = LocalContext.current
-    val key = uri?.toString()
-    val state = produceState<Pair<String?, Bitmap?>>(
-        initialValue = key to key?.let { AlbumArtCache.cache.get(it) },
-        key
+    val key = artwork?.identityKey
+    val state = produceState(
+        initialValue = ArtworkLoad(
+            key,
+            SongArtworkLoader.peek(artwork, targetPx),
+            SongArtworkLoader.peek(artwork, targetPx) != null ||
+                SongArtworkLoader.isKnownNoArt(artwork)
+        ),
+        key, targetPx
     ) {
-        if (key == null || uri == null) {
-            value = null to null
-        } else if (value.first != key || value.second == null) {
-            val cached = AlbumArtCache.cache.get(key)
+        if (artwork == null || key == null) {
+            value = ArtworkLoad(null, null, finished = true)
+        } else if (value.key != key || !value.finished) {
+            val cached = SongArtworkLoader.peek(artwork, targetPx)
             if (cached != null) {
-                value = key to cached
+                value = ArtworkLoad(key, cached, finished = true)
+            } else if (SongArtworkLoader.isKnownNoArt(artwork)) {
+                value = ArtworkLoad(key, null, finished = true)
             } else {
-                val decoded = withContext(Dispatchers.IO) {
-                    runCatching {
-                        // Decode bounds first, then a sampled bitmap, so a huge
-                        // embedded cover cannot exhaust memory.
-                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            BitmapFactory.decodeStream(input, null, bounds)
-                        }
-                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-                            null
-                        } else {
-                            var sample = 1
-                            while (bounds.outWidth / (sample * 2) >= 512 &&
-                                bounds.outHeight / (sample * 2) >= 512
-                            ) sample *= 2
-                            context.contentResolver.openInputStream(uri)?.use { input ->
-                                BitmapFactory.decodeStream(
-                                    input, null,
-                                    BitmapFactory.Options().apply { inSampleSize = sample }
-                                )
-                            }
-                        }
-                    }.getOrNull()?.also { AlbumArtCache.cache.put(key, it) }
-                }
-                // Only publish if this is still the cover being asked for;
-                // a slow decode for a skipped song must not overwrite it.
-                if (decoded != null) value = key to decoded
+                val loaded = SongArtworkLoader.load(context, artwork, targetPx)
+                // Only publish for the song still being asked for; a slow
+                // extraction for a skipped song must not overwrite it.
+                value = ArtworkLoad(key, loaded, finished = true)
             }
         }
     }
@@ -259,10 +253,10 @@ fun SongRow(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.width(28.dp)
                     )
-                    AlbumArt(song.albumArtUri, 48.dp)
+                    AlbumArt(song.artwork, 48.dp)
                 }
             } else {
-                AlbumArt(song.albumArtUri, 52.dp)
+                AlbumArt(song.artwork, 52.dp)
             }
         },
         trailingContent = {
@@ -396,7 +390,7 @@ fun HomeScreen(
                         Column(
                             Modifier.width(128.dp).clickable { onContinue(item) }
                         ) {
-                            AlbumArt(item.song.albumArtUri, 128.dp, corner = 14.dp)
+                            AlbumArt(item.song.artwork, 128.dp, corner = 14.dp)
                             Spacer(Modifier.height(6.dp))
                             LinearProgressIndicator(
                                 progress = {
@@ -436,7 +430,7 @@ fun HomeScreen(
                                 onPlay(recentlyPlayed, recentlyPlayed.indexOf(song), false)
                             }
                         ) {
-                            AlbumArt(song.albumArtUri, 128.dp, corner = 14.dp)
+                            AlbumArt(song.artwork, 128.dp, corner = 14.dp)
                             Spacer(Modifier.height(6.dp))
                             Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.titleSmall)
@@ -587,7 +581,7 @@ fun AlbumsScreen(albums: List<Album>, onOpen: (Album) -> Unit) {
         items(albums, key = { "${it.id}-${it.name}" }) { album ->
             Column(Modifier.clickable { onOpen(album) }) {
                 Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
-                    AlbumArt(album.artUri, 400.dp, modifier = Modifier.fillMaxSize(), corner = 14.dp)
+                    AlbumArt(album.artwork, 400.dp, modifier = Modifier.fillMaxSize(), corner = 14.dp)
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(album.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -617,7 +611,7 @@ fun ArtistsScreen(artists: List<Artist>, onOpen: (Artist) -> Unit) {
                 supportingContent = {
                     Text("${artist.songs.size} songs • ${artist.albumCount} albums")
                 },
-                leadingContent = { AlbumArt(artist.artUri, 52.dp, corner = 26.dp) },
+                leadingContent = { AlbumArt(artist.artwork, 52.dp, corner = 26.dp) },
                 trailingContent = { Icon(Icons.Filled.Person, contentDescription = null) }
             )
         }
@@ -724,7 +718,7 @@ fun PlaylistsScreen(
                             Text("${playlist.songs.size} songs • ${formatTotalDuration(playlist.songs.sumOf { it.durationMs })}")
                         },
                         leadingContent = {
-                            val art = playlist.songs.firstOrNull()?.albumArtUri
+                            val art = playlist.songs.firstOrNull()?.artwork
                             if (art != null) AlbumArt(art, 52.dp)
                             else Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(40.dp))
@@ -833,7 +827,7 @@ fun SongListDetailScreen(
     title: String,
     subtitle: String,
     songs: List<Song>,
-    artUri: Uri?,
+    artwork: ArtworkSource?,
     currentSongId: Long?,
     favoriteIds: Set<Long>,
     onBack: () -> Unit,
@@ -850,7 +844,7 @@ fun SongListDetailScreen(
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
             }
-            AlbumArt(artUri, 56.dp, corner = 12.dp)
+            AlbumArt(artwork, 56.dp, corner = 12.dp)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleLarge,
@@ -994,6 +988,8 @@ fun SettingsScreen(
     onResumePositionChange: (Boolean) -> Unit,
     nextResume: Boolean,
     onNextResumeChange: (Boolean) -> Unit,
+    swipeArtwork: Boolean = true,
+    onSwipeArtworkChange: (Boolean) -> Unit = {},
     songCount: Int,
     onRefresh: () -> Unit
 ) {
@@ -1144,6 +1140,22 @@ fun SettingsScreen(
                 Switch(checked = nextResume, onCheckedChange = onNextResumeChange)
             }
             Spacer(Modifier.height(12.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Swipe artwork for next / previous")
+                    Text(
+                        "On the player screen, swipe the album cover left " +
+                            "for the next song or right for the previous one.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = swipeArtwork, onCheckedChange = onSwipeArtworkChange)
+            }
+            Spacer(Modifier.height(12.dp))
             Text("Double-tap seek")
             Text(
                 "On the player screen, double-tap the left side of the artwork " +
@@ -1193,7 +1205,7 @@ fun SettingsScreen(
             Text("About", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Music 1.5.3 — a full-featured offline music player.\n" +
+                "Music 1.5.4 — a full-featured offline music player.\n" +
                     "$songCount songs in your library.\n\n" +
                     "Plays MP3, FLAC, AAC/M4A, OGG/Opus and WAV files stored on this phone. " +
                     "Background playback, notification and headset controls, playlists, " +
@@ -1221,7 +1233,7 @@ fun SettingsScreen(
                 Icon(Icons.Filled.Album, contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(8.dp))
-                Text("Album art comes from your files' embedded covers.")
+                Text("Each song shows its own embedded cover art.")
             }
             Spacer(Modifier.height(16.dp))
             OutlinedButton(onClick = { showLicenses = true }) {

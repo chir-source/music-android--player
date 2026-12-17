@@ -150,9 +150,12 @@ private enum class Tab(val label: String) {
 }
 
 private sealed interface Detail {
-    data class AlbumDetail(val album: Album) : Detail
-    data class ArtistDetail(val artist: Artist) : Detail
-    data class FolderDetail(val folder: Folder) : Detail
+    // Keys, not snapshots: detail lists are re-derived from the live
+    // library, so a deleted song disappears at once. A captured
+    // Album/Artist/Folder object kept showing it until manual refresh.
+    data class AlbumDetail(val albumId: Long, val albumName: String) : Detail
+    data class ArtistDetail(val artistName: String) : Detail
+    data class FolderDetail(val folderName: String) : Detail
     data class PlaylistDetail(val playlistId: Long) : Detail
     data object Folders : Detail
     data object Favorites : Detail
@@ -175,8 +178,16 @@ private fun LocalWaveApp(
     onExternalConsumed: () -> Unit
 ) {
     val playerState by vm.player.state.collectAsState()
-    val hasArt = playerState.artUri != null
-    val artColor = rememberArtColor(playerState.artUri, MaterialTheme.colorScheme.primary)
+    // Per-song artwork: embedded cover wins over shared album art, so
+    // the background follows each song even within one album tag.
+    // hasArt is null while the cover loads; keep the previous state
+    // then, so the tint never flashes off between songs.
+    val (artColor, artKnown) = rememberArtColor(
+        playerState.artwork, MaterialTheme.colorScheme.primary
+    )
+    var lastHasArt by remember { mutableStateOf(false) }
+    LaunchedEffect(artKnown) { if (artKnown != null) lastHasArt = artKnown }
+    val hasArt = artKnown ?: lastHasArt
     // Keep the last art colour while the tint fades out for a no-art
     // song, instead of shifting hue toward the theme colour mid-fade.
     var lastArtColor by remember { mutableStateOf(artColor) }
@@ -220,6 +231,7 @@ private fun LocalWaveAppContent(
     val doubleTapSeekSec by vm.doubleTapSeekSec.collectAsState()
     val resumePosition by vm.resumePosition.collectAsState()
     val nextResume by vm.nextResume.collectAsState()
+    val swipeArtwork by vm.swipeArtwork.collectAsState()
     val continueListening by vm.continueListening.collectAsState()
     val playerState by vm.player.state.collectAsState()
 
@@ -302,9 +314,29 @@ private fun LocalWaveAppContent(
     }
 
     // ---- Delete from device --------------------------------------------------
+    // The song awaiting the system delete-consent dialog (Android 11+).
+    // The result must be checked: only RESULT_OK means the file is
+    // gone. Previously the callback just refreshed the library either
+    // way, and detail screens held snapshots, so a deleted song stayed
+    // visible in the list until a manual refresh.
+    var pendingDelete by remember { mutableStateOf<Song?>(null) }
     val deleteLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
-    ) { vm.refreshLibrary() }
+    ) { result ->
+        val song = pendingDelete
+        pendingDelete = null
+        if (song != null) {
+            if (result.resultCode == android.app.Activity.RESULT_OK) {
+                vm.onSongDeleted(song.id)
+                toast("Deleted \u201c${song.title}\u201d")
+                // Reconcile with MediaStore in the background; the row
+                // is already gone and cannot reappear (tombstone).
+                vm.refreshLibrary()
+            } else {
+                toast("Delete cancelled")
+            }
+        }
+    }
 
     fun deleteSong(song: Song) {
         runCatching {
@@ -312,13 +344,15 @@ private fun LocalWaveAppContent(
                 val request = MediaStore.createDeleteRequest(
                     context.contentResolver, listOf(song.uri)
                 )
+                pendingDelete = song
                 deleteLauncher.launch(
                     IntentSenderRequest.Builder(request.intentSender).build()
                 )
             } else {
                 val rows = context.contentResolver.delete(song.uri, null, null)
                 if (rows > 0) {
-                    toast("Deleted “${song.title}”")
+                    vm.onSongDeleted(song.id)
+                    toast("Deleted \u201c${song.title}\u201d")
                     vm.refreshLibrary()
                 } else toast("Could not delete this file")
             }
@@ -327,12 +361,16 @@ private fun LocalWaveAppContent(
                 error is RecoverableSecurityException
             ) {
                 runCatching {
+                    pendingDelete = song
                     deleteLauncher.launch(
                         IntentSenderRequest.Builder(
                             error.userAction.actionIntent.intentSender
                         ).build()
                     )
-                }.onFailure { toast("Could not delete this file") }
+                }.onFailure {
+                    pendingDelete = null
+                    toast("Could not delete this file")
+                }
             } else {
                 toast("Could not delete this file")
             }
@@ -508,44 +546,70 @@ private fun LocalWaveAppContent(
                         },
                         onEqualizer = { openEqualizer() },
                         onOpenQueue = { showQueue = true },
-                        artShape = artShape
+                        artShape = artShape,
+                        swipeArtwork = swipeArtwork
                     )
                 }
 
                 detail != null -> when (val d = detail!!) {
-                    is Detail.AlbumDetail -> SongListDetailScreen(
-                        title = d.album.name,
-                        subtitle = "${d.album.artist} • ${d.album.songs.size} songs",
-                        songs = d.album.songs,
-                        artUri = d.album.artUri,
-                        currentSongId = playerState.currentSongId,
-                        favoriteIds = favoriteIds,
-                        onBack = { detail = null },
-                        onPlay = play,
-                        onMenu = { menuSong = it }
-                    )
-                    is Detail.ArtistDetail -> SongListDetailScreen(
-                        title = d.artist.name,
-                        subtitle = "${d.artist.songs.size} songs • ${d.artist.albumCount} albums",
-                        songs = d.artist.songs,
-                        artUri = d.artist.artUri,
-                        currentSongId = playerState.currentSongId,
-                        favoriteIds = favoriteIds,
-                        onBack = { detail = null },
-                        onPlay = play,
-                        onMenu = { menuSong = it }
-                    )
-                    is Detail.FolderDetail -> SongListDetailScreen(
-                        title = d.folder.name,
-                        subtitle = "${d.folder.songs.size} songs",
-                        songs = d.folder.songs,
-                        artUri = d.folder.songs.firstOrNull()?.albumArtUri,
-                        currentSongId = playerState.currentSongId,
-                        favoriteIds = favoriteIds,
-                        onBack = { detail = null },
-                        onPlay = play,
-                        onMenu = { menuSong = it }
-                    )
+                    is Detail.AlbumDetail -> {
+                        val album = vm.albums(songs).firstOrNull {
+                            it.id == d.albumId && it.name == d.albumName
+                        }
+                        if (album == null) {
+                            LaunchedEffect(Unit) { detail = null }
+                        } else {
+                            SongListDetailScreen(
+                                title = album.name,
+                                subtitle = "${album.artist} • ${album.songs.size} songs",
+                                songs = album.songs,
+                                artwork = album.artwork,
+                                currentSongId = playerState.currentSongId,
+                                favoriteIds = favoriteIds,
+                                onBack = { detail = null },
+                                onPlay = play,
+                                onMenu = { menuSong = it }
+                            )
+                        }
+                    }
+                    is Detail.ArtistDetail -> {
+                        val artist = vm.artists(songs)
+                            .firstOrNull { it.name == d.artistName }
+                        if (artist == null) {
+                            LaunchedEffect(Unit) { detail = null }
+                        } else {
+                            SongListDetailScreen(
+                                title = artist.name,
+                                subtitle = "${artist.songs.size} songs • ${artist.albumCount} albums",
+                                songs = artist.songs,
+                                artwork = artist.artwork,
+                                currentSongId = playerState.currentSongId,
+                                favoriteIds = favoriteIds,
+                                onBack = { detail = null },
+                                onPlay = play,
+                                onMenu = { menuSong = it }
+                            )
+                        }
+                    }
+                    is Detail.FolderDetail -> {
+                        val folder = vm.folders(songs)
+                            .firstOrNull { it.name == d.folderName }
+                        if (folder == null) {
+                            LaunchedEffect(Unit) { detail = null }
+                        } else {
+                            SongListDetailScreen(
+                                title = folder.name,
+                                subtitle = "${folder.songs.size} songs",
+                                songs = folder.songs,
+                                artwork = folder.songs.firstOrNull()?.artwork,
+                                currentSongId = playerState.currentSongId,
+                                favoriteIds = favoriteIds,
+                                onBack = { detail = null },
+                                onPlay = play,
+                                onMenu = { menuSong = it }
+                            )
+                        }
+                    }
                     is Detail.PlaylistDetail -> {
                         val playlist = playlists.firstOrNull { it.id == d.playlistId }
                         if (playlist == null) {
@@ -555,7 +619,7 @@ private fun LocalWaveAppContent(
                                 title = playlist.name,
                                 subtitle = "${playlist.songs.size} songs",
                                 songs = playlist.songs,
-                                artUri = playlist.songs.firstOrNull()?.albumArtUri,
+                                artwork = playlist.songs.firstOrNull()?.artwork,
                                 currentSongId = playerState.currentSongId,
                                 favoriteIds = favoriteIds,
                                 onBack = { detail = null },
@@ -573,13 +637,13 @@ private fun LocalWaveAppContent(
                     }
                     Detail.Folders -> Column(Modifier.fillMaxSize()) {
                         DetailHeader("Folders") { detail = null }
-                        FoldersScreen(vm.folders(songs)) { detail = Detail.FolderDetail(it) }
+                        FoldersScreen(vm.folders(songs)) { detail = Detail.FolderDetail(it.name) }
                     }
                     Detail.Favorites -> SongListDetailScreen(
                         title = "Liked songs",
                         subtitle = "${favorites.size} songs",
                         songs = favorites,
-                        artUri = favorites.firstOrNull()?.albumArtUri,
+                        artwork = favorites.firstOrNull()?.artwork,
                         currentSongId = playerState.currentSongId,
                         favoriteIds = favoriteIds,
                         onBack = { detail = null },
@@ -614,6 +678,8 @@ private fun LocalWaveAppContent(
                             onResumePositionChange = { vm.setResumePosition(it) },
                             nextResume = nextResume,
                             onNextResumeChange = { vm.setNextResume(it) },
+                            swipeArtwork = swipeArtwork,
+                            onSwipeArtworkChange = { vm.setSwipeArtwork(it) },
                             onHideShortChange = { vm.setHideShort(it) },
                             songCount = songs.size,
                             onRefresh = {
@@ -657,10 +723,10 @@ private fun LocalWaveAppContent(
                         onMenu = { menuSong = it }
                     )
                     Tab.ALBUMS -> AlbumsScreen(vm.albums(songs)) {
-                        detail = Detail.AlbumDetail(it)
+                        detail = Detail.AlbumDetail(it.id, it.name)
                     }
                     Tab.ARTISTS -> ArtistsScreen(vm.artists(songs)) {
-                        detail = Detail.ArtistDetail(it)
+                        detail = Detail.ArtistDetail(it.name)
                     }
                     Tab.PLAYLISTS -> PlaylistsScreen(
                         playlists = playlists,
@@ -708,7 +774,7 @@ private fun LocalWaveAppContent(
                     Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AlbumArt(song.albumArtUri, 56.dp)
+                    AlbumArt(song.artwork, 56.dp)
                     Spacer(Modifier.width(14.dp))
                     Column {
                         Text(song.title, fontWeight = FontWeight.Bold, maxLines = 1)
@@ -746,12 +812,12 @@ private fun LocalWaveAppContent(
                 MenuRow(Icons.Filled.Album, "Go to album") {
                     menuSong = null
                     vm.albums(songs).firstOrNull { it.id == song.albumId && it.name == song.album }
-                        ?.let { detail = Detail.AlbumDetail(it) }
+                        ?.let { detail = Detail.AlbumDetail(it.id, it.name) }
                 }
                 MenuRow(Icons.Filled.Person, "Go to artist") {
                     menuSong = null
                     vm.artists(songs).firstOrNull { it.name == song.artist }
-                        ?.let { detail = Detail.ArtistDetail(it) }
+                        ?.let { detail = Detail.ArtistDetail(it.name) }
                 }
                 MenuRow(Icons.Filled.Share, "Share") {
                     menuSong = null; shareSong(song)

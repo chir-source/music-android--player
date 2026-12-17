@@ -12,6 +12,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
+import com.localwave.player.data.ArtworkSource
 import com.localwave.player.data.Song
 import com.localwave.player.util.seekTarget
 import com.localwave.player.widget.LocalWaveWidgets
@@ -29,7 +30,7 @@ data class QueueItem(
     val songId: Long,
     val title: String,
     val artist: String,
-    val artUri: Uri?
+    val artwork: ArtworkSource?
 )
 
 data class PlayerUiState(
@@ -38,7 +39,7 @@ data class PlayerUiState(
     val title: String = "",
     val artist: String = "",
     val album: String = "",
-    val artUri: Uri? = null,
+    val artwork: ArtworkSource? = null,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val positionMs: Long = 0,
@@ -240,7 +241,7 @@ class PlayerController(private val context: Context) {
                 songId = mi.mediaId.toLongOrNull() ?: -1L,
                 title = mi.mediaMetadata.title?.toString() ?: "Unknown title",
                 artist = mi.mediaMetadata.artist?.toString() ?: "Unknown artist",
-                artUri = mi.mediaMetadata.artworkUri
+                artwork = artworkOf(mi)
             )
         }
         _state.value = _state.value.copy(
@@ -249,7 +250,7 @@ class PlayerController(private val context: Context) {
             title = meta?.title?.toString() ?: "",
             artist = meta?.artist?.toString() ?: "",
             album = meta?.albumTitle?.toString() ?: "",
-            artUri = meta?.artworkUri,
+            artwork = item?.let { artworkOf(it) },
             isPlaying = player.isPlaying,
             isBuffering = player.playbackState == Player.STATE_BUFFERING,
             positionMs = player.currentPosition.coerceAtLeast(0),
@@ -264,16 +265,19 @@ class PlayerController(private val context: Context) {
         // something they display actually changed.
         val title = _state.value.title
         val artist = _state.value.artist
-        val artUri = _state.value.artUri
+        val artwork = _state.value.artwork
         // playWhenReady, not isPlaying: during buffering isPlaying is false
         // even though the user pressed play, which made the widget icon lag
         // or show the wrong sign.
         val playing = player.playWhenReady &&
             player.playbackState != Player.STATE_ENDED
-        val key = "$title|$artist|$artUri|$playing"
+        val key = "$title|$artist|${artwork?.identityKey}|$playing"
         if (key != lastWidgetKey) {
             lastWidgetKey = key
-            LocalWaveWidgets.update(context, title, artist, artUri, playing)
+            LocalWaveWidgets.update(
+                context, title, artist, artwork, playing,
+                songId = _state.value.currentSongId ?: -1L
+            )
         }
         if (player.mediaItemCount > 0) {
             saveSession(player, force = !player.isPlaying)
@@ -288,8 +292,29 @@ class PlayerController(private val context: Context) {
         }
     }
 
+    /** Per-song artwork identity carried by a media item. */
+    private fun artworkOf(item: MediaItem): ArtworkSource {
+        val extras = item.mediaMetadata.extras
+        return ArtworkSource(
+            identity = "song:${item.mediaId}",
+            songUri = extras?.getString("songUri")?.let { Uri.parse(it) }
+                ?: item.localConfiguration?.uri,
+            albumArtUri = item.mediaMetadata.artworkUri,
+            sizeBytes = extras?.getLong("songSize") ?: 0L,
+            modifiedSec = extras?.getLong("songModified") ?: 0L
+        )
+    }
+
     private fun Song.toMediaItem(): MediaItem {
-        val extras = Bundle().apply { putLong("songId", id) }
+        val extras = Bundle().apply {
+            putLong("songId", id)
+            // Per-song artwork identity for notification/widgets: the
+            // embedded cover in this file wins over the shared album
+            // art in artworkUri (same album tag, different covers).
+            putString("songUri", uri.toString())
+            putLong("songSize", sizeBytes)
+            putLong("songModified", dateModifiedSec)
+        }
         return MediaItem.Builder()
             .setMediaId(id.toString())
             .setUri(uri)
@@ -418,6 +443,49 @@ class PlayerController(private val context: Context) {
             if (it.currentPosition > 3000 || !it.hasPreviousMediaItem()) it.seekTo(0L)
             else it.seekToPreviousMediaItem()
         }
+    }
+
+    /**
+     * Remove every queue entry for a song deleted from the device.
+     * If it is playing, move to the next song first (keeping the
+     * play/pause state); if it is the only song, stop and clear.
+     */
+    fun removeSongFromQueue(songId: Long) {
+        val c = controller ?: return
+        val indices = (0 until c.mediaItemCount).filter {
+            c.getMediaItemAt(it).mediaId.toLongOrNull() == songId
+        }
+        if (indices.isEmpty()) return
+        val current = c.currentMediaItemIndex
+        if (current in indices) {
+            val nextIndex = (current + 1 until c.mediaItemCount)
+                .firstOrNull { it !in indices }
+            val prevIndex = (current - 1 downTo 0)
+                .firstOrNull { it !in indices }
+            when {
+                nextIndex != null -> c.seekTo(nextIndex, 0L)
+                prevIndex != null -> {
+                    c.pause()
+                    c.seekTo(prevIndex, 0L)
+                }
+                else -> {
+                    c.pause()
+                    c.clearMediaItems()
+                    refresh(c)
+                    return
+                }
+            }
+        }
+        indices.sortedDescending().forEach { c.removeMediaItem(it) }
+        refresh(c)
+    }
+
+    /** Previous song (artwork swipe), even past the restart point. */
+    fun previousTrack() {
+        val c = controller ?: return
+        if (c.mediaItemCount > 0) reportPosition(c)
+        if (c.hasPreviousMediaItem()) c.seekToPreviousMediaItem()
+        else c.seekTo(0L)
     }
 
     fun seekTo(positionMs: Long) {

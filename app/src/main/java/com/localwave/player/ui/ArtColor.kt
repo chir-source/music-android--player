@@ -2,7 +2,7 @@ package com.localwave.player.ui
 
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
-import android.net.Uri
+import com.localwave.player.data.ArtworkSource
 import android.util.LruCache
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -89,23 +89,36 @@ fun dynamicContainerColor(base: Color, fraction: Float = 0.30f): Color {
     )
 }
 
+/**
+ * Dynamic colour for the current song, plus whether it has artwork:
+ * true = colour from its own embedded cover (or album fallback),
+ * false = genuinely no art, null = still loading (keep previous).
+ *
+ * Keyed by song identity, not album: songs sharing an album tag can
+ * embed different covers, and the background must follow each song.
+ */
 @Composable
-fun rememberArtColor(uri: Uri?, fallback: Color): Color {
-    val key = uri?.toString()
-    // The bitmap is tagged with the cover it belongs to, so a previous
+fun rememberArtColor(
+    artwork: ArtworkSource?,
+    fallback: Color
+): Pair<Color, Boolean?> {
+    val key = artwork?.identityKey
+    // The bitmap is tagged with the song it belongs to, so a previous
     // song's art still showing while the next cover loads can never be
-    // mistaken for the current cover.
-    val (bitmapKey, bitmap) = rememberAlbumArtKeyed(uri)
+    // mistaken for the current song's.
+    val load = rememberSongArtKeyed(artwork, 256)
+    val bitmapKey = load.key
+    val bitmap = load.bitmap
 
-    // Stable colour state, keyed by cover uri — NOT by bitmap instance.
-    // In 1.5.0 this was a produceState keyed by (uri, bitmap) with a
-    // null initial value: whenever the bitmap instance changed (art
-    // reload/cache refill, mini player <-> full player, metadata
+    // Stable colour state, keyed by song identity — NOT by bitmap
+    // instance. In 1.5.0 this was a produceState keyed by (uri, bitmap)
+    // with a null initial value: whenever the bitmap instance changed
+    // (art reload/cache refill, mini player <-> full player, metadata
     // refresh), the producer restarted from null, the background
     // animated to the art colour and then fell back to the static
     // theme colour and stayed there. Now an extracted colour is kept
     // in remembered state and is never reset to null for the same
-    // cover; while the next song extracts, the previous colour is
+    // song; while the next song extracts, the previous colour is
     // retained instead of flashing to the theme colour.
     var colourForKey by remember { mutableStateOf<Pair<String, Int>?>(null) }
     var lastColour by remember { mutableStateOf<Int?>(null) }
@@ -133,9 +146,15 @@ fun rememberArtColor(uri: Uri?, fallback: Color): Color {
         }
     }
 
+    val hasArt: Boolean? = when {
+        artwork == null -> false
+        bitmap != null && bitmapKey == key -> true
+        load.finished && bitmapKey == key -> false
+        else -> null
+    }
     val target = Color(
         artColorTarget(
-            hasArt = key != null,
+            hasArt = hasArt != false,
             extracted = colourForKey?.takeIf { it.first == key }?.second
                 ?: key?.let { ArtColorCache.cache.get(it) },
             lastExtracted = lastColour,
@@ -143,7 +162,7 @@ fun rememberArtColor(uri: Uri?, fallback: Color): Color {
         )
     )
     val animated by animateColorAsState(target, tween(durationMillis = 600), label = "artColor")
-    return animated
+    return animated to hasArt
 }
 
 /** Returns an ARGB colour, or null if the bitmap has no usable pixels. */

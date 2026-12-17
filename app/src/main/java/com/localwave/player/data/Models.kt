@@ -1,6 +1,7 @@
 package com.localwave.player.data
 
 import android.net.Uri
+import com.localwave.player.util.artworkCacheKey
 
 /** One audio file found on the device through MediaStore. */
 data class Song(
@@ -18,10 +19,49 @@ data class Song(
     val track: Int,
     val year: Int,
     val genre: String?,
-    val mimeType: String?
+    val mimeType: String?,
+    val dateModifiedSec: Long = 0L
 ) {
     val albumArtUri: Uri?
         get() = if (albumId > 0) Uri.parse("content://media/external/audio/albumart/$albumId") else null
+
+    /**
+     * This song's own artwork: embedded cover first, shared MediaStore
+     * album art only as fallback. Keyed by song, not album, because
+     * songs sharing an album tag can embed different covers.
+     */
+    val artwork: ArtworkSource
+        get() = ArtworkSource(
+            identity = "song:$id",
+            songUri = uri,
+            albumArtUri = albumArtUri,
+            sizeBytes = sizeBytes,
+            modifiedSec = dateModifiedSec
+        )
+}
+
+/**
+ * Everything needed to load one song's cover: the song file itself
+ * (for its embedded picture) plus the shared album-art fallback.
+ */
+data class ArtworkSource(
+    val identity: String,
+    val songUri: Uri?,
+    val albumArtUri: Uri?,
+    val sizeBytes: Long = 0L,
+    val modifiedSec: Long = 0L
+) {
+    /** Stable per-song identity (no size bucket), for colour caching. */
+    val identityKey: String
+        get() = artworkCacheKey(
+            identity, songUri?.toString(), albumArtUri?.toString(),
+            sizeBytes, modifiedSec, 256
+        ).substringBeforeLast('|')
+
+    fun cacheKey(targetPx: Int): String = artworkCacheKey(
+        identity, songUri?.toString(), albumArtUri?.toString(),
+        sizeBytes, modifiedSec, targetPx
+    )
 }
 
 data class Album(
@@ -30,7 +70,7 @@ data class Album(
     val artist: String,
     val songs: List<Song>
 ) {
-    val artUri: Uri? get() = songs.firstOrNull()?.albumArtUri
+    val artwork: ArtworkSource? get() = songs.firstOrNull()?.artwork
     val totalDurationMs: Long get() = songs.sumOf { it.durationMs }
 }
 
@@ -39,7 +79,7 @@ data class Artist(
     val songs: List<Song>
 ) {
     val albumCount: Int get() = songs.map { it.albumId }.distinct().size
-    val artUri: Uri? get() = songs.firstOrNull { it.albumArtUri != null }?.albumArtUri
+    val artwork: ArtworkSource? get() = songs.firstOrNull()?.artwork
 }
 
 data class Folder(

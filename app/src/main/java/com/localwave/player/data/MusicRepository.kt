@@ -31,6 +31,7 @@ class MusicRepository(private val context: Context) {
             MediaStore.Audio.Media.ALBUM_ID,
             MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.DATE_ADDED,
+            MediaStore.Audio.Media.DATE_MODIFIED,
             MediaStore.Audio.Media.SIZE,
             MediaStore.Audio.Media.TRACK,
             MediaStore.Audio.Media.YEAR,
@@ -58,6 +59,7 @@ class MusicRepository(private val context: Context) {
                 val albumIdCol = idx(MediaStore.Audio.Media.ALBUM_ID)
                 val durationCol = idx(MediaStore.Audio.Media.DURATION)
                 val dateCol = idx(MediaStore.Audio.Media.DATE_ADDED)
+                val modifiedCol = idx(MediaStore.Audio.Media.DATE_MODIFIED)
                 val sizeCol = idx(MediaStore.Audio.Media.SIZE)
                 val trackCol = idx(MediaStore.Audio.Media.TRACK)
                 val yearCol = idx(MediaStore.Audio.Media.YEAR)
@@ -93,7 +95,8 @@ class MusicRepository(private val context: Context) {
                         track = if (trackCol >= 0) cursor.getInt(trackCol) % 1000 else 0,
                         year = if (yearCol >= 0) cursor.getInt(yearCol) else 0,
                         genre = if (genreCol >= 0) cursor.getString(genreCol)?.takeIf { it.isNotBlank() } else null,
-                        mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+                        mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) else null,
+                        dateModifiedSec = if (modifiedCol >= 0) cursor.getLong(modifiedCol) else 0L
                     )
                 }
             }

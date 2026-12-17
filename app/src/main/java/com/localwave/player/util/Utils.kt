@@ -274,3 +274,73 @@ fun dynamicGradientStops(
 fun shouldMinimisePull(pullPx: Float, velocityYPxPerSec: Float, thresholdPx: Float): Boolean =
     pullPx >= thresholdPx ||
         (pullPx >= thresholdPx * 0.35f && velocityYPxPerSec >= 1200f)
+
+/** Where a song's cover should come from, in priority order. */
+enum class ArtworkSourceKind { EMBEDDED, ALBUM, NONE }
+
+/**
+ * Per-song embedded artwork always wins over MediaStore album art.
+ * Songs that share an album tag share an ALBUM_ID (and therefore one
+ * album-art URI) even when each file embeds a different cover, which
+ * is why a whole folder used to show a single cover for every song.
+ */
+fun artworkSourceKind(hasSongUri: Boolean, hasAlbumArtUri: Boolean): ArtworkSourceKind = when {
+    hasSongUri -> ArtworkSourceKind.EMBEDDED
+    hasAlbumArtUri -> ArtworkSourceKind.ALBUM
+    else -> ArtworkSourceKind.NONE
+}
+
+/** Decode-size bucket for artwork, so lists and the player cache separately. */
+fun artworkTargetBucket(targetPx: Int): Int = when {
+    targetPx <= 256 -> 256
+    targetPx <= 512 -> 512
+    else -> 1024
+}
+
+/**
+ * Cache identity for one song's artwork. Keyed by the song itself
+ * (id + file uri), never by album alone: two songs with the same
+ * album tag but different embedded covers must not share an entry.
+ * Size/modified time invalidate the entry when the file changes.
+ */
+fun artworkCacheKey(
+    identity: String,
+    songUri: String?,
+    albumArtUri: String?,
+    sizeBytes: Long,
+    modifiedSec: Long,
+    targetPx: Int
+): String = listOf(
+    identity,
+    songUri.orEmpty(),
+    albumArtUri.orEmpty(),
+    sizeBytes.toString(),
+    modifiedSec.toString(),
+    artworkTargetBucket(targetPx).toString()
+).joinToString("|")
+
+/** What a horizontal artwork swipe should do. */
+enum class SwipeArtAction { NEXT, PREVIOUS, NONE }
+
+/**
+ * Swipe left (negative offset) goes to the next song, swipe right to
+ * the previous one: past [thresholdPx], or a shorter swipe flung fast
+ * enough. Small slow swipes snap back (NONE).
+ */
+fun swipeArtAction(
+    offsetPx: Float,
+    velocityXPxPerSec: Float,
+    thresholdPx: Float
+): SwipeArtAction = when {
+    offsetPx <= -thresholdPx ||
+        (offsetPx <= -thresholdPx * 0.35f && velocityXPxPerSec <= -1200f) ->
+        SwipeArtAction.NEXT
+    offsetPx >= thresholdPx ||
+        (offsetPx >= thresholdPx * 0.35f && velocityXPxPerSec >= 1200f) ->
+        SwipeArtAction.PREVIOUS
+    else -> SwipeArtAction.NONE
+}
+
+/** [items] with every entry for [deletedId] removed (delete-from-list). */
+fun <T> withoutSong(items: List<T>, deletedId: Long, idOf: (T) -> Long): List<T> =
+    items.filter { idOf(it) != deletedId }

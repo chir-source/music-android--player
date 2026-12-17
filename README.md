@@ -3,7 +3,7 @@
 A full-featured, completely offline music player for the audio files already
 stored on your phone. No account, no streaming, no internet permission.
 
-**Package:** `com.localwave.player` · **Version:** 1.5.3 · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
+**Package:** `com.localwave.player` · **Version:** 1.5.4 · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
 
 ## Features
 
@@ -13,7 +13,9 @@ stored on your phone. No account, no streaming, no internet permission.
 - Home screen with library stats, **Shuffle all**, Recently played,
   Favourites, Most played and Recently added
 - Browse by **Songs, Albums (grid), Artists, Folders and Playlists**
-- Album art from embedded covers, with a generated placeholder when a file has none
+- Each song shows its own embedded cover art (songs sharing an album
+  tag still show their different covers), with shared album art and a
+  generated placeholder as fallbacks
 - Full-text **search** across title, artist, album, folder and genre
   (Bengali and other Unicode names work); the keyboard opens automatically
   when you tap the search icon
@@ -35,6 +37,9 @@ stored on your phone. No account, no streaming, no internet permission.
   songs with no cover art keep the plain theme background
 - **Pull down anywhere** on the player screen to minimise it back to the
   mini player (or tap the down arrow)
+- **Swipe the artwork** left for the next song, right for the previous
+  one (toggle in Settings → Playback, on by default)
+- Deleting a song from the device removes it from every list at once
 - **Double-tap seek** like YouTube: double-tap the left side of the artwork
   to go back, the right side to jump forward (Off/5/10/15/30 seconds, in Settings)
 - **Home-screen widgets**: large, compact and 2×1 sizes with a transparent
