@@ -221,15 +221,18 @@ private fun LocalWaveApp(
     val prefetchContext = LocalContext.current
     LaunchedEffect(
         playerState.currentSongId, playerState.queueIndex,
+        playerState.nextQueueIndex, playerState.previousQueueIndex,
         playerState.queue.size
     ) {
         val queue = playerState.queue
-        val index = playerState.queueIndex
-        if (queue.size > 1 && index in queue.indices) {
-            for (adjacent in listOf(
-                queue[(index + 1) % queue.size],
-                queue[(index - 1 + queue.size) % queue.size]
-            )) {
+        // The player's own next/previous indices (shuffle/repeat
+        // aware), so the pager neighbours are the songs a swipe
+        // will actually land on.
+        val adjacentIndices = listOf(
+            playerState.nextQueueIndex, playerState.previousQueueIndex
+        ).filter { it in queue.indices }.distinct()
+        if (queue.size > 1 && adjacentIndices.isNotEmpty()) {
+            for (adjacent in adjacentIndices.map { queue[it] }) {
                 SongArtworkLoader.loadAsync(prefetchContext, adjacent.artwork, 1024) {}
                 SongArtworkLoader.loadAsync(prefetchContext, adjacent.artwork, 256) {}
                 prefetchArtColor(prefetchContext, adjacent.artwork)

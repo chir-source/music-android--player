@@ -25,6 +25,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -133,7 +134,12 @@ import com.localwave.player.util.artScaleForExpand
 import com.localwave.player.util.artTransitionDirection
 import com.localwave.player.util.shouldMinimisePull
 import com.localwave.player.util.swipeArtAction
+import com.localwave.player.util.pagerDragOffset
+import com.localwave.player.util.pagerReleaseAction
+import com.localwave.player.util.pagerSnapTarget
+import com.localwave.player.util.pagerSlotIndex
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -149,13 +155,6 @@ private data class MiniSlide(
     val artwork: com.localwave.player.data.ArtworkSource?,
     val title: String,
     val artist: String
-)
-
-/** One song's cover in the full player, for the slide transition. */
-private data class ArtSlide(
-    val songId: Long?,
-    val queueIndex: Int,
-    val artwork: com.localwave.player.data.ArtworkSource?
 )
 
 @Composable
@@ -341,7 +340,28 @@ fun NowPlayingScreen(
     // Raw finger travel of the current pull, in px (undamped).
     val pullOffset = remember { Animatable(0f) }
     val pullScope = rememberCoroutineScope()
-    val artSwipeOffset = remember { Animatable(0f) }
+    // Artwork pager (1.5.8, YouTube-Music style): the covers form a
+    // horizontal strip — previous, current, next, with a small gap —
+    // and the strip offset follows the finger 1:1, so the neighbour
+    // is already visible beside the current cover while dragging.
+    // The strip is anchored on [anchorSongId], which swaps to the
+    // neighbour in the same frame the strip settles on it, so the
+    // player state catching up a moment later changes nothing on
+    // screen (no jump, no placeholder, no ghost).
+    val pagerOffset = remember { Animatable(0f) }
+    var pagerJob by remember { mutableStateOf<Job?>(null) }
+    var pagerPagePx by remember { mutableFloatStateOf(0f) }
+    var anchorIndex by remember { mutableIntStateOf(state.queueIndex) }
+    var anchorSongId by remember { mutableStateOf(state.currentSongId) }
+    // Song a pager commit is waiting for the player to confirm.
+    var expectedSongId by remember { mutableStateOf<Long?>(null) }
+    // Cover shown in the exit slot during a button / auto-advance /
+    // notification song change, when the queue neighbour is not the
+    // song that was playing (shuffle jump, tapped song).
+    var externalOldArtwork by remember {
+        mutableStateOf<com.localwave.player.data.ArtworkSource?>(null)
+    }
+    var externalDirection by remember { mutableIntStateOf(0) }
     // True while the unified artwork drag owns the touch, so the
     // nested-scroll pull does not also act on the same finger.
     var artGestureActive by remember { mutableStateOf(false) }
@@ -362,6 +382,96 @@ fun NowPlayingScreen(
     fun markPending(direction: Int) {
         pendingDirection = direction
         pendingAtMs = System.currentTimeMillis()
+    }
+    val repeatAll = state.repeatMode == Player.REPEAT_MODE_ALL
+    val anchorItem = state.queue.getOrNull(anchorIndex)
+        ?.takeIf { it.songId == anchorSongId }
+        ?: state.queue.firstOrNull { it.songId == anchorSongId }
+    val anchorIsCurrent = anchorSongId != null &&
+        anchorSongId == state.currentSongId
+    // Immediate neighbours: the player's own next/previous indices
+    // while the anchor is the playing song (shuffle- and repeat-
+    // aware); queue order while the anchor is one commit ahead of
+    // the player during rapid repeated swipes.
+    val nextPagerIndex = if (anchorIsCurrent) state.nextQueueIndex
+        else pagerSlotIndex(anchorIndex, 1, state.queue.size, repeatAll)
+    val previousPagerIndex = if (anchorIsCurrent) state.previousQueueIndex
+        else pagerSlotIndex(anchorIndex, -1, state.queue.size, repeatAll)
+    val hasNextNeighbour = nextPagerIndex in state.queue.indices &&
+        nextPagerIndex != anchorIndex
+    val hasPreviousNeighbour = previousPagerIndex in state.queue.indices &&
+        previousPagerIndex != anchorIndex
+    // Settle the strip on the neighbour, swap the anchor in the same
+    // frame, then change the song through the same route as the
+    // Next/Previous buttons (queue/shuffle order, resume settings).
+    fun commitPager(action: SwipeArtAction) {
+        val targetIndex = when (action) {
+            SwipeArtAction.NEXT -> nextPagerIndex
+            SwipeArtAction.PREVIOUS -> previousPagerIndex
+            SwipeArtAction.NONE -> -1
+        }
+        val target = state.queue.getOrNull(targetIndex)
+        pagerJob?.cancel()
+        if (action == SwipeArtAction.NONE || target == null ||
+            pagerPagePx <= 0f
+        ) {
+            pagerJob = pullScope.launch {
+                pagerOffset.animateTo(0f, tween(durationMillis = 220))
+                externalOldArtwork = null
+            }
+            return
+        }
+        val direction = if (action == SwipeArtAction.NEXT) 1 else -1
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        markPending(direction)
+        pagerJob = pullScope.launch {
+            pagerOffset.animateTo(
+                pagerSnapTarget(action, pagerPagePx),
+                tween(280, easing = FastOutSlowInEasing)
+            )
+            expectedSongId = target.songId
+            anchorIndex = targetIndex
+            anchorSongId = target.songId
+            externalOldArtwork = null
+            pagerOffset.snapTo(0f)
+            if (action == SwipeArtAction.NEXT) controller.next()
+            else controller.previousTrack()
+        }
+    }
+    // Song changes that did not come from the pager (Next/Previous
+    // buttons, auto-advance, notification, tapped song): anchor on
+    // the new song and slide the strip in from the neighbour slot,
+    // with the old cover in the exit slot. A pager commit already
+    // swapped the anchor, so its confirmation lands here as a no-op.
+    val currentAnchorItem by rememberUpdatedState(anchorItem)
+    LaunchedEffect(state.currentSongId, state.queueIndex) {
+        val songId = state.currentSongId ?: return@LaunchedEffect
+        if (songId == anchorSongId) {
+            anchorIndex = state.queueIndex
+            if (expectedSongId == songId) expectedSongId = null
+            return@LaunchedEffect
+        }
+        val oldArtwork = currentAnchorItem?.artwork
+        val hadAnchor = anchorSongId != null
+        val direction = artTransitionDirection(
+            anchorIndex, state.queueIndex, state.queue.size,
+            pendingDirection, System.currentTimeMillis() - pendingAtMs
+        )
+        anchorIndex = state.queueIndex
+        anchorSongId = songId
+        expectedSongId = null
+        if (hadAnchor && pagerPagePx > 0f) {
+            externalOldArtwork = oldArtwork
+            externalDirection = direction
+            pagerJob?.cancel()
+            pagerJob = pullScope.launch {
+                pagerOffset.snapTo(direction * pagerPagePx)
+                pagerOffset.animateTo(
+                    0f, tween(330, easing = FastOutSlowInEasing)
+                )
+                externalOldArtwork = null
+            }
+        }
     }
     val screenHeightDp =
         androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
@@ -455,272 +565,287 @@ fun NowPlayingScreen(
             }
 
             Spacer(Modifier.height(12.dp))
-            Box(
-                Modifier.fillMaxWidth(0.94f).aspectRatio(1f)
-                    .graphicsLayer {
-                        translationX = artSwipeOffset.value
-                        // Gentle tilt only, no alpha fade: fading here
-                        // plus AnimatedContent's own fade double-
-                        // animated the cover and read as flicker/ghost.
-                        rotationZ = artSwipeOffset.value / 240f
-                        // While the player expands/minimises the cover
-                        // grows from / shrinks toward the mini-player
-                        // thumbnail at the bottom.
-                        val artScale = artScaleForExpand(currentExpandProgress())
-                        scaleX = artScale
-                        scaleY = artScale
-                        transformOrigin = TransformOrigin(0.5f, 1f)
-                    }
-                    .shadow(
-                        24.dp,
-                        if (artShape == com.localwave.player.data.ArtShape.ROUND)
-                            CircleShape else RoundedCornerShape(32.dp)
-                    )
-                    .clip(
-                        if (artShape == com.localwave.player.data.ArtShape.ROUND)
-                            CircleShape else RoundedCornerShape(32.dp)
-                    )
-                    .then(
-                        if (doubleTapSeekSec <= 0) Modifier
-                        else Modifier.pointerInput(doubleTapSeekSec) {
-                        detectTapGestures(
-                            onDoubleTap = { offset ->
-                                // YouTube-style: left half goes back,
-                                // right half jumps forward.
-                                val forward = offset.x > size.width / 2f
-                                controller.seekBy(
-                                    (if (forward) 1L else -1L) * doubleTapSeekSec * 1000L
+            // Latest pager values for the gesture detector, without
+            // recreating it (and losing an ongoing drag) whenever
+            // the queue neighbours change.
+            val currentHasNext by rememberUpdatedState(
+                swipeArtwork && hasNextNeighbour
+            )
+            val currentHasPrevious by rememberUpdatedState(
+                swipeArtwork && hasPreviousNeighbour
+            )
+            val currentPagerPagePx by rememberUpdatedState(pagerPagePx)
+            val currentCommitPager by rememberUpdatedState(
+                { action: SwipeArtAction -> commitPager(action) }
+            )
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val coverDp = maxWidth * 0.94f
+                val gapDp = 16.dp
+                val pagePx = with(density) { (coverDp + gapDp).toPx() }
+                LaunchedEffect(pagePx) { pagerPagePx = pagePx }
+                Box(
+                    Modifier.fillMaxWidth().height(coverDp)
+                        .graphicsLayer {
+                            // While the player expands/minimises the
+                            // covers grow from / shrink toward the
+                            // mini-player thumbnail at the bottom.
+                            val artScale =
+                                artScaleForExpand(currentExpandProgress())
+                            scaleX = artScale
+                            scaleY = artScale
+                            transformOrigin = TransformOrigin(0.5f, 1f)
+                        }
+                        .then(
+                            if (doubleTapSeekSec <= 0) Modifier
+                            else Modifier.pointerInput(doubleTapSeekSec) {
+                                detectTapGestures(
+                                    onDoubleTap = { offset ->
+                                        // YouTube-style: left half goes
+                                        // back, right half jumps forward.
+                                        val forward =
+                                            offset.x > size.width / 2f
+                                        controller.seekBy(
+                                            (if (forward) 1L else -1L) *
+                                                doubleTapSeekSec * 1000L
+                                        )
+                                        lastSeekForward = forward
+                                        seekForward = forward
+                                        seekTapCount++
+                                    }
                                 )
-                                lastSeekForward = forward
-                                seekForward = forward
-                                seekTapCount++
                             }
                         )
-                        }
-                    )
-                    // ONE unified drag detector for the artwork
-                    // (1.5.6): it locks onto the dominant axis and
-                    // consumes the touch, so neither the scrolling
-                    // content nor the nested-scroll pull can steal a
-                    // diagonal swipe before it starts. Horizontal =
-                    // next/previous (cover follows the finger 1:1),
-                    // vertical down = pull to minimise, driven here
-                    // directly. Always installed; the Settings toggle
-                    // only gates the horizontal song change, so
-                    // pull-down from the artwork always works.
-                    .pointerInput(
-                        swipeArtwork, artSwipeThresholdPx,
-                        pullThresholdPx, screenHeightPx
-                    ) {
-                        var axis = GestureAxis.NONE
-                        var start = Offset.Zero
-                        var totalDx = 0f
-                        var totalDy = 0f
-                        val tracker = VelocityTracker()
-                        detectDragGestures(
-                            onDragStart = { offset ->
-                                axis = GestureAxis.NONE
-                                start = offset
-                                totalDx = 0f
-                                totalDy = 0f
-                                tracker.resetTracking()
-                                artGestureActive = true
-                            },
-                            onDrag = { change, _ ->
-                                change.consume()
-                                totalDx = change.position.x - start.x
-                                totalDy = change.position.y - start.y
-                                tracker.addPosition(
-                                    change.uptimeMillis, change.position
-                                )
-                                if (axis == GestureAxis.NONE) {
-                                    axis = gestureAxis(
-                                        totalDx, totalDy,
-                                        viewConfiguration.touchSlop
+                        // ONE unified drag detector (1.5.6): locks
+                        // onto the dominant axis and consumes the
+                        // touch, so the scrolling content / nested
+                        // pull cannot steal a diagonal swipe.
+                        // Horizontal drives the artwork pager strip
+                        // 1:1 with the finger; vertical down is
+                        // pull-to-minimise. Always installed; the
+                        // Settings toggle only gates the song
+                        // change (the strip rubber-bands instead),
+                        // so pull-down always works.
+                        .pointerInput(
+                            artSwipeThresholdPx,
+                            pullThresholdPx, screenHeightPx
+                        ) {
+                            var axis = GestureAxis.NONE
+                            var start = Offset.Zero
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            var baseOffset = 0f
+                            val tracker = VelocityTracker()
+                            detectDragGestures(
+                                onDragStart = { offset ->
+                                    axis = GestureAxis.NONE
+                                    start = offset
+                                    totalDx = 0f
+                                    totalDy = 0f
+                                    tracker.resetTracking()
+                                    artGestureActive = true
+                                    // Interrupt any settle/slide
+                                    // animation and continue from
+                                    // wherever the strip is, so
+                                    // rapid repeated swipes work.
+                                    pagerJob?.cancel()
+                                    baseOffset = pagerOffset.value
+                                },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    totalDx = change.position.x - start.x
+                                    totalDy = change.position.y - start.y
+                                    tracker.addPosition(
+                                        change.uptimeMillis, change.position
                                     )
-                                }
-                                when (axis) {
-                                    GestureAxis.HORIZONTAL -> if (swipeArtwork) {
-                                        pullScope.launch {
-                                            artSwipeOffset.snapTo(totalDx)
-                                        }
-                                    }
-                                    GestureAxis.VERTICAL -> {
-                                        val pull = totalDy.coerceAtLeast(0f)
-                                        pullScope.launch {
-                                            pullOffset.snapTo(pull)
-                                        }
-                                        currentOnPullDrag(
-                                            pullTravelFraction(
-                                                pull, screenHeightPx
-                                            )
+                                    if (axis == GestureAxis.NONE) {
+                                        axis = gestureAxis(
+                                            totalDx, totalDy,
+                                            viewConfiguration.touchSlop
                                         )
                                     }
-                                    GestureAxis.NONE -> Unit
-                                }
-                            },
-                            onDragEnd = {
-                                artGestureActive = false
-                                val velocity = tracker.calculateVelocity()
-                                when (axis) {
-                                    GestureAxis.HORIZONTAL -> {
-                                        val action = if (!swipeArtwork) {
-                                            SwipeArtAction.NONE
-                                        } else {
-                                            swipeArtAction(
-                                                totalDx, velocity.x,
-                                                artSwipeThresholdPx
-                                            )
-                                        }
-                                        pullScope.launch {
-                                            when (action) {
-                                                SwipeArtAction.NEXT -> {
-                                                    haptics.performHapticFeedback(
-                                                        HapticFeedbackType.LongPress
-                                                    )
-                                                    markPending(1)
-                                                    // Same route as Next
-                                                    // button: queue/shuffle
-                                                    // order and
-                                                    // resume-on-next apply.
-                                                    controller.next()
-                                                    artSwipeOffset.animateTo(
-                                                        0f,
-                                                        tween(320, easing = FastOutSlowInEasing)
-                                                    )
-                                                }
-                                                SwipeArtAction.PREVIOUS -> {
-                                                    haptics.performHapticFeedback(
-                                                        HapticFeedbackType.LongPress
-                                                    )
-                                                    markPending(-1)
-                                                    controller.previousTrack()
-                                                    artSwipeOffset.animateTo(
-                                                        0f,
-                                                        tween(320, easing = FastOutSlowInEasing)
-                                                    )
-                                                }
-                                                SwipeArtAction.NONE ->
-                                                    artSwipeOffset.animateTo(
-                                                        0f, tween(durationMillis = 200)
-                                                    )
-                                            }
-                                        }
-                                    }
-                                    GestureAxis.VERTICAL -> {
-                                        val minimise = shouldMinimisePull(
-                                            pullOffset.value, velocity.y,
-                                            pullThresholdPx
-                                        )
-                                        if (!minimise) {
+                                    when (axis) {
+                                        GestureAxis.HORIZONTAL ->
                                             pullScope.launch {
-                                                pullOffset.animateTo(
-                                                    0f,
-                                                    tween(durationMillis = 220)
+                                                pagerOffset.snapTo(
+                                                    pagerDragOffset(
+                                                        baseOffset + totalDx,
+                                                        currentPagerPagePx,
+                                                        currentHasPrevious,
+                                                        currentHasNext
+                                                    )
                                                 )
                                             }
+                                        GestureAxis.VERTICAL -> {
+                                            val pull =
+                                                totalDy.coerceAtLeast(0f)
+                                            pullScope.launch {
+                                                pullOffset.snapTo(pull)
+                                            }
+                                            currentOnPullDrag(
+                                                pullTravelFraction(
+                                                    pull, screenHeightPx
+                                                )
+                                            )
                                         }
-                                        pullScope.launch {
-                                            currentOnPullRelease(minimise)
-                                        }
+                                        GestureAxis.NONE -> Unit
                                     }
-                                    GestureAxis.NONE -> Unit
-                                }
-                                axis = GestureAxis.NONE
-                            },
-                            onDragCancel = {
-                                artGestureActive = false
-                                pullScope.launch {
-                                    artSwipeOffset.animateTo(
-                                        0f, tween(durationMillis = 200)
-                                    )
-                                }
-                                if (axis == GestureAxis.VERTICAL &&
-                                    pullOffset.value > 0f
-                                ) {
-                                    pullScope.launch {
-                                        pullOffset.animateTo(
-                                            0f, tween(durationMillis = 220)
+                                },
+                                onDragEnd = {
+                                    artGestureActive = false
+                                    val velocity =
+                                        tracker.calculateVelocity()
+                                    when (axis) {
+                                        GestureAxis.HORIZONTAL ->
+                                            currentCommitPager(
+                                                pagerReleaseAction(
+                                                    pagerOffset.value,
+                                                    velocity.x,
+                                                    artSwipeThresholdPx,
+                                                    currentHasPrevious,
+                                                    currentHasNext
+                                                )
+                                            )
+                                        GestureAxis.VERTICAL -> {
+                                            val minimise =
+                                                shouldMinimisePull(
+                                                    pullOffset.value,
+                                                    velocity.y,
+                                                    pullThresholdPx
+                                                )
+                                            if (!minimise) {
+                                                pullScope.launch {
+                                                    pullOffset.animateTo(
+                                                        0f,
+                                                        tween(
+                                                            durationMillis = 220
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                            pullScope.launch {
+                                                currentOnPullRelease(minimise)
+                                            }
+                                        }
+                                        GestureAxis.NONE -> Unit
+                                    }
+                                    axis = GestureAxis.NONE
+                                },
+                                onDragCancel = {
+                                    artGestureActive = false
+                                    if (axis == GestureAxis.HORIZONTAL) {
+                                        currentCommitPager(
+                                            SwipeArtAction.NONE
                                         )
                                     }
-                                    pullScope.launch {
-                                        currentOnPullRelease(false)
+                                    if (axis == GestureAxis.VERTICAL &&
+                                        pullOffset.value > 0f
+                                    ) {
+                                        pullScope.launch {
+                                            pullOffset.animateTo(
+                                                0f,
+                                                tween(durationMillis = 220)
+                                            )
+                                        }
+                                        pullScope.launch {
+                                            currentOnPullRelease(false)
+                                        }
                                     }
+                                    axis = GestureAxis.NONE
                                 }
-                                axis = GestureAxis.NONE
-                            }
-                        )
-                    }
-            ) {
-                // Smooth cover change: the outgoing cover slides/fades
-                // out the way the finger (or Next/Previous) went, the
-                // incoming cover slides in from the other side with a
-                // slight scale. AlbumArt keeps showing the previous
-                // bitmap while the new cover extracts, so there is no
-                // placeholder flash; the dynamic background colour
-                // cross-fades at the app root.
-                AnimatedContent(
-                    targetState = ArtSlide(
-                        state.currentSongId, state.queueIndex, state.artwork
-                    ),
-                    transitionSpec = {
-                        val direction = artTransitionDirection(
-                            initialState.queueIndex, targetState.queueIndex,
-                            state.queue.size, pendingDirection,
-                            System.currentTimeMillis() - pendingAtMs
-                        )
-                        // Slide only, stable size/clip, no scale (the
-                        // cover appeared to jump/resize) and no long
-                        // crossfade (overlapping ghost covers). The
-                        // outgoing cover fades fast as it leaves; the
-                        // incoming one is opaque almost at once.
-                        (slideInHorizontally(
-                            tween(330, easing = FastOutSlowInEasing)
-                        ) { direction * it } +
-                            fadeIn(tween(160, delayMillis = 30))) togetherWith
-                            (slideOutHorizontally(
-                                tween(330, easing = FastOutSlowInEasing)
-                            ) { -direction * it } +
-                                fadeOut(tween(150)))
-                    },
-                    label = "playerArtwork",
-                    modifier = Modifier.fillMaxSize()
-                ) { slide ->
-                    AlbumArt(
-                        slide.artwork, 600.dp,
-                        modifier = Modifier.fillMaxSize(), corner = 32.dp,
-                        round = artShape == com.localwave.player.data.ArtShape.ROUND,
-                        holdBitmap = playerArtLoad.bitmap
-                    )
-                }
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = seekForward != null,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
-                    modifier = Modifier.align(
-                        if (lastSeekForward) Alignment.CenterEnd
-                        else Alignment.CenterStart
-                    ).padding(horizontal = 28.dp)
+                            )
+                        },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .background(Color.Black.copy(alpha = 0.55f), CircleShape)
-                            .padding(horizontal = 18.dp, vertical = 14.dp)
+                    // The pager strip: previous / current / next
+                    // covers (plus the outer pair, so a committed
+                    // page does not pop a new sliver in at the
+                    // edge), same height, small gap, no fade or
+                    // scale. Adjacent covers are prefetched and
+                    // render here before any drag, so there is no
+                    // placeholder; the centre cover holds the
+                    // previous bitmap only while its own extracts.
+                    Box(
+                        Modifier.size(coverDp)
+                            .graphicsLayer {
+                                translationX = pagerOffset.value
+                            }
                     ) {
-                        Icon(
-                            if (lastSeekForward) Icons.Filled.FastForward
-                            else Icons.Filled.FastRewind,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(34.dp)
-                        )
-                        Text(
-                            (if (lastSeekForward) "+" else "-") + doubleTapSeekSec + "s",
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold
-                        )
+                        for (slot in -2..2) {
+                            val slotIndex = when (slot) {
+                                -1 -> previousPagerIndex
+                                1 -> nextPagerIndex
+                                0 -> anchorIndex
+                                else -> pagerSlotIndex(
+                                    anchorIndex, slot,
+                                    state.queue.size, repeatAll
+                                )
+                            }
+                            val item = state.queue.getOrNull(slotIndex)
+                            val artwork = if (
+                                externalOldArtwork != null &&
+                                slot == -externalDirection
+                            ) externalOldArtwork
+                            else item?.artwork
+                                ?: if (slot == 0) state.artwork else null
+                            if (slot == 0 || artwork != null) {
+                                AlbumArt(
+                                    artwork, coverDp,
+                                    modifier = Modifier.size(coverDp)
+                                        .offset(x = (coverDp + gapDp) * slot)
+                                        .shadow(
+                                            24.dp,
+                                            if (artShape ==
+                                                com.localwave.player.data
+                                                    .ArtShape.ROUND
+                                            ) CircleShape
+                                            else RoundedCornerShape(32.dp)
+                                        ),
+                                    corner = 32.dp,
+                                    round = artShape ==
+                                        com.localwave.player.data.ArtShape.ROUND,
+                                    holdBitmap = if (slot == 0 &&
+                                        anchorIsCurrent
+                                    ) playerArtLoad.bitmap else null
+                                )
+                            }
+                        }
+                    }
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = seekForward != null,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier.align(
+                            if (lastSeekForward) Alignment.CenterEnd
+                            else Alignment.CenterStart
+                        ).padding(horizontal = 28.dp)
+                    ) {
+                        Column(
+                            horizontalAlignment =
+                                Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .background(
+                                    Color.Black.copy(alpha = 0.55f),
+                                    CircleShape
+                                )
+                                .padding(
+                                    horizontal = 18.dp, vertical = 14.dp
+                                )
+                        ) {
+                            Icon(
+                                if (lastSeekForward) Icons.Filled.FastForward
+                                else Icons.Filled.FastRewind,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(34.dp)
+                            )
+                            Text(
+                                (if (lastSeekForward) "+" else "-") +
+                                    doubleTapSeekSec + "s",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
@@ -729,10 +854,14 @@ fun NowPlayingScreen(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 AnimatedContent(
                     targetState = Triple(
-                        state.currentSongId,
-                        state.title.ifBlank { "Nothing playing" },
-                        listOf(state.artist, state.album)
-                            .filter { it.isNotBlank() }.joinToString(" • ")
+                        anchorSongId ?: state.currentSongId,
+                        (anchorItem?.title ?: state.title)
+                            .ifBlank { "Nothing playing" },
+                        listOf(
+                            anchorItem?.artist ?: state.artist,
+                            anchorItem?.album ?: state.album
+                        ).filter { it.isNotBlank() }
+                            .joinToString(" • ")
                     ),
                     transitionSpec = {
                         (slideInVertically(
@@ -810,7 +939,15 @@ fun NowPlayingScreen(
                         else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(onClick = { markPending(-1); controller.previous() }) {
+                IconButton(onClick = {
+                    // Same pager slide as a swipe, unless Previous
+                    // would just restart this track (>3s in) or
+                    // there is no previous song.
+                    if (hasPreviousNeighbour &&
+                        state.positionMs <= 3000
+                    ) commitPager(SwipeArtAction.PREVIOUS)
+                    else { markPending(-1); controller.previous() }
+                }) {
                     Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous",
                         tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(42.dp))
@@ -838,7 +975,10 @@ fun NowPlayingScreen(
                         }
                     }
                 }
-                IconButton(onClick = { markPending(1); controller.next() }) {
+                IconButton(onClick = {
+                    if (hasNextNeighbour) commitPager(SwipeArtAction.NEXT)
+                    else { markPending(1); controller.next() }
+                }) {
                     Icon(Icons.Filled.SkipNext, contentDescription = "Next",
                         tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(42.dp))

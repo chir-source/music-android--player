@@ -456,6 +456,81 @@ fun swipeArtAction(
     else -> SwipeArtAction.NONE
 }
 
+// ---------------------------------------------------------------------------
+// Artwork pager logic (1.5.8, YouTube-Music style). Pure functions so the
+// offset / snap / commit rules can be unit-tested without a device.
+// ---------------------------------------------------------------------------
+
+/**
+ * Strip offset while dragging the artwork pager. With an adjacent
+ * cover on that side the strip follows the finger 1:1, clamped to
+ * one page so a long drag cannot run past the neighbour. With no
+ * neighbour (queue end, repeat-one, swipe setting off) the drag
+ * rubber-bands: it moves, but with growing resistance and a hard
+ * cap well under a page, then snaps back on release.
+ */
+fun pagerDragOffset(
+    totalDxPx: Float,
+    pageWidthPx: Float,
+    hasPrevious: Boolean,
+    hasNext: Boolean
+): Float {
+    if (pageWidthPx <= 0f) return 0f
+    val hasNeighbour = if (totalDxPx < 0f) hasNext else hasPrevious
+    if (hasNeighbour) return totalDxPx.coerceIn(-pageWidthPx, pageWidthPx)
+    val cap = pageWidthPx * 0.28f
+    val magnitude = kotlin.math.abs(totalDxPx)
+    // Smooth resistance: ~1:1 at first, approaching the cap.
+    val resisted = cap * (1f - kotlin.math.exp(-magnitude / cap))
+    return if (totalDxPx < 0f) -resisted else resisted
+}
+
+/**
+ * What releasing the pager should do: commit to the neighbour only
+ * when the swipe rule fires AND that neighbour exists (a fling at
+ * the queue end just snaps back). Direction follows [swipeArtAction].
+ */
+fun pagerReleaseAction(
+    offsetPx: Float,
+    velocityXPxPerSec: Float,
+    thresholdPx: Float,
+    hasPrevious: Boolean,
+    hasNext: Boolean
+): SwipeArtAction = when (swipeArtAction(offsetPx, velocityXPxPerSec, thresholdPx)) {
+    SwipeArtAction.NEXT -> if (hasNext) SwipeArtAction.NEXT else SwipeArtAction.NONE
+    SwipeArtAction.PREVIOUS ->
+        if (hasPrevious) SwipeArtAction.PREVIOUS else SwipeArtAction.NONE
+    SwipeArtAction.NONE -> SwipeArtAction.NONE
+}
+
+/** Strip offset a committed page settles at before the anchor swaps. */
+fun pagerSnapTarget(action: SwipeArtAction, pageWidthPx: Float): Float =
+    when (action) {
+        SwipeArtAction.NEXT -> -pageWidthPx
+        SwipeArtAction.PREVIOUS -> pageWidthPx
+        SwipeArtAction.NONE -> 0f
+    }
+
+/**
+ * Queue index shown in pager slot [slot] (-2..2, 0 = current) by
+ * queue order, or -1 when there is none. Wraps only with repeat-all
+ * and more than one song; the immediate neighbours normally come
+ * from the player's own next/previous indices (shuffle-aware), and
+ * this fills the outer slots and the anchor-ahead rapid-swipe case.
+ */
+fun pagerSlotIndex(
+    anchorIndex: Int,
+    slot: Int,
+    queueSize: Int,
+    repeatAll: Boolean
+): Int {
+    if (anchorIndex !in 0 until queueSize || queueSize <= 0) return -1
+    val index = anchorIndex + slot
+    if (index in 0 until queueSize) return index
+    if (!repeatAll || queueSize <= 1) return -1
+    return ((index % queueSize) + queueSize) % queueSize
+}
+
 /** [items] with every entry for [deletedId] removed (delete-from-list). */
 fun <T> withoutSong(items: List<T>, deletedId: Long, idOf: (T) -> Long): List<T> =
     items.filter { idOf(it) != deletedId }

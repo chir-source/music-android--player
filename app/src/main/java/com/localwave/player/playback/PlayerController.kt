@@ -30,7 +30,8 @@ data class QueueItem(
     val songId: Long,
     val title: String,
     val artist: String,
-    val artwork: ArtworkSource?
+    val artwork: ArtworkSource?,
+    val album: String = ""
 )
 
 data class PlayerUiState(
@@ -48,6 +49,11 @@ data class PlayerUiState(
     val repeatMode: Int = Player.REPEAT_MODE_OFF,
     val queue: List<QueueItem> = emptyList(),
     val queueIndex: Int = -1,
+    // The player's own next/previous indices: these already respect
+    // shuffle order and repeat mode, unlike queueIndex +/- 1. -1 at
+    // the queue ends (or repeat-one, where next is the same song).
+    val nextQueueIndex: Int = -1,
+    val previousQueueIndex: Int = -1,
     val speed: Float = 1f,
     val sleepRemainingSec: Long? = null
 ) {
@@ -241,7 +247,8 @@ class PlayerController(private val context: Context) {
                 songId = mi.mediaId.toLongOrNull() ?: -1L,
                 title = mi.mediaMetadata.title?.toString() ?: "Unknown title",
                 artist = mi.mediaMetadata.artist?.toString() ?: "Unknown artist",
-                artwork = artworkOf(mi)
+                artwork = artworkOf(mi),
+                album = mi.mediaMetadata.albumTitle?.toString() ?: ""
             )
         }
         _state.value = _state.value.copy(
@@ -259,6 +266,10 @@ class PlayerController(private val context: Context) {
             repeatMode = player.repeatMode,
             queue = queue,
             queueIndex = player.currentMediaItemIndex,
+            nextQueueIndex = player.nextMediaItemIndex
+                .takeIf { it != player.currentMediaItemIndex } ?: -1,
+            previousQueueIndex = player.previousMediaItemIndex
+                .takeIf { it != player.currentMediaItemIndex } ?: -1,
             speed = player.playbackParameters.speed
         )
         // Keep the home-screen widgets in step, but only redraw them when

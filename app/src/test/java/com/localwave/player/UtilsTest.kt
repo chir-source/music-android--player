@@ -17,6 +17,10 @@ import com.localwave.player.util.miniSwipeUpOpens
 import com.localwave.player.util.pullTravelFraction
 import com.localwave.player.util.shouldMinimisePull
 import com.localwave.player.util.swipeArtAction
+import com.localwave.player.util.pagerDragOffset
+import com.localwave.player.util.pagerReleaseAction
+import com.localwave.player.util.pagerSnapTarget
+import com.localwave.player.util.pagerSlotIndex
 import com.localwave.player.util.withoutSong
 import com.localwave.player.util.artScaleForExpand
 import com.localwave.player.util.artTransitionDirection
@@ -305,6 +309,54 @@ class UtilsTest {
         assertEquals(SwipeArtAction.NONE, swipeArtAction(0f, 0f, threshold))
         // Wrong-direction velocity does not trigger.
         assertEquals(SwipeArtAction.NONE, swipeArtAction(-25f, 2000f, threshold))
+    }
+
+    @Test
+    fun artworkPagerDragSnapAndCommit() {
+        val page = 1000f
+        val threshold = 56f
+        // With a neighbour the strip follows the finger 1:1,
+        // clamped to one page.
+        assertEquals(-300f, pagerDragOffset(-300f, page, true, true), 0.001f)
+        assertEquals(450f, pagerDragOffset(450f, page, true, true), 0.001f)
+        assertEquals(-page, pagerDragOffset(-5000f, page, true, true), 0.001f)
+        assertEquals(page, pagerDragOffset(5000f, page, true, true), 0.001f)
+        // Queue end: rubber-band resistance, capped under a page,
+        // still moving at first so the drag feels alive.
+        val endDrag = pagerDragOffset(-5000f, page, true, false)
+        assertTrue(endDrag < 0f && endDrag > -page * 0.28f - 0.01f)
+        assertTrue(pagerDragOffset(-40f, page, true, false) < -20f)
+        assertTrue(pagerDragOffset(5000f, page, false, true) < page * 0.28f + 0.01f)
+        // Degenerate page width is safe.
+        assertEquals(0f, pagerDragOffset(-300f, 0f, true, true), 0.001f)
+        // Release commits only past threshold/fling AND with a
+        // neighbour on that side; otherwise snap back.
+        assertEquals(SwipeArtAction.NEXT,
+            pagerReleaseAction(-300f, 0f, threshold, true, true))
+        assertEquals(SwipeArtAction.PREVIOUS,
+            pagerReleaseAction(300f, 0f, threshold, true, true))
+        assertEquals(SwipeArtAction.NEXT,
+            pagerReleaseAction(-25f, -900f, threshold, true, true))
+        assertEquals(SwipeArtAction.NONE,
+            pagerReleaseAction(-25f, -300f, threshold, true, true))
+        assertEquals(SwipeArtAction.NONE,
+            pagerReleaseAction(-300f, 0f, threshold, true, false))
+        assertEquals(SwipeArtAction.NONE,
+            pagerReleaseAction(300f, 0f, threshold, false, true))
+        // Snap targets: neighbour centred, or back to current.
+        assertEquals(-page, pagerSnapTarget(SwipeArtAction.NEXT, page), 0.001f)
+        assertEquals(page, pagerSnapTarget(SwipeArtAction.PREVIOUS, page), 0.001f)
+        assertEquals(0f, pagerSnapTarget(SwipeArtAction.NONE, page), 0.001f)
+        // Slots by queue order; wrap only with repeat-all.
+        assertEquals(3, pagerSlotIndex(3, 0, 10, false))
+        assertEquals(5, pagerSlotIndex(3, 2, 10, false))
+        assertEquals(-1, pagerSlotIndex(0, -1, 10, false))
+        assertEquals(9, pagerSlotIndex(0, -1, 10, true))
+        assertEquals(0, pagerSlotIndex(9, 1, 10, true))
+        assertEquals(1, pagerSlotIndex(9, 2, 10, true))
+        assertEquals(-1, pagerSlotIndex(0, 1, 1, true))
+        assertEquals(-1, pagerSlotIndex(-1, 1, 10, true))
+        assertEquals(-1, pagerSlotIndex(0, 1, 0, true))
     }
 
     @Test
