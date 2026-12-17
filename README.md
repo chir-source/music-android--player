@@ -3,7 +3,7 @@
 A full-featured, completely offline music player for the audio files already
 stored on your phone. No account, no streaming, no internet permission.
 
-**Package:** `com.localwave.player` · **Version:** 1.5.5 · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
+**Package:** `com.localwave.player` · **Version:** 1.5.6 · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
 
 ## Features
 
@@ -40,7 +40,8 @@ stored on your phone. No account, no streaming, no internet permission.
   songs animate smoothly — the player rises from / sinks back to the
   mini player and covers slide in the direction of the swipe
 - **Swipe the artwork** left for the next song, right for the previous
-  one (toggle in Settings → Playback, on by default)
+  one (toggle in Settings → Playback, on by default); swipe up on the
+  mini player (or tap it) to expand the full player
 - Deleting a song from the device removes it from every list at once
 - **Double-tap seek** like YouTube: double-tap the left side of the artwork
   to go back, the right side to jump forward (Off/5/10/15/30 seconds, in Settings)

@@ -74,6 +74,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -259,21 +260,61 @@ private fun LocalWaveAppContent(
     // the finger (see NowPlayingScreen callbacks).
     val playerProgress = remember { Animatable(0f) }
     val playerScope = rememberCoroutineScope()
-    fun openPlayer() {
-        showNowPlaying = true
-        playerScope.launch {
-            playerProgress.animateTo(
-                1f, tween(durationMillis = 340, easing = FastOutSlowInEasing)
-            )
+    // One morph job at a time: a new open/close/pull cancels the
+    // previous animation instead of fighting it, and the callbacks
+    // below are stable instances so gesture machinery in the player
+    // screen is never recreated mid-gesture by recomposition (the
+    // playback position tick recomposes this root twice a second).
+    var playerJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val openPlayer: () -> Unit = remember {
+        {
+            playerJob?.cancel()
+            showNowPlaying = true
+            playerJob = playerScope.launch {
+                playerProgress.animateTo(
+                    1f, tween(durationMillis = 340, easing = FastOutSlowInEasing)
+                )
+            }
         }
     }
-    fun closePlayer() {
-        playerScope.launch {
-            playerProgress.animateTo(
-                0f, tween(durationMillis = 300, easing = FastOutSlowInEasing)
-            )
-            showNowPlaying = false
+    val closePlayer: () -> Unit = remember {
+        {
+            playerJob?.cancel()
+            playerJob = playerScope.launch {
+                playerProgress.animateTo(
+                    0f, tween(durationMillis = 300, easing = FastOutSlowInEasing)
+                )
+                showNowPlaying = false
+            }
         }
+    }
+    val onPlayerPullDrag: (Float) -> Unit = remember {
+        { fraction ->
+            playerJob?.cancel()
+            playerScope.launch {
+                playerProgress.snapTo((1f - fraction).coerceIn(0f, 1f))
+            }
+        }
+    }
+    val onPlayerPullRelease: suspend (Boolean) -> Unit = remember {
+        { minimise ->
+            if (minimise) {
+                playerProgress.animateTo(
+                    0f, tween(300, easing = FastOutSlowInEasing)
+                )
+                showNowPlaying = false
+            } else {
+                playerProgress.animateTo(
+                    1f, tween(220, easing = FastOutSlowInEasing)
+                )
+            }
+        }
+    }
+    // Bars leave only once the player fully covers them. Derived so
+    // this root recomposes only when the threshold is crossed, not
+    // on every animation/pull frame.
+    val barsVisible by remember {
+        derivedStateOf { playerProgress.value < 0.98f }
     }
     var showQueue by remember { mutableStateOf(false) }
     var menuSong by remember { mutableStateOf<Song?>(null) }
@@ -474,7 +515,7 @@ private fun LocalWaveAppContent(
             // Bars stay composed (fading/sliding) while the player
             // morphs over them, and leave only once it fully covers
             // them, so the content padding never jumps mid-animation.
-            if (!showQueue && detail == null && playerProgress.value < 0.98f) {
+            if (!showQueue && detail == null && barsVisible) {
                 TopAppBar(
                     modifier = Modifier.graphicsLayer {
                         alpha = miniPlayerAlpha(playerProgress.value)
@@ -512,7 +553,7 @@ private fun LocalWaveAppContent(
             }
         },
         bottomBar = {
-            if (!showQueue && playerProgress.value < 0.98f) {
+            if (!showQueue && barsVisible) {
                 Column(
                     Modifier.graphicsLayer {
                         alpha = miniPlayerAlpha(playerProgress.value)
@@ -521,7 +562,7 @@ private fun LocalWaveAppContent(
                 ) {
                     MiniPlayer(
                         state = playerState,
-                        onOpen = { openPlayer() },
+                        onOpen = openPlayer,
                         onToggle = { vm.player.togglePlayPause() },
                         onNext = { vm.player.next() },
                         artShape = artShape
@@ -806,14 +847,20 @@ private fun LocalWaveAppContent(
                         )
                         clip = true
                     }
-                    // Swallow leftover taps so nothing underneath the
-                    // sheet (mini player, nav, lists) can be hit
-                    // through its empty areas mid-animation.
+                    // Swallow leftover taps ONLY while the sheet is
+                    // morphing, so nothing underneath (mini player,
+                    // nav, lists) is hit through empty areas
+                    // mid-animation. At rest fully open it consumes
+                    // nothing, so player gestures are never starved
+                    // by this overlay (1.5.6 fix).
                     .pointerInput(Unit) {
                         awaitPointerEventScope {
                             while (true) {
-                                awaitPointerEvent(PointerEventPass.Final)
-                                    .changes.forEach { it.consume() }
+                                val event =
+                                    awaitPointerEvent(PointerEventPass.Final)
+                                if (playerProgress.value < 0.98f) {
+                                    event.changes.forEach { it.consume() }
+                                }
                             }
                         }
                     }
@@ -824,7 +871,7 @@ private fun LocalWaveAppContent(
                     isFavorite = current != null && current.id in favoriteIds,
                     controller = vm.player,
                     doubleTapSeekSec = doubleTapSeekSec,
-                    onClose = { closePlayer() },
+                    onClose = closePlayer,
                     onToggleFavorite = {
                         current?.let { song ->
                             val wasLiked = song.id in favoriteIds
@@ -844,27 +891,8 @@ private fun LocalWaveAppContent(
                     artShape = artShape,
                     swipeArtwork = swipeArtwork,
                     expandProgress = { playerProgress.value },
-                    onPullDrag = { fraction ->
-                        playerScope.launch {
-                            playerProgress.snapTo(
-                                (1f - fraction).coerceIn(0f, 1f)
-                            )
-                        }
-                    },
-                    onPullRelease = { minimise ->
-                        if (minimise) {
-                            playerProgress.animateTo(
-                                0f,
-                                tween(300, easing = FastOutSlowInEasing)
-                            )
-                            showNowPlaying = false
-                        } else {
-                            playerProgress.animateTo(
-                                1f,
-                                tween(220, easing = FastOutSlowInEasing)
-                            )
-                        }
-                    }
+                    onPullDrag = onPlayerPullDrag,
+                    onPullRelease = onPlayerPullRelease
                 )
             }
         }

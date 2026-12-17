@@ -9,7 +9,11 @@ import com.localwave.player.util.artworkTargetBucket
 import com.localwave.player.util.blendArgb
 import com.localwave.player.util.contrastRatio
 import com.localwave.player.util.hslOf
+import com.localwave.player.util.GestureAxis
 import com.localwave.player.util.SwipeArtAction
+import com.localwave.player.util.gestureAxis
+import com.localwave.player.util.miniSwipeUpOpens
+import com.localwave.player.util.pullTravelFraction
 import com.localwave.player.util.shouldMinimisePull
 import com.localwave.player.util.swipeArtAction
 import com.localwave.player.util.withoutSong
@@ -175,15 +179,15 @@ class UtilsTest {
 
     @Test
     fun pullDownMinimiseThreshold() {
-        val threshold = 110f
+        val threshold = 72f
         // Small pull, slow release: snap back.
         assertFalse(shouldMinimisePull(40f, 0f, threshold))
-        assertFalse(shouldMinimisePull(109f, 300f, threshold))
+        assertFalse(shouldMinimisePull(71f, 300f, threshold))
         // Pulled past the threshold: minimise even with no fling.
-        assertTrue(shouldMinimisePull(110f, 0f, threshold))
+        assertTrue(shouldMinimisePull(72f, 0f, threshold))
         assertTrue(shouldMinimisePull(200f, -500f, threshold))
         // Shorter pull with a fast downward fling: minimise.
-        assertTrue(shouldMinimisePull(50f, 1500f, threshold))
+        assertTrue(shouldMinimisePull(30f, 900f, threshold))
         // Fast fling from almost no pull (e.g. scroll fling): no.
         assertFalse(shouldMinimisePull(10f, 3000f, threshold))
         // Upward fling never minimises by itself.
@@ -239,21 +243,21 @@ class UtilsTest {
 
     @Test
     fun swipeArtworkNextPrevious() {
-        val threshold = 90f
+        val threshold = 56f
         // Swipe left past threshold: next. Right: previous.
-        assertEquals(SwipeArtAction.NEXT, swipeArtAction(-90f, 0f, threshold))
+        assertEquals(SwipeArtAction.NEXT, swipeArtAction(-56f, 0f, threshold))
         assertEquals(SwipeArtAction.NEXT, swipeArtAction(-200f, 500f, threshold))
-        assertEquals(SwipeArtAction.PREVIOUS, swipeArtAction(90f, 0f, threshold))
+        assertEquals(SwipeArtAction.PREVIOUS, swipeArtAction(56f, 0f, threshold))
         assertEquals(SwipeArtAction.PREVIOUS, swipeArtAction(200f, -500f, threshold))
         // Short fast flings count.
-        assertEquals(SwipeArtAction.NEXT, swipeArtAction(-40f, -1500f, threshold))
-        assertEquals(SwipeArtAction.PREVIOUS, swipeArtAction(40f, 1500f, threshold))
+        assertEquals(SwipeArtAction.NEXT, swipeArtAction(-25f, -900f, threshold))
+        assertEquals(SwipeArtAction.PREVIOUS, swipeArtAction(25f, 900f, threshold))
         // Small slow swipes snap back.
-        assertEquals(SwipeArtAction.NONE, swipeArtAction(-40f, -300f, threshold))
-        assertEquals(SwipeArtAction.NONE, swipeArtAction(40f, 300f, threshold))
+        assertEquals(SwipeArtAction.NONE, swipeArtAction(-25f, -300f, threshold))
+        assertEquals(SwipeArtAction.NONE, swipeArtAction(25f, 300f, threshold))
         assertEquals(SwipeArtAction.NONE, swipeArtAction(0f, 0f, threshold))
         // Wrong-direction velocity does not trigger.
-        assertEquals(SwipeArtAction.NONE, swipeArtAction(-40f, 2000f, threshold))
+        assertEquals(SwipeArtAction.NONE, swipeArtAction(-25f, 2000f, threshold))
     }
 
     @Test
@@ -358,5 +362,47 @@ class UtilsTest {
             prevTranslation = playerTranslationFraction(p)
             prevAlpha = playerAlpha(p)
         }
+    }
+
+    @Test
+    fun gestureDirectionLock() {
+        val slop = 24f
+        // Below slop on both axes: not locked yet.
+        assertEquals(GestureAxis.NONE, gestureAxis(10f, 12f, slop))
+        assertEquals(GestureAxis.NONE, gestureAxis(0f, 0f, slop))
+        // Diagonal artwork swipe (sideways with vertical drift):
+        // horizontal owns it, so the cover moves and the song changes
+        // instead of the scrolling content stealing the touch.
+        assertEquals(GestureAxis.HORIZONTAL, gestureAxis(-80f, 45f, slop))
+        assertEquals(GestureAxis.HORIZONTAL, gestureAxis(70f, -60f, slop))
+        // Tie goes horizontal.
+        assertEquals(GestureAxis.HORIZONTAL, gestureAxis(-50f, 50f, slop))
+        // Mostly-vertical drag on the artwork: pull-down owns it.
+        assertEquals(GestureAxis.VERTICAL, gestureAxis(20f, 90f, slop))
+        assertEquals(GestureAxis.VERTICAL, gestureAxis(-30f, -80f, slop))
+        // Simulated swipe sequence: lock once, stays locked even if
+        // later movement drifts the other way (axis is only chosen
+        // while NONE in the detector; the pure rule agrees at lock).
+        var axis = GestureAxis.NONE
+        for ((dx, dy) in listOf(-8f to 5f, -30f to 18f, -75f to 40f)) {
+            if (axis == GestureAxis.NONE) axis = gestureAxis(dx, dy, slop)
+        }
+        assertEquals(GestureAxis.HORIZONTAL, axis)
+    }
+
+    @Test
+    fun miniSwipeUpAndPullFraction() {
+        val threshold = 36f
+        assertTrue(miniSwipeUpOpens(-36f, 0f, threshold))
+        assertTrue(miniSwipeUpOpens(-80f, 200f, threshold))
+        assertTrue(miniSwipeUpOpens(-15f, -900f, threshold))
+        assertFalse(miniSwipeUpOpens(-15f, -200f, threshold))
+        assertFalse(miniSwipeUpOpens(50f, -2000f, threshold))
+        assertFalse(miniSwipeUpOpens(0f, 0f, threshold))
+        // Sheet follows the finger: half the full travel = 0.5.
+        assertEquals(0f, pullTravelFraction(0f, 2000f), 0.001f)
+        assertEquals(0.5f, pullTravelFraction(940f, 2000f), 0.001f)
+        assertEquals(1f, pullTravelFraction(5000f, 2000f), 0.001f)
+        assertEquals(0f, pullTravelFraction(100f, 0f), 0.001f)
     }
 }

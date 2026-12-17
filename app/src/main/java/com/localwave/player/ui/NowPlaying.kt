@@ -19,7 +19,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -84,6 +85,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -106,6 +108,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -121,7 +124,11 @@ import com.localwave.player.playback.PlayerController
 import com.localwave.player.playback.PlayerUiState
 import com.localwave.player.util.formatDuration
 import com.localwave.player.util.loadSidecarLyrics
+import com.localwave.player.util.GestureAxis
 import com.localwave.player.util.SwipeArtAction
+import com.localwave.player.util.gestureAxis
+import com.localwave.player.util.miniSwipeUpOpens
+import com.localwave.player.util.pullTravelFraction
 import com.localwave.player.util.artScaleForExpand
 import com.localwave.player.util.artTransitionDirection
 import com.localwave.player.util.shouldMinimisePull
@@ -161,11 +168,36 @@ fun MiniPlayer(
         com.localwave.player.data.ArtShape.SQUARE
 ) {
     if (!state.hasTrack) return
+    val miniDensity = LocalDensity.current
+    val currentOnOpen by rememberUpdatedState(onOpen)
     Surface(
         tonalElevation = 6.dp,
         shadowElevation = 8.dp,
         color = dynamicContainerColor(MaterialTheme.colorScheme.surface, 0.45f),
-        modifier = Modifier.fillMaxWidth().clickable { onOpen() }
+        modifier = Modifier.fillMaxWidth()
+            .clickable { currentOnOpen() }
+            // Swipe up on the mini player also expands it (tap still
+            // works: a drag consumes the moves, cancelling the click).
+            .pointerInput(Unit) {
+                val thresholdPx = with(miniDensity) { 36.dp.toPx() }
+                var totalDy = 0f
+                val tracker = VelocityTracker()
+                detectVerticalDragGestures(
+                    onDragStart = { totalDy = 0f; tracker.resetTracking() },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        totalDy += dragAmount
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                    },
+                    onDragEnd = {
+                        val velocityY = tracker.calculateVelocity().y
+                        if (miniSwipeUpOpens(totalDy, velocityY, thresholdPx)) {
+                            currentOnOpen()
+                        }
+                    },
+                    onDragCancel = { totalDy = 0f }
+                )
+            }
     ) {
         Column {
             val progress = if (state.durationMs > 0) {
@@ -279,26 +311,37 @@ fun NowPlayingScreen(
     val duration = state.durationMs.coerceAtLeast(1L)
     val shownPosition = scrubbing?.let { (it * duration).toLong() } ?: state.positionMs
 
-    // Pull down anywhere to minimise (YouTube Music style): vertical
-    // drags are intercepted through nested scroll only while the
-    // content is scrolled to the top, the whole player follows the
-    // finger with damping, and releasing past the threshold (or with a
-    // downward fling) minimises to the mini player; a shorter pull
-    // snaps back. Interactive children keep their own gestures first:
-    // seek/volume sliders consume their drags, buttons and double-tap
-    // seek on the artwork are taps, so none of them fight the pull.
+    // Pull down anywhere to minimise (YouTube Music style) and swipe
+    // the artwork sideways for next/previous. Gesture robustness
+    // (1.5.6 fix): the artwork has ONE unified drag detector that
+    // locks onto the dominant axis and consumes the touch, so the
+    // scrolling content / nested-scroll pull can no longer steal a
+    // diagonal swipe before the horizontal detector starts (the
+    // cover simply never moved). Pull-down from elsewhere goes
+    // through nested scroll while the content is at the top. The
+    // sheet follows the finger roughly 1:1 and thresholds are
+    // modest, so an ordinary pull/swipe always registers.
+    // Interactive children keep their own gestures: sliders consume
+    // their drags, buttons and double-tap seek are taps.
     val scrollState = rememberScrollState()
     val density = LocalDensity.current
-    val pullThresholdPx = with(density) { 110.dp.toPx() }
+    val pullThresholdPx = with(density) { 72.dp.toPx() }
+    val artSwipeThresholdPx = with(density) { 56.dp.toPx() }
+    // Raw finger travel of the current pull, in px (undamped).
     val pullOffset = remember { Animatable(0f) }
     val pullScope = rememberCoroutineScope()
-    // Artwork swipe (left = next, right = previous). Direction-locked
-    // against pull-down: whichever gesture wins the touch slop first
-    // owns the drag, the other is ignored until release.
     val artSwipeOffset = remember { Animatable(0f) }
-    var artSwipeActive by remember { mutableStateOf(false) }
-    var artSwipeVelocity by remember { mutableFloatStateOf(0f) }
+    // True while the unified artwork drag owns the touch, so the
+    // nested-scroll pull does not also act on the same finger.
+    var artGestureActive by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
+    // Latest callbacks without recreating gesture machinery on every
+    // recomposition (the position tick recomposes this screen twice
+    // a second; recreating the nested-scroll connection that often
+    // could interrupt an ongoing pull).
+    val currentOnPullDrag by rememberUpdatedState(onPullDrag)
+    val currentOnPullRelease by rememberUpdatedState(onPullRelease)
+    val currentExpandProgress by rememberUpdatedState(expandProgress)
     // Direction the user just asked for (swipe / Next / Previous), so
     // the cover slides the right way even on a shuffle jump. It goes
     // stale quickly (see artTransitionDirection) in case no song
@@ -315,47 +358,50 @@ fun NowPlayingScreen(
     // Fully open again (snap-back finished, or a cancelled minimise):
     // the pull accumulator must not leak into the next pull.
     LaunchedEffect(Unit) {
-        androidx.compose.runtime.snapshotFlow { expandProgress() }.collect { progress ->
-            if (progress >= 0.999f && pullOffset.value > 0f) pullOffset.snapTo(0f)
-        }
+        androidx.compose.runtime.snapshotFlow { currentExpandProgress() }
+            .collect { progress ->
+                if (progress >= 0.999f && pullOffset.value > 0f &&
+                    !artGestureActive
+                ) {
+                    pullOffset.snapTo(0f)
+                }
+            }
     }
-    val pullConnection = remember(
-        onClose, scrollState, pullThresholdPx, screenHeightPx,
-        onPullDrag, onPullRelease
-    ) {
+    val pullConnection = remember(scrollState, pullThresholdPx, screenHeightPx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
-                if (artSwipeActive) return Offset.Zero
+                if (artGestureActive) return Offset.Zero
                 val pullingDown = available.y > 0f &&
                     (scrollState.value == 0 || pullOffset.value > 0f)
                 val pushingBack = available.y < 0f && pullOffset.value > 0f
                 if (!pullingDown && !pushingBack) return Offset.Zero
-                val next = (pullOffset.value + available.y * 0.55f).coerceAtLeast(0f)
+                val next = (pullOffset.value + available.y).coerceAtLeast(0f)
                 pullScope.launch { pullOffset.snapTo(next) }
                 // The app root morphs the player with the finger:
                 // progress drops as the pull grows.
-                if (screenHeightPx > 0f) onPullDrag(next / screenHeightPx)
+                currentOnPullDrag(pullTravelFraction(next, screenHeightPx))
                 return Offset(0f, available.y)
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (pullOffset.value <= 0f) return Velocity.Zero
+                if (pullOffset.value <= 0f || artGestureActive) {
+                    return Velocity.Zero
+                }
                 if (shouldMinimisePull(pullOffset.value, available.y, pullThresholdPx)) {
                     // Animate the rest of the way down to the mini
                     // player from wherever the finger left it.
-                    onPullRelease(true)
+                    currentOnPullRelease(true)
                 } else {
                     pullScope.launch {
                         pullOffset.animateTo(0f, tween(durationMillis = 220))
                     }
-                    onPullRelease(false)
+                    currentOnPullRelease(false)
                 }
                 return available
             }
         }
     }
-
     // Dynamic background: the shared vivid cover-art gradient used by
     // every screen (extracted once at the app root). With no cover art
     // the strength is zero and this is the plain theme background.
@@ -408,7 +454,7 @@ fun NowPlayingScreen(
                         // While the player expands/minimises the cover
                         // grows from / shrinks toward the mini-player
                         // thumbnail at the bottom.
-                        val artScale = artScaleForExpand(expandProgress())
+                        val artScale = artScaleForExpand(currentExpandProgress())
                         scaleX = artScale
                         scaleY = artScale
                         transformOrigin = TransformOrigin(0.5f, 1f)
@@ -440,88 +486,159 @@ fun NowPlayingScreen(
                         )
                         }
                     )
-                    .then(
-                        if (!swipeArtwork) Modifier
-                        else Modifier.pointerInput(swipeArtwork) {
-                            val thresholdPx = with(density) { 90.dp.toPx() }
-                            detectHorizontalDragGestures(
-                                onDragStart = {
-                                    // Pull-down already owns this drag.
-                                    artSwipeActive = pullOffset.value <= 0f
-                                    artSwipeVelocity = 0f
-                                },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    if (!artSwipeActive) return@detectHorizontalDragGestures
-                                    change.consume()
-                                    val dt = (change.uptimeMillis -
-                                        change.previousUptimeMillis)
-                                        .coerceAtLeast(1L)
-                                    artSwipeVelocity =
-                                        dragAmount / dt * 1000f
-                                    pullScope.launch {
-                                        artSwipeOffset.snapTo(
-                                            artSwipeOffset.value + dragAmount * 0.85f
-                                        )
-                                    }
-                                },
-                                onDragEnd = {
-                                    if (!artSwipeActive) return@detectHorizontalDragGestures
-                                    artSwipeActive = false
-                                    val action = swipeArtAction(
-                                        artSwipeOffset.value,
-                                        artSwipeVelocity,
-                                        thresholdPx
+                    // ONE unified drag detector for the artwork
+                    // (1.5.6): it locks onto the dominant axis and
+                    // consumes the touch, so neither the scrolling
+                    // content nor the nested-scroll pull can steal a
+                    // diagonal swipe before it starts. Horizontal =
+                    // next/previous (cover follows the finger 1:1),
+                    // vertical down = pull to minimise, driven here
+                    // directly. Always installed; the Settings toggle
+                    // only gates the horizontal song change, so
+                    // pull-down from the artwork always works.
+                    .pointerInput(
+                        swipeArtwork, artSwipeThresholdPx,
+                        pullThresholdPx, screenHeightPx
+                    ) {
+                        var axis = GestureAxis.NONE
+                        var start = Offset.Zero
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        val tracker = VelocityTracker()
+                        detectDragGestures(
+                            onDragStart = { offset ->
+                                axis = GestureAxis.NONE
+                                start = offset
+                                totalDx = 0f
+                                totalDy = 0f
+                                tracker.resetTracking()
+                                artGestureActive = true
+                            },
+                            onDrag = { change, _ ->
+                                change.consume()
+                                totalDx = change.position.x - start.x
+                                totalDy = change.position.y - start.y
+                                tracker.addPosition(
+                                    change.uptimeMillis, change.position
+                                )
+                                if (axis == GestureAxis.NONE) {
+                                    axis = gestureAxis(
+                                        totalDx, totalDy,
+                                        viewConfiguration.touchSlop
                                     )
-                                    pullScope.launch {
-                                        when (action) {
-                                            SwipeArtAction.NEXT -> {
-                                                haptics.performHapticFeedback(
-                                                    HapticFeedbackType.LongPress
-                                                )
-                                                markPending(1)
-                                                // Same route as Next button:
-                                                // queue/shuffle order and
-                                                // resume-on-next apply. The
-                                                // cover transition below
-                                                // slides the old cover out
-                                                // and the new one in while
-                                                // the finger offset eases
-                                                // back to centre — no snap.
-                                                controller.next()
-                                                artSwipeOffset.animateTo(
-                                                    0f,
-                                                    tween(320, easing = FastOutSlowInEasing)
-                                                )
-                                            }
-                                            SwipeArtAction.PREVIOUS -> {
-                                                haptics.performHapticFeedback(
-                                                    HapticFeedbackType.LongPress
-                                                )
-                                                markPending(-1)
-                                                controller.previousTrack()
-                                                artSwipeOffset.animateTo(
-                                                    0f,
-                                                    tween(320, easing = FastOutSlowInEasing)
-                                                )
-                                            }
-                                            SwipeArtAction.NONE ->
-                                                artSwipeOffset.animateTo(
-                                                    0f, tween(durationMillis = 200)
-                                                )
+                                }
+                                when (axis) {
+                                    GestureAxis.HORIZONTAL -> if (swipeArtwork) {
+                                        pullScope.launch {
+                                            artSwipeOffset.snapTo(totalDx)
                                         }
                                     }
-                                },
-                                onDragCancel = {
-                                    artSwipeActive = false
-                                    pullScope.launch {
-                                        artSwipeOffset.animateTo(
-                                            0f, tween(durationMillis = 200)
+                                    GestureAxis.VERTICAL -> {
+                                        val pull = totalDy.coerceAtLeast(0f)
+                                        pullScope.launch {
+                                            pullOffset.snapTo(pull)
+                                        }
+                                        currentOnPullDrag(
+                                            pullTravelFraction(
+                                                pull, screenHeightPx
+                                            )
                                         )
                                     }
+                                    GestureAxis.NONE -> Unit
                                 }
-                            )
-                        }
-                    )
+                            },
+                            onDragEnd = {
+                                artGestureActive = false
+                                val velocity = tracker.calculateVelocity()
+                                when (axis) {
+                                    GestureAxis.HORIZONTAL -> {
+                                        val action = if (!swipeArtwork) {
+                                            SwipeArtAction.NONE
+                                        } else {
+                                            swipeArtAction(
+                                                totalDx, velocity.x,
+                                                artSwipeThresholdPx
+                                            )
+                                        }
+                                        pullScope.launch {
+                                            when (action) {
+                                                SwipeArtAction.NEXT -> {
+                                                    haptics.performHapticFeedback(
+                                                        HapticFeedbackType.LongPress
+                                                    )
+                                                    markPending(1)
+                                                    // Same route as Next
+                                                    // button: queue/shuffle
+                                                    // order and
+                                                    // resume-on-next apply.
+                                                    controller.next()
+                                                    artSwipeOffset.animateTo(
+                                                        0f,
+                                                        tween(320, easing = FastOutSlowInEasing)
+                                                    )
+                                                }
+                                                SwipeArtAction.PREVIOUS -> {
+                                                    haptics.performHapticFeedback(
+                                                        HapticFeedbackType.LongPress
+                                                    )
+                                                    markPending(-1)
+                                                    controller.previousTrack()
+                                                    artSwipeOffset.animateTo(
+                                                        0f,
+                                                        tween(320, easing = FastOutSlowInEasing)
+                                                    )
+                                                }
+                                                SwipeArtAction.NONE ->
+                                                    artSwipeOffset.animateTo(
+                                                        0f, tween(durationMillis = 200)
+                                                    )
+                                            }
+                                        }
+                                    }
+                                    GestureAxis.VERTICAL -> {
+                                        val minimise = shouldMinimisePull(
+                                            pullOffset.value, velocity.y,
+                                            pullThresholdPx
+                                        )
+                                        if (!minimise) {
+                                            pullScope.launch {
+                                                pullOffset.animateTo(
+                                                    0f,
+                                                    tween(durationMillis = 220)
+                                                )
+                                            }
+                                        }
+                                        pullScope.launch {
+                                            currentOnPullRelease(minimise)
+                                        }
+                                    }
+                                    GestureAxis.NONE -> Unit
+                                }
+                                axis = GestureAxis.NONE
+                            },
+                            onDragCancel = {
+                                artGestureActive = false
+                                pullScope.launch {
+                                    artSwipeOffset.animateTo(
+                                        0f, tween(durationMillis = 200)
+                                    )
+                                }
+                                if (axis == GestureAxis.VERTICAL &&
+                                    pullOffset.value > 0f
+                                ) {
+                                    pullScope.launch {
+                                        pullOffset.animateTo(
+                                            0f, tween(durationMillis = 220)
+                                        )
+                                    }
+                                    pullScope.launch {
+                                        currentOnPullRelease(false)
+                                    }
+                                }
+                                axis = GestureAxis.NONE
+                            }
+                        )
+                    }
             ) {
                 // Smooth cover change: the outgoing cover slides/fades
                 // out the way the finger (or Next/Previous) went, the

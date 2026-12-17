@@ -273,7 +273,41 @@ fun dynamicGradientStops(
  */
 fun shouldMinimisePull(pullPx: Float, velocityYPxPerSec: Float, thresholdPx: Float): Boolean =
     pullPx >= thresholdPx ||
-        (pullPx >= thresholdPx * 0.35f && velocityYPxPerSec >= 1200f)
+        (pullPx >= thresholdPx * 0.3f && velocityYPxPerSec >= 700f)
+
+/** Which axis a drag on the artwork has locked onto. */
+enum class GestureAxis { NONE, HORIZONTAL, VERTICAL }
+
+/**
+ * Direction lock for the unified artwork drag: once the finger has
+ * travelled past [slopPx] on either axis, the dominant axis owns the
+ * whole gesture. Horizontal wins ties, so a mostly-sideways swipe
+ * with some vertical drift still changes song instead of being
+ * stolen by the scrolling player content (which previously consumed
+ * the touch before the horizontal detector could start, so the cover
+ * never moved at all).
+ */
+fun gestureAxis(totalDxPx: Float, totalDyPx: Float, slopPx: Float): GestureAxis {
+    val dx = kotlin.math.abs(totalDxPx)
+    val dy = kotlin.math.abs(totalDyPx)
+    if (maxOf(dx, dy) < slopPx) return GestureAxis.NONE
+    return if (dx >= dy) GestureAxis.HORIZONTAL else GestureAxis.VERTICAL
+}
+
+/**
+ * How far the player sheet has been pulled toward the mini player,
+ * as a fraction of its full travel (0 = fully open). The sheet is
+ * translated by 0.94 * screen height at progress 0, so dividing by
+ * that makes the sheet follow the finger roughly 1:1.
+ */
+fun pullTravelFraction(pullPx: Float, screenHeightPx: Float): Float =
+    if (screenHeightPx <= 0f) 0f
+    else (pullPx / (0.94f * screenHeightPx)).coerceIn(0f, 1f)
+
+/** Whether an upward swipe on the mini player should expand it. */
+fun miniSwipeUpOpens(totalDyPx: Float, velocityYPxPerSec: Float, thresholdPx: Float): Boolean =
+    totalDyPx <= -thresholdPx ||
+        (totalDyPx <= -thresholdPx * 0.3f && velocityYPxPerSec <= -700f)
 
 /** Where a song's cover should come from, in priority order. */
 enum class ArtworkSourceKind { EMBEDDED, ALBUM, NONE }
@@ -365,10 +399,10 @@ fun swipeArtAction(
     thresholdPx: Float
 ): SwipeArtAction = when {
     offsetPx <= -thresholdPx ||
-        (offsetPx <= -thresholdPx * 0.35f && velocityXPxPerSec <= -1200f) ->
+        (offsetPx <= -thresholdPx * 0.3f && velocityXPxPerSec <= -700f) ->
         SwipeArtAction.NEXT
     offsetPx >= thresholdPx ||
-        (offsetPx >= thresholdPx * 0.35f && velocityXPxPerSec >= 1200f) ->
+        (offsetPx >= thresholdPx * 0.3f && velocityXPxPerSec >= 700f) ->
         SwipeArtAction.PREVIOUS
     else -> SwipeArtAction.NONE
 }
