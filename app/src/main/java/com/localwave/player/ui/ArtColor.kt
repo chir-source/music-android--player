@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import com.localwave.player.data.SongArtworkLoader
+import com.localwave.player.util.BACKGROUND_TRANSITION_MS
 import com.localwave.player.util.artColorTarget
 import com.localwave.player.util.blendGradientStops
 import com.localwave.player.util.blendArgb
@@ -184,7 +185,9 @@ fun rememberArtColor(
             fallback = fallback.toArgb()
         )
     )
-    // Crossfade directly old -> new in Oklab over 420ms. The previous
+    // Crossfade directly old -> new in Oklab over
+    // BACKGROUND_TRANSITION_MS (1s, unified with the gradient stops
+    // and tint strength in 1.6.4). The previous
     // animateColorAsState lerped in sRGB for 600ms, passing through
     // muddy unrelated hues (olive->brown->magenta) that the vivid
     // gradient then amplified — the background flicker in Sathi's
@@ -200,7 +203,7 @@ fun rememberArtColor(
         fraction.snapTo(0f)
         fraction.animateTo(
             1f,
-            tween(durationMillis = 700, easing = FastOutSlowInEasing)
+            tween(durationMillis = BACKGROUND_TRANSITION_MS, easing = FastOutSlowInEasing)
         )
         shownColour = target.toArgb()
     }
@@ -235,7 +238,7 @@ fun rememberAnimatedGradientStops(targetStops: List<Int>): List<Int> {
         fraction.snapTo(0f)
         fraction.animateTo(
             1f,
-            tween(durationMillis = 700, easing = FastOutSlowInEasing)
+            tween(durationMillis = BACKGROUND_TRANSITION_MS, easing = FastOutSlowInEasing)
         )
         shownStops = targetStops
     }
@@ -299,7 +302,7 @@ internal fun extractArtColor(bitmap: Bitmap): Int? {
         // Saturation is squared so a smaller vivid area beats a large
         // dull one; near-black and near-white buckets stay penalised.
         val lightnessFit = 1.0 - kotlin.math.abs(value - 0.55f)
-        val score = count * (0.25 + saturation * 0.9) *
+        val score = count * (0.08 + saturation * saturation * 2.2) *
             max(0.10, lightnessFit.toDouble())
         if (score > bestScore) {
             bestScore = score

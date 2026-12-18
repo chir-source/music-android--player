@@ -239,6 +239,18 @@ fun contrastRatio(first: Int, second: Int): Double {
 }
 
 /**
+ * One shared duration for EVERY dynamic-background blend (1.6.4,
+ * Sathi's request): gradient stops, the extracted-colour crossfade
+ * and the tint strength all run exactly this long, starting
+ * together, so no part of the background (player, lists, tinted
+ * surfaces) changes ahead of or behind another — separate durations
+ * read as flashing colour blocks. The vivid stops themselves are
+ * the 1.6.2 values Sathi preferred; 1.6.3's toned-down saturation
+ * is reverted.
+ */
+const val BACKGROUND_TRANSITION_MS = 1000
+
+/**
  * One vivid stop of the dynamic background, derived from the cover-art
  * colour's hue. In 1.5.2 the art colour was merely blended 20-38% into
  * the theme background, which washed it out to a pale mauve in light
@@ -255,10 +267,10 @@ fun contrastRatio(first: Int, second: Int): Double {
 fun vividArtStop(art: Int, darkBackground: Boolean, stop: Int): Int {
     val (hue, saturation, _) = hslOf(art)
     return if (darkBackground) {
-        val s = saturation.coerceIn(0.35f, 0.60f)
+        val s = maxOf(saturation, 0.75f)
         var lightness = when (stop) {
-            0 -> 0.30f
-            1 -> 0.18f
+            0 -> 0.34f
+            1 -> 0.20f
             else -> 0.09f
         }
         val maxLuminance = when (stop) {
@@ -273,10 +285,10 @@ fun vividArtStop(art: Int, darkBackground: Boolean, stop: Int): Int {
         }
         colour
     } else {
-        val s = saturation.coerceIn(0.30f, 0.50f)
+        val s = maxOf(saturation, 0.70f)
         var lightness = when (stop) {
-            0 -> 0.74f
-            1 -> 0.86f
+            0 -> 0.68f
+            1 -> 0.84f
             else -> 0.94f
         }
         val minLuminance = when (stop) {
@@ -1162,3 +1174,75 @@ fun canSwipeRemoveQueueRow(index: Int, currentIndex: Int, queueSize: Int): Boole
  */
 fun queueEntryKey(entryId: Long, songId: Long, index: Int): String =
     if (entryId != 0L) "q-entry-$entryId" else "q-legacy-$songId-$index"
+
+/**
+ * Queue sections (1.6.4, professional queue model like YouTube
+ * Music / Spotify): the playing song is pinned in its own
+ * "Now playing" section and is never draggable or removable;
+ * only "Next up" (the entries after it, in playback order) can be
+ * reordered; entries before it are "Played earlier". This removes
+ * the whole class of faults from dragging the now-playing row out
+ * of its top-anchored slot, which ghosted/jumped in 1.6.0-1.6.3.
+ */
+fun queueNextUpIndices(queueSize: Int, currentIndex: Int): List<Int> =
+    if (currentIndex !in 0 until queueSize) emptyList()
+    else (currentIndex + 1 until queueSize).toList()
+
+/** Entries before the playing song ("Played earlier" section). */
+fun queueEarlierIndices(queueSize: Int, currentIndex: Int): List<Int> =
+    if (currentIndex !in 0 until queueSize) emptyList()
+    else (0 until currentIndex).toList()
+
+/**
+ * Full queue order after the Next-up section was reordered to
+ * [nextOrder] (original indices): earlier entries and the playing
+ * song keep their places. Falls back to the identity order if
+ * [nextOrder] is not exactly the next-up set, so a stale drag can
+ * never drop or duplicate a queue entry.
+ */
+fun fullQueueOrderAfterNextReorder(
+    queueSize: Int, currentIndex: Int, nextOrder: List<Int>
+): List<Int> {
+    val identity = (0 until queueSize).toList()
+    if (currentIndex !in 0 until queueSize) return identity
+    val expected = queueNextUpIndices(queueSize, currentIndex)
+    if (nextOrder.size != expected.size ||
+        nextOrder.toSet() != expected.toSet()
+    ) return identity
+    return queueEarlierIndices(queueSize, currentIndex) +
+        currentIndex + nextOrder
+}
+
+/**
+ * Target index for "Play next" on the queue entry at [from]:
+ * the entry must land immediately after the playing song.
+ * Moving an earlier entry to currentIndex does that (the playing
+ * song shifts one place earlier); moving a later entry to
+ * currentIndex + 1 does. The playing song itself stays put.
+ */
+fun playNextTargetIndex(from: Int, currentIndex: Int): Int = when {
+    from == currentIndex -> currentIndex
+    from < currentIndex -> currentIndex
+    else -> currentIndex + 1
+}
+
+/**
+ * Edge auto-scroll speed (px/s, signed) while drag-reordering the
+ * queue: 0 away from the edges, ramping to [maxSpeedPxPerSec]
+ * as the finger reaches the top/bottom [edgePx] of the viewport.
+ * Negative scrolls up (toward earlier next-up songs).
+ */
+fun queueEdgeScrollSpeedPxPerSec(
+    fingerY: Float, viewportHeightPx: Float,
+    edgePx: Float, maxSpeedPxPerSec: Float
+): Float {
+    if (viewportHeightPx <= 0f || edgePx <= 0f) return 0f
+    return when {
+        fingerY < edgePx ->
+            -maxSpeedPxPerSec * (1f - fingerY.coerceAtLeast(0f) / edgePx)
+        fingerY > viewportHeightPx - edgePx ->
+            maxSpeedPxPerSec *
+                (1f - (viewportHeightPx - fingerY).coerceAtLeast(0f) / edgePx)
+        else -> 0f
+    }
+}

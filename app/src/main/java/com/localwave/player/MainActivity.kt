@@ -241,7 +241,9 @@ private fun LocalWaveApp(
     LaunchedEffect(artColor, hasArt) { if (hasArt) lastArtColor = artColor }
     val strength by animateFloatAsState(
         targetValue = if (hasArt) 1f else 0f,
-        animationSpec = tween(durationMillis = 700),
+        animationSpec = tween(
+            durationMillis = com.localwave.player.util.BACKGROUND_TRANSITION_MS
+        ),
         label = "dynamicArtStrength"
     )
     // Prefetch adjacent queue covers (player + list buckets) and

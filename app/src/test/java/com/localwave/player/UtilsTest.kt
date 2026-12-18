@@ -15,6 +15,12 @@ import com.localwave.player.util.uniquePlaylistName
 import com.localwave.player.util.canSwipeRemoveQueueRow
 import com.localwave.player.util.queueEntryKey
 import com.localwave.player.util.queueDragCrossing
+import com.localwave.player.util.BACKGROUND_TRANSITION_MS
+import com.localwave.player.util.queueNextUpIndices
+import com.localwave.player.util.queueEarlierIndices
+import com.localwave.player.util.fullQueueOrderAfterNextReorder
+import com.localwave.player.util.playNextTargetIndex
+import com.localwave.player.util.queueEdgeScrollSpeedPxPerSec
 import com.localwave.player.util.combinedVolumeFactor
 import com.localwave.player.util.crossfadeVolumeFactor
 import com.localwave.player.util.currentLyricIndex
@@ -855,6 +861,58 @@ class UtilsTest {
         // The old 94%-width cover DID peek at rest (regression).
         assertTrue(
             pagerNeighbourVisibleAtRest(viewport, viewport * 0.94f, gap)
+        )
+    }
+
+    @Test
+    fun backgroundTransitionIsOneSecondAndQueueSections() {
+        // 1.6.4: every background blend runs exactly 1s together.
+        assertEquals(1000, BACKGROUND_TRANSITION_MS)
+        // Vivid 1.6.2 stops restored: a muted art colour still
+        // gets saturation boosted to at least 0.75 (dark) /
+        // 0.70 (light), never capped at 1.6.3's 0.60/0.50.
+        val muted = 0xFF808080.toInt()
+        assertTrue(hslOf(vividArtStop(muted, true, 0))[1] >= 0.74f)
+        assertTrue(hslOf(vividArtStop(muted, false, 0))[1] >= 0.69f)
+        // Queue sections: now playing pinned, next up after it,
+        // played earlier before it.
+        assertEquals(listOf(3, 4, 5), queueNextUpIndices(6, 2))
+        assertEquals(listOf(0, 1), queueEarlierIndices(6, 2))
+        assertEquals(emptyList<Int>(), queueNextUpIndices(6, 5))
+        assertEquals(emptyList<Int>(), queueEarlierIndices(6, 0))
+        assertEquals(emptyList<Int>(), queueNextUpIndices(0, -1))
+        // Committing a Next-up reorder keeps earlier + current
+        // in place; a stale/invalid order falls back to identity
+        // so no entry is dropped or duplicated.
+        assertEquals(
+            listOf(0, 1, 2, 5, 3, 4),
+            fullQueueOrderAfterNextReorder(6, 2, listOf(5, 3, 4))
+        )
+        assertEquals(
+            listOf(0, 1, 2, 3, 4, 5),
+            fullQueueOrderAfterNextReorder(6, 2, listOf(3, 3, 4))
+        )
+        assertEquals(
+            listOf(0, 1, 2, 3, 4, 5),
+            fullQueueOrderAfterNextReorder(6, 2, listOf(3, 4))
+        )
+        // Play next lands immediately after the playing song
+        // from either side; the playing song itself stays.
+        assertEquals(3, playNextTargetIndex(5, 2))
+        assertEquals(2, playNextTargetIndex(0, 2))
+        assertEquals(2, playNextTargetIndex(2, 2))
+        // Edge auto-scroll: still in the middle, ramps at edges.
+        assertEquals(
+            0f, queueEdgeScrollSpeedPxPerSec(500f, 1000f, 100f, 800f)
+        )
+        assertTrue(
+            queueEdgeScrollSpeedPxPerSec(0f, 1000f, 100f, 800f) < -700f
+        )
+        assertTrue(
+            queueEdgeScrollSpeedPxPerSec(1000f, 1000f, 100f, 800f) > 700f
+        )
+        assertEquals(
+            0f, queueEdgeScrollSpeedPxPerSec(0f, 0f, 100f, 800f)
         )
     }
 
