@@ -32,6 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -66,6 +67,8 @@ import androidx.compose.material.icons.filled.PlaylistRemove
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -116,6 +119,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -156,6 +160,7 @@ import com.localwave.player.util.PLAYLIST_KEY_RECENT
 import com.localwave.player.util.movePlaylistEntry
 import com.localwave.player.util.playlistEntryOrder
 import com.localwave.player.util.playlistRowHeightDp
+import com.localwave.player.util.albumGridColumns
 import com.localwave.player.util.queueDragCrossing
 import com.localwave.player.util.queueEdgeScrollSpeedPxPerSec
 import com.localwave.player.util.selectionKey
@@ -871,36 +876,78 @@ fun AlbumsScreen(
         EmptyState("No albums", "Albums from your music files will appear here.")
         return
     }
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(150.dp),
-        contentPadding = PaddingValues(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = Modifier.fillMaxSize()
-    ) {
-        items(albums, key = { "${it.id}-${it.name}" }) { album ->
-            Column(Modifier.clickable { onOpen(album) }) {
-                Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
-                    AlbumArt(album.artwork, 400.dp, corner = 14.dp, fill = true)
-                    if (onAddToPlaylist != null) {
-                        GroupOverflowMenu(
-                            contentDescription = "Album options",
-                            onAddToPlaylist = { onAddToPlaylist(album) },
-                            compact = true,
-                            modifier = Modifier.align(Alignment.TopEnd)
-                                .padding(2.dp)
-                        )
+    // True grid by default (1.6.8): fixed 2 columns portrait,
+    // 3 on wide/landscape, square thumbnails; toggle for list.
+    var gridView by rememberSaveable { mutableStateOf(true) }
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("${albums.size} albums",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold)
+            IconButton(onClick = { gridView = !gridView }) {
+                Icon(
+                    if (gridView) Icons.AutoMirrored.Filled.ViewList
+                    else Icons.Filled.GridView,
+                    contentDescription = if (gridView) "List view" else "Grid view"
+                )
+            }
+        }
+        if (gridView) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(albumGridColumns(maxWidth.value)),
+                    contentPadding = PaddingValues(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(albums, key = { "${it.id}-${it.name}" }) { album ->
+                        Column(Modifier.clickable { onOpen(album) }) {
+                            Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+                                AlbumArt(album.artwork, 400.dp, corner = 14.dp, fill = true)
+                                if (onAddToPlaylist != null) {
+                                    GroupOverflowMenu(
+                                        contentDescription = "Album options",
+                                        onAddToPlaylist = { onAddToPlaylist(album) },
+                                        compact = true,
+                                        modifier = Modifier.align(Alignment.TopEnd).padding(2.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(album.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold)
+                            Text("${album.artist} • ${album.songs.size} songs",
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
-                Spacer(Modifier.height(6.dp))
-                Text(album.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "${album.artist} • ${album.songs.size} songs",
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            }
+        } else {
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(albums, key = { "${it.id}-${it.name}" }) { album ->
+                    ListItem(
+                        modifier = Modifier.clickable { onOpen(album) },
+                        headlineContent = { Text(album.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = { Text("${album.artist} • ${album.songs.size} songs", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        leadingContent = { AlbumArt(album.artwork, 56.dp, corner = 8.dp) },
+                        trailingContent = {
+                            if (onAddToPlaylist != null) {
+                                GroupOverflowMenu(
+                                    contentDescription = "Album options",
+                                    onAddToPlaylist = { onAddToPlaylist(album) }
+                                )
+                            }
+                        }
+                    )
+                }
             }
         }
     }
@@ -1271,47 +1318,39 @@ fun PlaylistsScreen(
     var deleteTarget by remember { mutableStateOf<PlaylistUi?>(null) }
 
     Column(Modifier.fillMaxSize()) {
+        // Narrow header (1.6.8): New / Import / Export one compact
+        // line, count inline in hint, no description paragraph.
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("${playlists.size} playlists", style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold)
-            Button(onClick = { showCreate = true }) {
-                Icon(Icons.Filled.Add, contentDescription = null)
-                Spacer(Modifier.width(4.dp)); Text("New playlist")
+            Button(
+                onClick = { showCreate = true },
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(3.dp))
+                Text("New", maxLines = 1, style = MaterialTheme.typography.labelMedium)
             }
-        }
-        // Import / export as clearly labelled buttons (1.6.2): export
-        // used to hide in each playlist's ⋮ menu, where it was hard
-        // to find, and import did not exist.
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
             PlaylistImportButton(
                 librarySongs = librarySongs,
                 existingPlaylistNames = playlists.map { it.name },
                 onImportPlaylist = onImportPlaylist,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
+                compact = true
             )
             OutlinedButton(
                 onClick = { showExportChooser = true },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
             ) {
-                Icon(Icons.Filled.Share, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text("Export playlist", maxLines = 1)
+                Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(3.dp))
+                Text("Export", maxLines = 1, style = MaterialTheme.typography.labelMedium)
             }
         }
-        Text(
-            "Import or export playlists as .m3u files. " +
-                "Import creates a new playlist from songs already on this phone.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
-        )
         // Unified, reorderable list (1.6.6): Liked / Most played /
         // Recently played are no longer pinned above user
         // playlists. Every entry moves by long-press drag (or
@@ -1320,7 +1359,7 @@ fun PlaylistsScreen(
         // the dragged row renders once, in place, opaque and
         // elevated, others slide aside (the proven queue model).
         Text(
-            "Hold and drag to rearrange playlists",
+            "${playlists.size} playlists \u2022 Hold and drag to rearrange",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(

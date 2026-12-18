@@ -1385,3 +1385,6 @@ fun movePlaylistEntry(
  */
 fun playlistRowHeightDp(fontScale: Float): Float =
     88f * fontScale.coerceIn(1f, 1.35f)
+
+/** Album grid columns (1.6.8): fixed 2 portrait, 3 wide. */
+fun albumGridColumns(widthDp: Float): Int = if (widthDp >= 600f) 3 else 2

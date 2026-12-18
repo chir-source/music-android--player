@@ -35,6 +35,7 @@ import com.localwave.player.util.movePlaylistEntry
 import com.localwave.player.util.parsePlaylistEntryOrder
 import com.localwave.player.util.playlistEntryOrder
 import com.localwave.player.util.playlistRowHeightDp
+import com.localwave.player.util.albumGridColumns
 import com.localwave.player.util.serializePlaylistEntryOrder
 import com.localwave.player.util.userPlaylistIdFromKey
 import com.localwave.player.util.userPlaylistKey
@@ -1080,4 +1081,12 @@ class UtilsTest {
         assertEquals(118.8f, playlistRowHeightDp(1.5f), 0.01f)
     }
 
+
+    @Test
+    fun albumGridColumnsPortraitAndWide() {
+        assertEquals(2, albumGridColumns(360f))
+        assertEquals(2, albumGridColumns(599f))
+        assertEquals(3, albumGridColumns(600f))
+        assertEquals(3, albumGridColumns(900f))
+    }
 }
