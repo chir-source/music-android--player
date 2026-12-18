@@ -14,8 +14,7 @@ import com.localwave.player.util.playlistNameFromFileName
 import com.localwave.player.util.uniquePlaylistName
 import com.localwave.player.util.canSwipeRemoveQueueRow
 import com.localwave.player.util.queueEntryKey
-import com.localwave.player.util.queueDragTargetPos
-import com.localwave.player.util.queueRowShiftPx
+import com.localwave.player.util.queueDragCrossing
 import com.localwave.player.util.combinedVolumeFactor
 import com.localwave.player.util.crossfadeVolumeFactor
 import com.localwave.player.util.currentLyricIndex
@@ -28,10 +27,6 @@ import com.localwave.player.util.pagerCoverLeftPx
 import com.localwave.player.util.pagerNeighbourVisibleAtRest
 import com.localwave.player.util.recentlyPlayedIds
 import com.localwave.player.util.sleepFadeFactor
-import com.localwave.player.ui.queueDragOffsetClampedPx
-import com.localwave.player.ui.queueDragOverlayTopPx
-import com.localwave.player.ui.queueDragSettleOffsetPx
-import com.localwave.player.ui.queuePlaceholderTopPx
 import com.localwave.player.util.ArtworkSourceKind
 import com.localwave.player.util.artColorTarget
 import com.localwave.player.util.artworkCacheKey
@@ -173,7 +168,7 @@ class UtilsTest {
         val lightRed = (light[0] ushr 16) and 0xFF
         val lightGreen = (light[0] ushr 8) and 0xFF
         assertTrue("light top stop should be clearly coloured",
-            lightRed > 220 && lightRed - lightGreen > 70)
+            lightRed > 210 && lightRed - lightGreen > 50)
         // Half strength fades halfway toward the theme base (no-art fade).
         assertEquals(blendArgb(darkBase, vividArtStop(art, true, 0), 0.5f),
             dynamicGradientStops(darkBase, art, true, strength = 0.5f)[0])
@@ -702,16 +697,14 @@ class UtilsTest {
         assertFalse(queueEntryKey(0L, 42L, 3) == queueEntryKey(0L, 42L, 4))
         // Drag-reorder target/shift (1.6.1): list not mutated
         // mid-drag; rows between from and target shift one row.
-        assertEquals(0, queueDragTargetPos(0, 30f, 100f, 10))
-        assertEquals(1, queueDragTargetPos(0, 60f, 100f, 10))
-        assertEquals(3, queueDragTargetPos(0, 260f, 100f, 10))
-        assertEquals(9, queueDragTargetPos(0, 5000f, 100f, 10))
-        assertEquals(0, queueDragTargetPos(2, -5000f, 100f, 10))
-        assertEquals(-100, queueRowShiftPx(1, 0, 3, 100f))
-        assertEquals(-100, queueRowShiftPx(3, 0, 3, 100f))
-        assertEquals(0, queueRowShiftPx(4, 0, 3, 100f))
-        assertEquals(100, queueRowShiftPx(1, 3, 1, 100f))
-        assertEquals(0, queueRowShiftPx(0, 3, 1, 100f))
+        // Live crossing: midpoint swaps, residual stays under finger.
+        assertEquals(0 to 30f, queueDragCrossing(0, 30f, 100f, 10))
+        assertEquals(1 to -40f, queueDragCrossing(0, 60f, 100f, 10))
+        assertEquals(3 to -40f, queueDragCrossing(0, 260f, 100f, 10))
+        assertEquals(9 to 50f, queueDragCrossing(0, 5000f, 100f, 10))
+        assertEquals(0 to -50f, queueDragCrossing(2, -5000f, 100f, 10))
+        assertEquals(1 to 40f, queueDragCrossing(2, -60f, 100f, 10))
+        assertEquals(0 to 0f, queueDragCrossing(0, 10f, 0f, 10))
     }
 
     @Test
@@ -865,23 +858,4 @@ class UtilsTest {
         )
     }
 
-    @Test
-    fun queueDragOverlayGeometry() {
-        // Dragging now-playing (pos 0) down from the top anchor:
-        // offset clamps at both ends of the queue.
-        assertEquals(0f, queueDragOffsetClampedPx(0, -500f, 100f, 10), 0.01f)
-        assertEquals(300f, queueDragOffsetClampedPx(0, 300f, 100f, 10), 0.01f)
-        assertEquals(900f, queueDragOffsetClampedPx(0, 5000f, 100f, 10), 0.01f)
-        assertEquals(-200f, queueDragOffsetClampedPx(2, -500f, 100f, 10), 0.01f)
-        // Overlay follows finger from captured start top.
-        assertEquals(250, queueDragOverlayTopPx(100, 150f))
-        // Placeholder lands exactly on the target slot.
-        assertEquals(400, queuePlaceholderTopPx(100, 0, 3, 100f))
-        assertEquals(300f, queueDragSettleOffsetPx(0, 3, 100f), 0.01f)
-        assertEquals(-200f, queueDragSettleOffsetPx(3, 1, 100f), 0.01f)
-        // Nav labels shrink on narrow screens so 6 tabs fit.
-        assertEquals(11f, navLabelFontSp(430f), 0.01f)
-        assertEquals(10f, navLabelFontSp(360f), 0.01f)
-        assertEquals(9f, navLabelFontSp(320f), 0.01f)
-    }
 }

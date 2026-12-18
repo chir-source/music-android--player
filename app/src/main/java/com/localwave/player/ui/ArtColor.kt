@@ -92,12 +92,13 @@ fun dynamicContainerColor(base: Color, fraction: Float = 0.30f): Color {
     val art = LocalDynamicArt.current
     if (art.strength <= 0f) return base
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    // Align with the animated background's middle stop (1.6.3) so
+    // tinted surfaces and the background change together instead of
+    // at different rates/hues, which read as flashing blocks.
+    val target = art.stops.getOrNull(1)
+        ?: com.localwave.player.util.vividArtStop(art.color.toArgb(), dark, 1)
     return Color(
-        blendArgb(
-            base.toArgb(),
-            com.localwave.player.util.vividArtStop(art.color.toArgb(), dark, 1),
-            fraction * art.strength
-        )
+        blendArgb(base.toArgb(), target, fraction * art.strength)
     )
 }
 
@@ -199,7 +200,7 @@ fun rememberArtColor(
         fraction.snapTo(0f)
         fraction.animateTo(
             1f,
-            tween(durationMillis = 420, easing = FastOutSlowInEasing)
+            tween(durationMillis = 700, easing = FastOutSlowInEasing)
         )
         shownColour = target.toArgb()
     }
@@ -234,7 +235,7 @@ fun rememberAnimatedGradientStops(targetStops: List<Int>): List<Int> {
         fraction.snapTo(0f)
         fraction.animateTo(
             1f,
-            tween(durationMillis = 550, easing = FastOutSlowInEasing)
+            tween(durationMillis = 700, easing = FastOutSlowInEasing)
         )
         shownStops = targetStops
     }
@@ -298,7 +299,7 @@ internal fun extractArtColor(bitmap: Bitmap): Int? {
         // Saturation is squared so a smaller vivid area beats a large
         // dull one; near-black and near-white buckets stay penalised.
         val lightnessFit = 1.0 - kotlin.math.abs(value - 0.55f)
-        val score = count * (0.08 + saturation * saturation * 2.2) *
+        val score = count * (0.25 + saturation * 0.9) *
             max(0.10, lightnessFit.toDouble())
         if (score > bestScore) {
             bestScore = score

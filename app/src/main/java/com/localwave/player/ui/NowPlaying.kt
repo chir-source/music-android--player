@@ -6,7 +6,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.animateIntOffsetAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -73,7 +72,6 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
@@ -96,7 +94,6 @@ import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.key
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -133,9 +130,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import kotlin.math.roundToInt
 import androidx.media3.common.Player
 import com.localwave.player.data.Song
 import com.localwave.player.playback.PlayerController
@@ -163,9 +158,7 @@ import com.localwave.player.util.queueEntryKey
 import com.localwave.player.util.currentLyricIndex
 import com.localwave.player.util.lyricsAreSynced
 import com.localwave.player.util.shouldAutoScrollQueue
-import com.localwave.player.util.movedOrder
-import com.localwave.player.util.queueDragTargetPos
-import com.localwave.player.util.queueRowShiftPx
+import com.localwave.player.util.queueDragCrossing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -1511,50 +1504,7 @@ private fun PagerArtwork(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Queue drag geometry (pure, unit-testable)
-// ---------------------------------------------------------------------------
-
-/** Drag offset clamped so the dragged row cannot pass the first or
- *  last slot (the target slot was already clamped; the row itself
- *  could overshoot past the ends and leave its placeholder). */
-internal fun queueDragOffsetClampedPx(
-    fromPos: Int,
-    dragOffsetYPx: Float,
-    rowHeightPx: Float,
-    queueSize: Int
-): Float {
-    if (fromPos !in 0 until queueSize || rowHeightPx <= 0f) return 0f
-    return dragOffsetYPx.coerceIn(
-        -fromPos * rowHeightPx,
-        (queueSize - 1 - fromPos) * rowHeightPx
-    )
-}
-
-/** Top of the dragged-row overlay in list-viewport coordinates. */
-internal fun queueDragOverlayTopPx(
-    startTopPx: Int,
-    dragOffsetYPx: Float
-): Int = startTopPx + dragOffsetYPx.roundToInt()
-
-/** Top of the landing placeholder for target slot [targetPos]. */
-internal fun queuePlaceholderTopPx(
-    startTopPx: Int,
-    fromPos: Int,
-    targetPos: Int,
-    rowHeightPx: Float
-): Int = startTopPx + ((targetPos - fromPos) * rowHeightPx).roundToInt()
-
-/** Drag offset at which the dragged row exactly fills [targetPos];
- *  the release settle animates to this before committing. */
-internal fun queueDragSettleOffsetPx(
-    fromPos: Int,
-    targetPos: Int,
-    rowHeightPx: Float
-): Float = (targetPos - fromPos) * rowHeightPx
-
-/** One queue row's content, shared by the list row and the dragged
- *  overlay so the two can never diverge. No ✕ button (1.6.2,
+/** One queue row's content, rendered once, in place (1.6.3). No ✕ button (1.6.2,
  *  Sathi's request): swipe sideways removes with Undo, and the row
  *  carries only the drag handle — the old ✕ next to the handle,
  *  plus the swipe background's ✕ showing through, read as double
@@ -1580,7 +1530,9 @@ private fun QueueRowContent(
                 // onSurface in both states (1.6.2): the old
                 // primary-colour title clashed with the dynamic
                 // gradient hue and could lose contrast on it.
-                color = MaterialTheme.colorScheme.onSurface
+                color = if (isCurrent)
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                else MaterialTheme.colorScheme.onSurface
             )
             Text(
                 if (isCurrent) "Now playing \u2022 " + item.artist
@@ -1588,7 +1540,9 @@ private fun QueueRowContent(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (isCurrent)
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         Spacer(Modifier.width(8.dp))
@@ -1601,7 +1555,9 @@ private fun QueueRowContent(
             Icon(
                 Icons.Filled.DragHandle,
                 contentDescription = "Hold and drag to rearrange",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                tint = if (isCurrent)
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
@@ -1611,23 +1567,30 @@ private fun QueueRowContent(
 // Queue
 // ---------------------------------------------------------------------------
 
+/**
+ * Play queue (1.6.3, simpler robust model after three ghosting
+ * attempts): ONE LazyColumn on a solid theme surface. The dragged
+ * row is rendered once, in place, translated by graphicsLayer;
+ * crossing a neighbour's midpoint moves it in the local order
+ * immediately (standard reorderable pattern) and the other rows
+ * slide aside via animateItem placement. No overlay copy, no
+ * placeholder copy, no transparent rows, no manual row shifts —
+ * those produced the duplicate/ghost rows in Sathi's videos.
+ * The queue background is the solid theme surface (header, list
+ * and rows identical), not the vivid dynamic gradient: the
+ * gradient plus transparent rows read as mismatched colour
+ * blocks. The player keeps its dynamic background.
+ */
 @Composable
 fun QueueScreen(
     state: PlayerUiState,
     controller: PlayerController,
     onBack: () -> Unit
 ) {
-    // One consistent background (1.6.2): header and list both sit
-    // directly on the app-root dynamic gradient — the same brush
-    // the player paints — and rows are transparent over it. The
-    // bright-yellow-header / pink-list split in Sathi's video was
-    // NOT two backgrounds: every row's SwipeToDismissBox
-    // backgroundContent (errorContainer pink + ✕) showed through
-    // the transparent row surface at rest. That background is now
-    // alpha-gated to actual swipe offset (see below), so the whole
-    // queue is one gradient, header through list, matching the
-    // player with no hue block at the transition.
-    Column(Modifier.fillMaxSize()) {
+    Column(
+        Modifier.fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface)
+    ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -1648,19 +1611,14 @@ fun QueueScreen(
                 )
                 Text(
                     "${state.queue.size} songs" +
-                        if (state.shuffle) " • shuffle on" else "",
+                        if (state.shuffle) " \u2022 shuffle on" else "",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             if (state.queue.size > 1) {
                 TextButton(
-                    onClick = { controller.clearQueueKeepingCurrent() },
-                    // onSurface, not primary: primary on the vivid
-                    // gradient top stop clashed / lost contrast.
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = MaterialTheme.colorScheme.onSurface
-                    )
+                    onClick = { controller.clearQueueKeepingCurrent() }
                 ) {
                     Text("Clear queue")
                 }
@@ -1670,67 +1628,29 @@ fun QueueScreen(
             EmptyState("Queue is empty", "Play a song and the queue will appear here.")
         } else {
             Text(
-                "Hold the drag handle to rearrange \u2022 swipe a " +
+                "Hold a song and drag to rearrange \u2022 swipe a " +
                     "song sideways to remove it from the queue " +
                     "(the playing song cannot be removed)",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             )
-            // Local order while dragging; committed to the player on release.
+            // Local order, mutated live while dragging and committed
+            // to the player once on release. Keyed by the queue
+            // snapshot: a committed reorder refreshes the queue,
+            // which rebuilds the same order.
             val order = remember(state.queue) {
                 mutableStateListOf<Int>().apply { addAll(state.queue.indices) }
             }
-            // Drag-reorder model (1.6.2, root fix): the dragged row
-            // is rendered ONCE, as an opaque elevated overlay above
-            // the list, following the finger. Its list slot stays
-            // composed but fully transparent (alpha 0, dismiss
-            // background included) purely to keep the long-press
-            // gesture and the placeholder height; the other rows
-            // animate aside once per target change to open the
-            // landing gap, marked by a placeholder outline. The
-            // list itself is never mutated and never scrolls during
-            // the drag; on release the overlay settles into the
-            // placeholder, then order + player commit atomically.
-            //
-            // The 1.6.1 model offset only the inner Surface inside
-            // each SwipeToDismissBox: the dismiss background (pink
-            // + ✕) stayed in the unshifted slot while titles moved,
-            // producing the duplicate/ghost rows, double titles and
-            // stray ✕ icons in Sathi's video — worst for the
-            // now-playing row dragged from the top anchor, where
-            // every row below shifted over its own unshifted
-            // background. animateItem toggling on/off with the drag
-            // added placement-animation jumps on top; it is gone
-            // from queue rows entirely (removals now snap).
-            var draggingPos by remember { mutableStateOf<Int?>(null) }
-            var dragTargetPos by remember { mutableStateOf<Int?>(null) }
+            // Dragged queue entry (its index in state.queue, stable
+            // while order mutates) and its residual offset within
+            // the current slot after midpoint crossings.
+            var draggingOriginal by remember { mutableStateOf<Int?>(null) }
             var dragOffsetY by remember { mutableFloatStateOf(0f) }
-            // Dragged row's top in list-viewport px, captured at
-            // drag start; scroll is locked during the drag, so the
-            // overlay/placeholder math stays anchored whether the
-            // row started at the top anchor or after scrolling.
-            var dragStartTopPx by remember { mutableIntStateOf(0) }
-            // Bumped per drag so each row's shift animation state
-            // is recreated at zero for the new drag.
-            var dragSession by remember { mutableIntStateOf(0) }
-            // True while the overlay settles into its slot after
-            // release/cancel; a new drag cannot start until the
-            // commit lands.
             var settling by remember { mutableStateOf(false) }
-            // After a drag-reorder (especially dragging the
-            // now-playing row down from the top), the queue index
-            // changes and the auto-scroll-to-top would yank the
-            // list back. Suppress it briefly after every commit.
             var reorderSuppressUntil by remember { mutableStateOf(0L) }
             val rowHeightPx = with(LocalDensity.current) { 72.dp.toPx() }
             val haptics = LocalHapticFeedback.current
-            // Current song anchored at the TOP of the viewport on
-            // open (full queue order preserved: scroll up for
-            // previous songs, down for next). When the song changes
-            // while the queue is open, glide the new current song
-            // to the top — unless the user is actively scrolling
-            // or drag-reordering, so the list never fights them.
             val listState = rememberLazyListState(
                 initialFirstVisibleItemIndex = queueScrollTargetIndex(
                     state.queueIndex, state.queue.size
@@ -1741,7 +1661,7 @@ fun QueueScreen(
                 if (target >= 0 &&
                     System.currentTimeMillis() > reorderSuppressUntil &&
                     shouldAutoScrollQueue(
-                        listState.isScrollInProgress, draggingPos != null
+                        listState.isScrollInProgress, draggingOriginal != null
                     ) &&
                     listState.firstVisibleItemIndex != target
                 ) {
@@ -1749,24 +1669,20 @@ fun QueueScreen(
                 }
             }
             val snackbarHostState = remember { SnackbarHostState() }
-            // Latest queue for dismiss/X handlers: indices shift
-            // after removals, so resolve the entry's CURRENT index
-            // at action time instead of trusting a captured one.
             val latestQueueState by rememberUpdatedState(state)
             val queueScope = rememberCoroutineScope()
             Box(Modifier.fillMaxSize()) {
                 LazyColumn(
                     Modifier.fillMaxSize(),
                     state = listState,
-                    // Scroll locked for the whole drag + settle.
-                    userScrollEnabled = draggingPos == null
+                    // Scroll locked while dragging so the list can
+                    // never run away under the finger.
+                    userScrollEnabled = draggingOriginal == null
                 ) {
                     itemsIndexed(
                         order,
-                        // Key by queue ENTRY identity, never index:
-                        // indices shift after a removal, and an
-                        // index key gave the next song the dismissed
-                        // row's state (blank trash-icon rows, 1.6.0).
+                        // Key by queue ENTRY identity, never index
+                        // (1.6.0 blank-row bug).
                         key = { _, original ->
                             val q = state.queue.getOrNull(original)
                             queueEntryKey(
@@ -1776,39 +1692,10 @@ fun QueueScreen(
                     ) { pos, original ->
                         val item = state.queue[original]
                         val isCurrent = original == state.queueIndex
-                        val isDragging = draggingPos == pos
+                        val isDragging = draggingOriginal == original
                         val canRemove = canSwipeRemoveQueueRow(
                             original, state.queueIndex, state.queue.size
                         )
-                        // Rows between origin and target animate
-                        // aside once per target change. The offset
-                        // is applied to the WHOLE SwipeToDismissBox
-                        // (content + dismiss background move
-                        // together), and only while a drag is
-                        // active: at commit the order mutation and
-                        // offset removal land in the same frame, so
-                        // rows are already exactly where the new
-                        // layout puts them — no snap, no replay.
-                        val shiftTarget = if (
-                            draggingPos == null || isDragging
-                        ) IntOffset.Zero else IntOffset(
-                            0,
-                            queueRowShiftPx(
-                                pos,
-                                draggingPos ?: pos,
-                                dragTargetPos ?: pos,
-                                rowHeightPx
-                            )
-                        )
-                        val shift by key(dragSession) {
-                            animateIntOffsetAsState(
-                                targetValue = shiftTarget,
-                                animationSpec = tween(
-                                    170, easing = FastOutSlowInEasing
-                                ),
-                                label = "queueRowShift"
-                            )
-                        }
                         val dismissState = rememberSwipeToDismissBoxState(
                             confirmValueChange = { value ->
                                 val live = latestQueueState
@@ -1824,12 +1711,6 @@ fun QueueScreen(
                                 ) {
                                     controller.removeFromQueue(liveIndex)
                                     queueScope.launch {
-                                        // Replace any previous Undo
-                                        // message; Short duration so it
-                                        // auto-dismisses (with an
-                                        // action label the default is
-                                        // Indefinite — it stayed
-                                        // forever in 1.6.0).
                                         snackbarHostState
                                             .currentSnackbarData?.dismiss()
                                         val result =
@@ -1852,45 +1733,26 @@ fun QueueScreen(
                             }
                         )
                         SwipeToDismissBox(
-                            modifier = Modifier
-                                .offset {
-                                    if (draggingPos == null) IntOffset.Zero
-                                    else shift
+                            modifier = if (isDragging) {
+                                Modifier.zIndex(1f).graphicsLayer {
+                                    translationY = dragOffsetY
+                                    shadowElevation = 12f
                                 }
-                                // The dragged row's slot is an
-                                // invisible placeholder: content
-                                // and dismiss background hidden;
-                                // the overlay copy is the
-                                // only visible dragged row.
-                                .graphicsLayer {
-                                    alpha = if (isDragging) 0f else 1f
-                                },
+                            } else {
+                                // Other rows slide aside when the
+                                // live order changes under them.
+                                Modifier.animateItem()
+                            },
                             state = dismissState,
                             enableDismissFromStartToEnd = false,
-                            // No swipe-remove on any row mid-reorder.
                             enableDismissFromEndToStart =
-                                canRemove && draggingPos == null,
+                                canRemove && draggingOriginal == null,
                             backgroundContent = {
+                                // Behind the opaque row surface, so
+                                // invisible at rest; revealed only
+                                // while actually swiping.
                                 Box(
                                     Modifier.fillMaxSize()
-                                        // Visible only while actually
-                                        // swiped (1.6.2): at rest this
-                                        // errorContainer showed through
-                                        // the transparent row as the
-                                        // pink list background. Offset
-                                        // is read in the layer phase,
-                                        // so reveal tracks the swipe
-                                        // without recomposing rows.
-                                        // requireOffset throws before
-                                        // anchors are laid out; treat
-                                        // that as at-rest (hidden).
-                                        .graphicsLayer {
-                                            alpha = runCatching {
-                                                if (dismissState
-                                                        .requireOffset() == 0f
-                                                ) 0f else 1f
-                                            }.getOrDefault(0f)
-                                        }
                                         .background(
                                             MaterialTheme.colorScheme
                                                 .errorContainer
@@ -1909,48 +1771,31 @@ fun QueueScreen(
                             }
                         ) {
                             Surface(
-                                tonalElevation = 0.dp,
-                                shadowElevation = 0.dp,
-                                // Transparent over the one dynamic
-                                // gradient; the now-playing row gets
-                                // a neutral translucent wash (same
-                                // hue family as the gradient in
-                                // light and dark, readable text),
-                                // not a saturated container block.
+                                tonalElevation = if (isDragging) 6.dp else 0.dp,
+                                shadowElevation = if (isDragging) 8.dp else 0.dp,
+                                // Solid rows on the solid surface:
+                                // nothing shows through, ever.
                                 color = if (isCurrent)
-                                    MaterialTheme.colorScheme.onSurface
-                                        .copy(alpha = 0.10f)
-                                else Color.Transparent,
+                                    MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surface,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(72.dp)
                                     .pointerInput(original) {
-                                        // Only the gesture that started
-                                        // the drag may drive it; a
-                                        // long-press during the settle
-                                        // animation must not hijack it.
                                         var ownsDrag = false
+                                        var startOrder: List<Int> = emptyList()
                                         detectDragGesturesAfterLongPress(
                                             onDragStart = {
                                                 if (settling ||
-                                                    draggingPos != null
+                                                    draggingOriginal != null
                                                 ) {
                                                     ownsDrag = false
                                                     return@detectDragGesturesAfterLongPress
                                                 }
                                                 ownsDrag = true
-                                                val start =
-                                                    order.indexOf(original)
-                                                dragSession++
-                                                draggingPos = start
-                                                dragTargetPos = start
+                                                startOrder = order.toList()
+                                                draggingOriginal = original
                                                 dragOffsetY = 0f
-                                                dragStartTopPx = listState
-                                                    .layoutInfo
-                                                    .visibleItemsInfo
-                                                    .firstOrNull {
-                                                        it.index == start
-                                                    }?.offset ?: 0
                                                 haptics.performHapticFeedback(
                                                     HapticFeedbackType.LongPress
                                                 )
@@ -1960,60 +1805,41 @@ fun QueueScreen(
                                                     return@detectDragGesturesAfterLongPress
                                                 }
                                                 change.consume()
-                                                val from = draggingPos
-                                                    ?: return@detectDragGesturesAfterLongPress
-                                                dragOffsetY =
-                                                    queueDragOffsetClampedPx(
-                                                        from,
+                                                val currentPos =
+                                                    order.indexOf(original)
+                                                if (currentPos < 0) {
+                                                    return@detectDragGesturesAfterLongPress
+                                                }
+                                                val (newPos, residual) =
+                                                    queueDragCrossing(
+                                                        currentPos,
                                                         dragOffsetY +
                                                             dragAmount.y,
                                                         rowHeightPx,
                                                         order.size
                                                     )
-                                                dragTargetPos =
-                                                    queueDragTargetPos(
-                                                        from, dragOffsetY,
-                                                        rowHeightPx,
-                                                        order.size
+                                                if (newPos != currentPos) {
+                                                    order.removeAt(currentPos)
+                                                    order.add(newPos, original)
+                                                    haptics.performHapticFeedback(
+                                                        HapticFeedbackType.TextHandleMove
                                                     )
+                                                }
+                                                dragOffsetY = residual
                                             },
                                             onDragEnd = {
                                                 if (!ownsDrag) {
                                                     return@detectDragGesturesAfterLongPress
                                                 }
                                                 ownsDrag = false
-                                                val from = draggingPos
-                                                val to = dragTargetPos
-                                                if (from == null ||
-                                                    to == null
-                                                ) {
-                                                    draggingPos = null
-                                                    dragTargetPos = null
-                                                    dragOffsetY = 0f
-                                                    return@detectDragGesturesAfterLongPress
-                                                }
-                                                // Settle the overlay
-                                                // into the placeholder,
-                                                // then commit order +
-                                                // player and clear drag
-                                                // state in one block:
-                                                // the row's new layout
-                                                // position is exactly
-                                                // where the overlay
-                                                // landed, so nothing
-                                                // jumps or duplicates.
                                                 settling = true
+                                                val finalOrder = order.toList()
                                                 queueScope.launch {
                                                     animate(
-                                                        initialValue =
-                                                            dragOffsetY,
-                                                        targetValue =
-                                                            queueDragSettleOffsetPx(
-                                                                from, to,
-                                                                rowHeightPx
-                                                            ),
+                                                        initialValue = dragOffsetY,
+                                                        targetValue = 0f,
                                                         animationSpec = tween(
-                                                            160,
+                                                            150,
                                                             easing =
                                                                 FastOutSlowInEasing
                                                         )
@@ -2023,21 +1849,12 @@ fun QueueScreen(
                                                     reorderSuppressUntil =
                                                         System.currentTimeMillis() +
                                                             2_000L
-                                                    if (from != to) {
-                                                        val newOrder =
-                                                            movedOrder(
-                                                                order.toList(),
-                                                                from, to
-                                                            )
-                                                        order.clear()
-                                                        order.addAll(newOrder)
-                                                        controller
-                                                            .reorderQueue(
-                                                                newOrder
-                                                            )
+                                                    if (finalOrder != startOrder) {
+                                                        controller.reorderQueue(
+                                                            finalOrder
+                                                        )
                                                     }
-                                                    draggingPos = null
-                                                    dragTargetPos = null
+                                                    draggingOriginal = null
                                                     dragOffsetY = 0f
                                                     settling = false
                                                 }
@@ -2047,35 +1864,18 @@ fun QueueScreen(
                                                     return@detectDragGesturesAfterLongPress
                                                 }
                                                 ownsDrag = false
-                                                if (draggingPos == null) {
-                                                    return@detectDragGesturesAfterLongPress
-                                                }
-                                                // Glide back to the
-                                                // origin slot, no commit.
-                                                settling = true
-                                                queueScope.launch {
-                                                    animate(
-                                                        initialValue =
-                                                            dragOffsetY,
-                                                        targetValue = 0f,
-                                                        animationSpec = tween(
-                                                            160,
-                                                            easing =
-                                                                FastOutSlowInEasing
-                                                        )
-                                                    ) { value, _ ->
-                                                        dragOffsetY = value
-                                                    }
-                                                    draggingPos = null
-                                                    dragTargetPos = null
-                                                    dragOffsetY = 0f
-                                                    settling = false
-                                                }
+                                                // Restore the pre-drag
+                                                // order; animateItem
+                                                // slides rows back.
+                                                order.clear()
+                                                order.addAll(startOrder)
+                                                draggingOriginal = null
+                                                dragOffsetY = 0f
                                             }
                                         )
                                     }
                                     .clickable(
-                                        enabled = draggingPos == null
+                                        enabled = draggingOriginal == null
                                     ) {
                                         controller.playQueueIndex(original)
                                     }
@@ -2085,82 +1885,6 @@ fun QueueScreen(
                                     isCurrent = isCurrent
                                 )
                             }
-                        }
-                    }
-                }
-                // Landing placeholder + dragged-row overlay, above
-                // the list (and above shifted rows) in list-viewport
-                // coordinates. Only one visible copy of the dragged
-                // row exists: the overlay; its slot is alpha 0.
-                val dragFrom = draggingPos
-                val dragTo = dragTargetPos
-                if (dragFrom != null && dragTo != null) {
-                    val dragOriginal = order.getOrNull(dragFrom)
-                    val dragItem = dragOriginal?.let {
-                        state.queue.getOrNull(it)
-                    }
-                    if (dragItem != null) {
-                        val placeholderOffset by animateIntOffsetAsState(
-                            targetValue = IntOffset(
-                                0,
-                                queuePlaceholderTopPx(
-                                    dragStartTopPx, dragFrom, dragTo,
-                                    rowHeightPx
-                                )
-                            ),
-                            animationSpec = tween(
-                                170, easing = FastOutSlowInEasing
-                            ),
-                            label = "queuePlaceholder"
-                        )
-                        Box(
-                            Modifier.fillMaxWidth()
-                                .height(72.dp)
-                                .offset { placeholderOffset }
-                                .padding(horizontal = 8.dp)
-                                .background(
-                                    MaterialTheme.colorScheme.onSurface
-                                        .copy(alpha = 0.08f),
-                                    RoundedCornerShape(16.dp)
-                                )
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.onSurface
-                                        .copy(alpha = 0.22f),
-                                    RoundedCornerShape(16.dp)
-                                )
-                                .zIndex(1f)
-                        )
-                        Surface(
-                            tonalElevation = 6.dp,
-                            shadowElevation = 10.dp,
-                            // Opaque (1.6.2): a dynamic-tinted
-                            // surface, never translucent, so rows
-                            // underneath cannot ghost through.
-                            color = dynamicContainerColor(
-                                MaterialTheme.colorScheme
-                                    .surfaceContainerHigh,
-                                0.35f
-                            ),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth()
-                                .height(72.dp)
-                                .offset {
-                                    IntOffset(
-                                        0,
-                                        queueDragOverlayTopPx(
-                                            dragStartTopPx, dragOffsetY
-                                        )
-                                    )
-                                }
-                                .padding(horizontal = 8.dp)
-                                .zIndex(2f)
-                        ) {
-                            QueueRowContent(
-                                item = dragItem,
-                                isCurrent =
-                                    dragOriginal == state.queueIndex
-                            )
                         }
                     }
                 }

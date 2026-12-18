@@ -255,10 +255,10 @@ fun contrastRatio(first: Int, second: Int): Double {
 fun vividArtStop(art: Int, darkBackground: Boolean, stop: Int): Int {
     val (hue, saturation, _) = hslOf(art)
     return if (darkBackground) {
-        val s = maxOf(saturation, 0.75f)
+        val s = saturation.coerceIn(0.35f, 0.60f)
         var lightness = when (stop) {
-            0 -> 0.34f
-            1 -> 0.20f
+            0 -> 0.30f
+            1 -> 0.18f
             else -> 0.09f
         }
         val maxLuminance = when (stop) {
@@ -273,10 +273,10 @@ fun vividArtStop(art: Int, darkBackground: Boolean, stop: Int): Int {
         }
         colour
     } else {
-        val s = maxOf(saturation, 0.70f)
+        val s = saturation.coerceIn(0.30f, 0.50f)
         var lightness = when (stop) {
-            0 -> 0.68f
-            1 -> 0.84f
+            0 -> 0.74f
+            1 -> 0.86f
             else -> 0.94f
         }
         val minLuminance = when (stop) {
@@ -1116,28 +1116,32 @@ fun <T> movedOrder(order: List<T>, from: Int, to: Int): List<T> {
 }
 
 /**
- * Target slot while drag-reordering the queue. The list itself is
- * NOT mutated during the drag (1.6.1): moving items mid-drag made
- * LazyColumn re-anchor its scroll position to the dragged row —
- * dragging the now-playing row down from the top-anchored position
- * jumped awkwardly, while after scrolling it behaved. Rows shift
- * visually by offset instead; the reorder commits once on release.
+ * Live queue drag-reorder crossing (1.6.3): given the dragged
+ * row's current position and its offset within that slot, returns
+ * the new position after crossing neighbours' midpoints and the
+ * residual offset within the new slot. The caller moves the item
+ * in the list immediately; the residual keeps the row under the
+ * finger. Clamped at both ends (residual also clamped to half a
+ * row at the ends so the row cannot be dragged off the list).
  */
-fun queueDragTargetPos(
-    from: Int, dragOffsetPx: Float, rowHeightPx: Float, queueSize: Int
-): Int {
-    if (from !in 0 until queueSize || rowHeightPx <= 0f) return from
-    val steps = kotlin.math.round(dragOffsetPx / rowHeightPx).toInt()
-    return (from + steps).coerceIn(0, queueSize - 1)
-}
-
-/** Visual Y shift for a non-dragged row while [from] drags to [target]. */
-fun queueRowShiftPx(
-    pos: Int, from: Int, target: Int, rowHeightPx: Float
-): Int = when {
-    from < target && pos in (from + 1)..target -> -rowHeightPx.toInt()
-    target < from && pos in target until from -> rowHeightPx.toInt()
-    else -> 0
+fun queueDragCrossing(
+    currentPos: Int, offsetPx: Float, rowHeightPx: Float, queueSize: Int
+): Pair<Int, Float> {
+    if (currentPos !in 0 until queueSize || rowHeightPx <= 0f) {
+        return currentPos to 0f
+    }
+    var pos = currentPos
+    var offset = offsetPx
+    while (offset > rowHeightPx / 2f && pos < queueSize - 1) {
+        pos++
+        offset -= rowHeightPx
+    }
+    while (offset < -rowHeightPx / 2f && pos > 0) {
+        pos--
+        offset += rowHeightPx
+    }
+    offset = offset.coerceIn(-rowHeightPx / 2f, rowHeightPx / 2f)
+    return pos to offset
 }
 
 /**
