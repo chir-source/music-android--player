@@ -37,6 +37,8 @@ import com.localwave.player.util.playlistEntryOrder
 import com.localwave.player.util.playlistRowHeightDp
 import com.localwave.player.util.albumGridColumns
 import com.localwave.player.util.playlistGridDragCrossing
+import com.localwave.player.util.tabSwipeTarget
+import com.localwave.player.util.collageCoverKeys
 import com.localwave.player.util.serializePlaylistEntryOrder
 import com.localwave.player.util.userPlaylistIdFromKey
 import com.localwave.player.util.userPlaylistKey
@@ -1106,5 +1108,37 @@ class UtilsTest {
         assertEquals(6, playlistGridDragCrossing(5, 500f, 500f, 100f, 160f, 2, 7).first)
         // Small drag stays.
         assertEquals(3, playlistGridDragCrossing(3, 20f, 30f, 100f, 160f, 2, 7).first)
+    }
+
+    @Test
+    fun tabSwipeSwitchesInOrderAndClamps() {
+        // Swipe left -> next tab, right -> previous (6 tabs).
+        assertEquals(1, tabSwipeTarget(0, 6, -120f, 10f, 200, 80f))
+        assertEquals(0, tabSwipeTarget(1, 6, 120f, 10f, 200, 80f))
+        assertEquals(5, tabSwipeTarget(4, 6, -120f, 0f, 200, 80f))
+        // Clamped at both ends, no wrap.
+        assertEquals(null, tabSwipeTarget(5, 6, -120f, 0f, 200, 80f))
+        assertEquals(null, tabSwipeTarget(0, 6, 120f, 0f, 200, 80f))
+        // Too short, too diagonal (vertical scroll), too slow
+        // (press-and-hold drag reorder) never switch.
+        assertEquals(null, tabSwipeTarget(2, 6, -50f, 0f, 200, 80f))
+        assertEquals(null, tabSwipeTarget(2, 6, -120f, 100f, 200, 80f))
+        assertEquals(null, tabSwipeTarget(2, 6, -120f, 0f, 900, 80f))
+        // Exactly at threshold / dominance boundary works.
+        assertEquals(3, tabSwipeTarget(2, 6, -80f, 40f, 600, 80f))
+    }
+
+    @Test
+    fun collageCoverKeysDistinctFirstFour() {
+        assertEquals(
+            listOf("a", "b", "c", "d"),
+            collageCoverKeys(listOf("a", "b", "a", "c", "d", "e"))
+        )
+        assertEquals(listOf("a"), collageCoverKeys(listOf("a", "a")))
+        assertEquals(emptyList<String>(), collageCoverKeys(emptyList()))
+        assertEquals(
+            listOf("a", "b"),
+            collageCoverKeys(listOf("a", "b", "c"), max = 2)
+        )
     }
 }

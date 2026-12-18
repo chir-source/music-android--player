@@ -81,6 +81,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,6 +91,10 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -146,6 +151,7 @@ import com.localwave.player.util.playerAlpha
 import com.localwave.player.util.playerCornerDp
 import com.localwave.player.util.playerScale
 import com.localwave.player.util.playerTranslationFraction
+import com.localwave.player.util.tabSwipeTarget
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -785,6 +791,89 @@ private fun LocalWaveAppContent(
     // and its bars are transparent and screens paint no opaque
     // background of their own. Now Playing paints its stronger
     // gradient over this; the mini player keeps its own tint.
+    // Tab swipe (1.7.0): quick horizontal swipe on a tab screen
+    // switches tabs in bottom-nav order, with haptic and a slide
+    // of the incoming screen. Guards so it never fights other
+    // gestures: only on tab roots (no detail/queue/player, so
+    // playlist swipe-remove, queue swipe and the player pager
+    // are untouched), disabled during batch selection, clearly
+    // horizontal and quick (tabSwipeTarget), and cancelled if
+    // the finger first held still (press-and-hold drag reorder /
+    // batch-select long press) before moving. Vertical scrolling
+    // is diagonal-dominant and never switches.
+    val tabSwipeHaptics = LocalHapticFeedback.current
+    val tabState = rememberUpdatedState(tab)
+    val tabSwipeEnabledState = rememberUpdatedState(
+        detail == null && !showQueue && !showNowPlaying &&
+            !selectionActive
+    )
+    val tabSlide = remember { Animatable(0f) }
+    var previousTabIndex by remember { mutableStateOf(tab.ordinal) }
+    val tabSlidePx = with(LocalDensity.current) { 72.dp.toPx() }
+    LaunchedEffect(tab) {
+        val direction = tab.ordinal - previousTabIndex
+        previousTabIndex = tab.ordinal
+        if (direction != 0) {
+            tabSlide.snapTo(direction * tabSlidePx)
+            tabSlide.animateTo(
+                0f, tween(260, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+    val tabSwipeModifier = Modifier.pointerInput(Unit) {
+        val thresholdPx = 72.dp.toPx()
+        val slopPx = viewConfiguration.touchSlop
+        awaitPointerEventScope {
+            while (true) {
+                val downEvent = awaitPointerEvent(PointerEventPass.Main)
+                val down = downEvent.changes
+                    .firstOrNull { it.changedToDown() } ?: continue
+                if (!tabSwipeEnabledState.value) continue
+                var dx = 0f
+                var dy = 0f
+                var firstMoveMs = -1L
+                var done = false
+                while (!done) {
+                    val event = awaitPointerEvent(PointerEventPass.Main)
+                    val change = event.changes
+                        .firstOrNull { it.id == down.id } ?: break
+                    dx += change.position.x - change.previousPosition.x
+                    dy += change.position.y - change.previousPosition.y
+                    if (firstMoveMs < 0L &&
+                        kotlin.math.abs(dx) + kotlin.math.abs(dy) > slopPx
+                    ) {
+                        firstMoveMs = change.uptimeMillis
+                    }
+                    when {
+                        change.changedToUp() -> {
+                            done = true
+                            val heldStill = firstMoveMs >= 0L &&
+                                firstMoveMs - down.uptimeMillis > 250L
+                            if (!heldStill) {
+                                val target = tabSwipeTarget(
+                                    tabState.value.ordinal,
+                                    Tab.entries.size, dx, dy,
+                                    change.uptimeMillis -
+                                        down.uptimeMillis,
+                                    thresholdPx
+                                )
+                                if (target != null) {
+                                    tabSwipeHaptics
+                                        .performHapticFeedback(
+                                            HapticFeedbackType
+                                                .TextHandleMove
+                                        )
+                                    tab = Tab.entries[target]
+                                }
+                            }
+                        }
+                        !change.pressed -> done = true
+                    }
+                }
+            }
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(dynamicBackgroundBrush())) {
     Scaffold(
         containerColor = Color.Transparent,
@@ -914,7 +1003,11 @@ private fun LocalWaveAppContent(
             }
         }
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
+        Box(
+            Modifier.fillMaxSize().padding(padding)
+                .graphicsLayer { translationX = tabSlide.value }
+                .then(tabSwipeModifier)
+        ) {
             when {
                 showQueue -> QueueScreen(
                     state = playerState,
@@ -1222,6 +1315,10 @@ private fun LocalWaveAppContent(
                         onOpenLiked = { detail = Detail.Favorites },
                         mostPlayedCount = mostPlayed.size,
                         recentlyPlayedCount = recentlyPlayed.size,
+                        likedFirstSong = favorites.firstOrNull(),
+                        mostPlayedFirstSong = mostPlayed.firstOrNull(),
+                        recentlyPlayedFirstSong =
+                            recentlyPlayed.firstOrNull(),
                         onOpenMostPlayed = { detail = Detail.MostPlayed },
                         onOpenRecentlyPlayed = {
                             detail = Detail.RecentlyPlayed

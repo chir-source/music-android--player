@@ -163,6 +163,7 @@ import com.localwave.player.util.playlistEntryOrder
 import com.localwave.player.util.playlistRowHeightDp
 import com.localwave.player.util.playlistGridDragCrossing
 import com.localwave.player.util.albumGridColumns
+import com.localwave.player.util.collageCoverKeys
 import com.localwave.player.util.queueDragCrossing
 import com.localwave.player.util.queueEdgeScrollSpeedPxPerSec
 import com.localwave.player.util.selectionKey
@@ -1295,6 +1296,133 @@ private fun importM3uFile(
     )
 }
 
+/**
+ * User-playlist card cover (1.7.0 recommendation): 2x2 collage
+ * of the first four distinct covers. Fewer covers degrade
+ * gracefully: 3 = one tall left + two stacked right, 2 = side
+ * by side, 1 = single cover, 0 = queue icon on the card colour.
+ */
+@Composable
+private fun PlaylistCoverCollage(
+    songs: List<Song>,
+    cellWidthDp: Float
+) {
+    val byKey = songs.associateBy { it.artwork.identityKey }
+    val covers = collageCoverKeys(songs.map { it.artwork.identityKey })
+        .mapNotNull { byKey[it] }
+    when (covers.size) {
+        0 -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Icon(
+                Icons.AutoMirrored.Filled.QueueMusic,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(64.dp)
+            )
+        }
+        1 -> AlbumArt(
+            covers[0].artwork, cellWidthDp.dp,
+            modifier = Modifier.fillMaxSize(), corner = 0.dp, fill = true
+        )
+        2 -> Row(Modifier.fillMaxSize()) {
+            covers.forEach { song ->
+                AlbumArt(
+                    song.artwork, (cellWidthDp / 2).dp,
+                    modifier = Modifier.weight(1f).fillMaxSize(),
+                    corner = 0.dp, fill = true
+                )
+            }
+        }
+        3 -> Row(Modifier.fillMaxSize()) {
+            AlbumArt(
+                covers[0].artwork, (cellWidthDp / 2).dp,
+                modifier = Modifier.weight(1f).fillMaxSize(),
+                corner = 0.dp, fill = true
+            )
+            Column(Modifier.weight(1f).fillMaxSize()) {
+                covers.drop(1).forEach { song ->
+                    AlbumArt(
+                        song.artwork, (cellWidthDp / 2).dp,
+                        modifier = Modifier.weight(1f).fillMaxSize(),
+                        corner = 0.dp, fill = true
+                    )
+                }
+            }
+        }
+        else -> Column(Modifier.fillMaxSize()) {
+            covers.chunked(2).forEach { rowSongs ->
+                Row(Modifier.weight(1f).fillMaxWidth()) {
+                    rowSongs.forEach { song ->
+                        AlbumArt(
+                            song.artwork, (cellWidthDp / 2).dp,
+                            modifier = Modifier.weight(1f).fillMaxSize(),
+                            corner = 0.dp, fill = true
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Smart-playlist card cover (1.7.0): the first song's cover
+ * replaces the gradient colour, the heart / trending / history
+ * sign stays as a badge over it, and a dark scrim at the bottom
+ * keeps the badge and card text readable over any cover. An
+ * empty list (no first song) falls back to gradient + big icon.
+ */
+@Composable
+private fun SmartPlaylistCover(
+    firstSong: Song?,
+    cellWidthDp: Float,
+    icon: @Composable (Modifier, Color) -> Unit
+) {
+    if (firstSong == null) {
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.linearGradient(
+                    listOf(
+                        MaterialTheme.colorScheme.primaryContainer,
+                        MaterialTheme.colorScheme.secondaryContainer
+                    )
+                )
+            ),
+            contentAlignment = Alignment.Center
+        ) {
+            icon(Modifier.size(72.dp), MaterialTheme.colorScheme.primary)
+        }
+        return
+    }
+    Box(Modifier.fillMaxSize()) {
+        AlbumArt(
+            firstSong.artwork, cellWidthDp.dp,
+            modifier = Modifier.fillMaxSize(), corner = 0.dp, fill = true
+        )
+        // Dark scrim rising from the bottom edge.
+        Box(
+            Modifier.fillMaxWidth().fillMaxSize(0.55f)
+                .align(Alignment.BottomCenter)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f))
+                    )
+                )
+        )
+        // The sign, as a badge over the cover (bottom-start,
+        // opposite the options menu).
+        Box(
+            Modifier.align(Alignment.BottomStart)
+                .padding(10.dp)
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.45f)),
+            contentAlignment = Alignment.Center
+        ) {
+            icon(Modifier.size(26.dp), Color.White)
+        }
+    }
+}
+
 @Composable
 fun PlaylistsScreen(
     playlists: List<PlaylistUi>,
@@ -1302,6 +1430,12 @@ fun PlaylistsScreen(
     onOpenLiked: () -> Unit = {},
     mostPlayedCount: Int = 0,
     recentlyPlayedCount: Int = 0,
+    // First song of each smart list (1.7.0): its cover becomes
+    // the card cover, with the heart/trending/history sign as a
+    // badge over it. Null (empty list) keeps gradient + icon.
+    likedFirstSong: Song? = null,
+    mostPlayedFirstSong: Song? = null,
+    recentlyPlayedFirstSong: Song? = null,
     onOpenMostPlayed: () -> Unit = {},
     onOpenRecentlyPlayed: () -> Unit = {},
     onExport: (PlaylistUi) -> Unit = {},
@@ -1639,64 +1773,43 @@ fun PlaylistsScreen(
                                     .aspectRatio(1f)
                             ) {
                                 when (key) {
-                                    PLAYLIST_KEY_LIKED -> Icon(
-                                        Icons.Filled.Favorite,
-                                        contentDescription = null,
-                                        tint = MaterialTheme
-                                            .colorScheme.primary,
-                                        modifier = Modifier
-                                            .align(Alignment.Center)
-                                            .size(72.dp)
-                                    )
-                                    PLAYLIST_KEY_MOST -> Icon(
-                                        Icons.AutoMirrored.Filled
-                                            .TrendingUp,
-                                        contentDescription = null,
-                                        tint = MaterialTheme
-                                            .colorScheme.primary,
-                                        modifier = Modifier
-                                            .align(Alignment.Center)
-                                            .size(72.dp)
-                                    )
-                                    PLAYLIST_KEY_RECENT -> Icon(
-                                        Icons.Filled.History,
-                                        contentDescription = null,
-                                        tint = MaterialTheme
-                                            .colorScheme.primary,
-                                        modifier = Modifier
-                                            .align(Alignment.Center)
-                                            .size(72.dp)
-                                    )
-                                    else -> {
-                                        val art = playlist?.songs
-                                            ?.firstOrNull()?.artwork
-                                        if (art != null) {
-                                            AlbumArt(
-                                                art,
-                                                cellWidthDp.dp,
-                                                modifier = Modifier
-                                                    .fillMaxSize(),
-                                                corner = 0.dp,
-                                                fill = true
-                                            )
-                                        } else {
+                                    PLAYLIST_KEY_LIKED ->
+                                        SmartPlaylistCover(
+                                            likedFirstSong, cellWidthDp
+                                        ) { mod, tint ->
                                             Icon(
-                                                Icons.AutoMirrored
-                                                    .Filled.QueueMusic,
-                                                contentDescription =
-                                                    null,
-                                                tint = MaterialTheme
-                                                    .colorScheme
-                                                    .primary,
-                                                modifier = Modifier
-                                                    .align(
-                                                        Alignment
-                                                            .Center
-                                                    )
-                                                    .size(64.dp)
+                                                Icons.Filled.Favorite,
+                                                contentDescription = null,
+                                                tint = tint, modifier = mod
                                             )
                                         }
-                                    }
+                                    PLAYLIST_KEY_MOST ->
+                                        SmartPlaylistCover(
+                                            mostPlayedFirstSong,
+                                            cellWidthDp
+                                        ) { mod, tint ->
+                                            Icon(
+                                                Icons.AutoMirrored.Filled
+                                                    .TrendingUp,
+                                                contentDescription = null,
+                                                tint = tint, modifier = mod
+                                            )
+                                        }
+                                    PLAYLIST_KEY_RECENT ->
+                                        SmartPlaylistCover(
+                                            recentlyPlayedFirstSong,
+                                            cellWidthDp
+                                        ) { mod, tint ->
+                                            Icon(
+                                                Icons.Filled.History,
+                                                contentDescription = null,
+                                                tint = tint, modifier = mod
+                                            )
+                                        }
+                                    else -> PlaylistCoverCollage(
+                                        playlist?.songs ?: emptyList(),
+                                        cellWidthDp
+                                    )
                                 }
                                 Box(
                                     Modifier.align(
