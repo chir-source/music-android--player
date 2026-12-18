@@ -1418,35 +1418,33 @@ fun playlistGridDragCrossing(
 }
 
 /**
- * Tab swipe (1.7.0): target tab index for a horizontal swipe on a
- * tab screen, or null to stay. Swipe left (dx < 0) goes to the
- * next tab, swipe right to the previous, clamped at both ends
- * (no wrap). Direction-locked: the swipe must be clearly
- * horizontal (|dx| at least twice |dy|) so vertical scrolling
- * never switches tabs, long enough to be deliberate, and quick
- * (movement finished within [maxDurationMs] of touch-down) so a
- * press-and-hold drag reorder, which only starts moving after
- * the long press, can never be read as a tab swipe.
+ * Tab pager scroll guard (1.7.1): the HorizontalPager holding
+ * the six tab roots accepts finger swipes only while no batch
+ * selection is active and no playlist card drag-reorder is in
+ * progress, so those gestures can never turn the page instead.
+ * Programmatic page changes (bottom bar) still work either way.
  */
-fun tabSwipeTarget(
-    currentIndex: Int, tabCount: Int,
-    dxPx: Float, dyPx: Float, durationMs: Long,
-    thresholdPx: Float, maxDurationMs: Long = 600L
-): Int? {
-    if (tabCount <= 0 || currentIndex !in 0 until tabCount) return null
-    if (durationMs < 0L || durationMs > maxDurationMs) return null
-    val adx = kotlin.math.abs(dxPx)
-    if (adx < thresholdPx) return null
-    if (adx < 2f * kotlin.math.abs(dyPx)) return null
-    val target = if (dxPx < 0f) currentIndex + 1 else currentIndex - 1
-    return target.takeIf { it in 0 until tabCount }
-}
+fun tabPagerScrollEnabled(
+    selectionActive: Boolean,
+    dragReorderActive: Boolean
+): Boolean = !selectionActive && !dragReorderActive
 
 /**
  * Cover-collage keys (1.7.0): up to [max] distinct artwork
- * identity keys, in playlist order, for a user playlist card's
+ * identity keys, in playlist order, for a playlist card's
  * 2x2 collage. Duplicates (same song, or songs sharing one
  * cover identity) appear once.
  */
 fun collageCoverKeys(keys: List<String>, max: Int = 4): List<String> =
     if (max <= 0) emptyList() else keys.distinct().take(max)
+
+/**
+ * About version label (1.7.1): formatted from the installed
+ * package's actual versionName/versionCode at runtime, never a
+ * hardcoded string, so About can never show a stale version.
+ */
+fun appVersionLabel(versionName: String?, versionCode: Long): String {
+    val name = versionName?.trim().orEmpty()
+    return if (name.isEmpty()) "Music (build $versionCode)"
+    else "Music $name (build $versionCode)"
+}

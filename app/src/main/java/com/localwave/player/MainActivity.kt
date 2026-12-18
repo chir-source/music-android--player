@@ -18,7 +18,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -91,8 +94,6 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.changedToDown
-import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalContext
@@ -151,7 +152,7 @@ import com.localwave.player.util.playerAlpha
 import com.localwave.player.util.playerCornerDp
 import com.localwave.player.util.playerScale
 import com.localwave.player.util.playerTranslationFraction
-import com.localwave.player.util.tabSwipeTarget
+import com.localwave.player.util.tabPagerScrollEnabled
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -308,7 +309,7 @@ private fun LocalWaveApp(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun LocalWaveAppContent(
     vm: MusicViewModel,
@@ -338,7 +339,30 @@ private fun LocalWaveAppContent(
     val continueListening by vm.continueListening.collectAsState()
     val playerState by vm.player.state.collectAsState()
 
-    var tab by remember { mutableStateOf(Tab.HOME) }
+    // Tab pager (1.7.1): the six tab roots live in a real
+    // HorizontalPager, so a swipe follows the finger and the
+    // bottom bar stays in sync with the settled/current page.
+    // The 1.7.0 hand-rolled detector only observed touches in
+    // the main pass, so the scrolling list on each tab consumed
+    // the swipe first and it never fired on the phone.
+    val pagerState = rememberPagerState(initialPage = 0) {
+        Tab.entries.size
+    }
+    val tab = Tab.entries[
+        pagerState.currentPage.coerceIn(0, Tab.entries.lastIndex)
+    ]
+    val pagerScope = rememberCoroutineScope()
+    var playlistDragActive by remember { mutableStateOf(false) }
+    val tabHaptics = LocalHapticFeedback.current
+    var lastSettledPage by remember { mutableStateOf(0) }
+    LaunchedEffect(pagerState.settledPage) {
+        if (pagerState.settledPage != lastSettledPage) {
+            lastSettledPage = pagerState.settledPage
+            tabHaptics.performHapticFeedback(
+                HapticFeedbackType.TextHandleMove
+            )
+        }
+    }
     var detail by remember { mutableStateOf<Detail?>(null) }
     var showNowPlaying by remember { mutableStateOf(false) }
     // Player expand morph: 0 = mini player only, 1 = full player.
@@ -791,89 +815,14 @@ private fun LocalWaveAppContent(
     // and its bars are transparent and screens paint no opaque
     // background of their own. Now Playing paints its stronger
     // gradient over this; the mini player keeps its own tint.
-    // Tab swipe (1.7.0): quick horizontal swipe on a tab screen
-    // switches tabs in bottom-nav order, with haptic and a slide
-    // of the incoming screen. Guards so it never fights other
-    // gestures: only on tab roots (no detail/queue/player, so
-    // playlist swipe-remove, queue swipe and the player pager
-    // are untouched), disabled during batch selection, clearly
-    // horizontal and quick (tabSwipeTarget), and cancelled if
-    // the finger first held still (press-and-hold drag reorder /
-    // batch-select long press) before moving. Vertical scrolling
-    // is diagonal-dominant and never switches.
-    val tabSwipeHaptics = LocalHapticFeedback.current
-    val tabState = rememberUpdatedState(tab)
-    val tabSwipeEnabledState = rememberUpdatedState(
-        detail == null && !showQueue && !showNowPlaying &&
-            !selectionActive
-    )
-    val tabSlide = remember { Animatable(0f) }
-    var previousTabIndex by remember { mutableStateOf(tab.ordinal) }
-    val tabSlidePx = with(LocalDensity.current) { 72.dp.toPx() }
-    LaunchedEffect(tab) {
-        val direction = tab.ordinal - previousTabIndex
-        previousTabIndex = tab.ordinal
-        if (direction != 0) {
-            tabSlide.snapTo(direction * tabSlidePx)
-            tabSlide.animateTo(
-                0f, tween(260, easing = FastOutSlowInEasing)
-            )
-        }
-    }
-    val tabSwipeModifier = Modifier.pointerInput(Unit) {
-        val thresholdPx = 72.dp.toPx()
-        val slopPx = viewConfiguration.touchSlop
-        awaitPointerEventScope {
-            while (true) {
-                val downEvent = awaitPointerEvent(PointerEventPass.Main)
-                val down = downEvent.changes
-                    .firstOrNull { it.changedToDown() } ?: continue
-                if (!tabSwipeEnabledState.value) continue
-                var dx = 0f
-                var dy = 0f
-                var firstMoveMs = -1L
-                var done = false
-                while (!done) {
-                    val event = awaitPointerEvent(PointerEventPass.Main)
-                    val change = event.changes
-                        .firstOrNull { it.id == down.id } ?: break
-                    dx += change.position.x - change.previousPosition.x
-                    dy += change.position.y - change.previousPosition.y
-                    if (firstMoveMs < 0L &&
-                        kotlin.math.abs(dx) + kotlin.math.abs(dy) > slopPx
-                    ) {
-                        firstMoveMs = change.uptimeMillis
-                    }
-                    when {
-                        change.changedToUp() -> {
-                            done = true
-                            val heldStill = firstMoveMs >= 0L &&
-                                firstMoveMs - down.uptimeMillis > 250L
-                            if (!heldStill) {
-                                val target = tabSwipeTarget(
-                                    tabState.value.ordinal,
-                                    Tab.entries.size, dx, dy,
-                                    change.uptimeMillis -
-                                        down.uptimeMillis,
-                                    thresholdPx
-                                )
-                                if (target != null) {
-                                    tabSwipeHaptics
-                                        .performHapticFeedback(
-                                            HapticFeedbackType
-                                                .TextHandleMove
-                                        )
-                                    tab = Tab.entries[target]
-                                }
-                            }
-                        }
-                        !change.pressed -> done = true
-                    }
-                }
-            }
-        }
-    }
-
+    // Tab swipe (1.7.1) is the HorizontalPager below: finger-
+    // following, direction-locked against the vertical lists
+    // inside each page by nested scrolling, and locked while
+    // batch selection or playlist drag-reorder is active.
+    // Detail, queue, player, search and settings stay outside
+    // the pager, so their own swipes are untouched. Home's
+    // horizontal rows scroll first and hand over to the pager
+    // at their edge (standard nested-scroll behaviour).
     Box(Modifier.fillMaxSize().background(dynamicBackgroundBrush())) {
     Scaffold(
         containerColor = Color.Transparent,
@@ -965,8 +914,13 @@ private fun LocalWaveAppContent(
                                 NavigationBarItem(
                                     selected = selected,
                                     onClick = {
-                                        tab = tabItem
                                         detail = null
+                                        pagerScope.launch {
+                                            pagerState
+                                                .animateScrollToPage(
+                                                    tabItem.ordinal
+                                                )
+                                        }
                                     },
                                     icon = { Icon(icon, null) },
                                     label = {
@@ -1003,11 +957,7 @@ private fun LocalWaveAppContent(
             }
         }
     ) { padding ->
-        Box(
-            Modifier.fillMaxSize().padding(padding)
-                .graphicsLayer { translationX = tabSlide.value }
-                .then(tabSwipeModifier)
-        ) {
+        Box(Modifier.fillMaxSize().padding(padding)) {
             when {
                 showQueue -> QueueScreen(
                     state = playerState,
@@ -1247,7 +1197,16 @@ private fun LocalWaveAppContent(
                     }
                 }
 
-                else -> when (tab) {
+                else -> HorizontalPager(
+                    state = pagerState,
+                    userScrollEnabled = tabPagerScrollEnabled(
+                        selectionActive, playlistDragActive
+                    ),
+                    beyondViewportPageCount = 1,
+                    key = { page -> Tab.entries[page].name },
+                    modifier = Modifier.fillMaxSize()
+                ) { page ->
+                    when (Tab.entries[page]) {
                     Tab.HOME -> HomeScreen(
                         songs = songs,
                         favorites = favorites,
@@ -1311,14 +1270,10 @@ private fun LocalWaveAppContent(
                     )
                     Tab.PLAYLISTS -> PlaylistsScreen(
                         playlists = playlists,
-                        likedCount = favorites.size,
                         onOpenLiked = { detail = Detail.Favorites },
-                        mostPlayedCount = mostPlayed.size,
-                        recentlyPlayedCount = recentlyPlayed.size,
-                        likedFirstSong = favorites.firstOrNull(),
-                        mostPlayedFirstSong = mostPlayed.firstOrNull(),
-                        recentlyPlayedFirstSong =
-                            recentlyPlayed.firstOrNull(),
+                        likedSongs = favorites,
+                        mostPlayedSongs = mostPlayed,
+                        recentlyPlayedSongs = recentlyPlayed,
                         onOpenMostPlayed = { detail = Detail.MostPlayed },
                         onOpenRecentlyPlayed = {
                             detail = Detail.RecentlyPlayed
@@ -1343,8 +1298,12 @@ private fun LocalWaveAppContent(
                         savedEntryOrder = playlistEntryOrder,
                         onEntryOrderChange = { order ->
                             vm.savePlaylistEntryOrder(order)
+                        },
+                        onDragActiveChange = { active ->
+                            playlistDragActive = active
                         }
                     )
+                    }
                 }
             }
 

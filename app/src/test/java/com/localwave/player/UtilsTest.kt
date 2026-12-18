@@ -37,7 +37,8 @@ import com.localwave.player.util.playlistEntryOrder
 import com.localwave.player.util.playlistRowHeightDp
 import com.localwave.player.util.albumGridColumns
 import com.localwave.player.util.playlistGridDragCrossing
-import com.localwave.player.util.tabSwipeTarget
+import com.localwave.player.util.tabPagerScrollEnabled
+import com.localwave.player.util.appVersionLabel
 import com.localwave.player.util.collageCoverKeys
 import com.localwave.player.util.serializePlaylistEntryOrder
 import com.localwave.player.util.userPlaylistIdFromKey
@@ -1111,21 +1112,25 @@ class UtilsTest {
     }
 
     @Test
-    fun tabSwipeSwitchesInOrderAndClamps() {
-        // Swipe left -> next tab, right -> previous (6 tabs).
-        assertEquals(1, tabSwipeTarget(0, 6, -120f, 10f, 200, 80f))
-        assertEquals(0, tabSwipeTarget(1, 6, 120f, 10f, 200, 80f))
-        assertEquals(5, tabSwipeTarget(4, 6, -120f, 0f, 200, 80f))
-        // Clamped at both ends, no wrap.
-        assertEquals(null, tabSwipeTarget(5, 6, -120f, 0f, 200, 80f))
-        assertEquals(null, tabSwipeTarget(0, 6, 120f, 0f, 200, 80f))
-        // Too short, too diagonal (vertical scroll), too slow
-        // (press-and-hold drag reorder) never switch.
-        assertEquals(null, tabSwipeTarget(2, 6, -50f, 0f, 200, 80f))
-        assertEquals(null, tabSwipeTarget(2, 6, -120f, 100f, 200, 80f))
-        assertEquals(null, tabSwipeTarget(2, 6, -120f, 0f, 900, 80f))
-        // Exactly at threshold / dominance boundary works.
-        assertEquals(3, tabSwipeTarget(2, 6, -80f, 40f, 600, 80f))
+    fun tabPagerScrollGuard() {
+        // Free to swipe between tabs normally.
+        assertEquals(true, tabPagerScrollEnabled(false, false))
+        // Locked during batch selection or drag-reorder.
+        assertEquals(false, tabPagerScrollEnabled(true, false))
+        assertEquals(false, tabPagerScrollEnabled(false, true))
+        assertEquals(false, tabPagerScrollEnabled(true, true))
+    }
+
+    @Test
+    fun appVersionLabelUsesInstalledVersion() {
+        assertEquals(
+            "Music 1.7.1 (build 34)", appVersionLabel("1.7.1", 34)
+        )
+        assertEquals(
+            "Music 2.0 (build 40)", appVersionLabel(" 2.0 ", 40)
+        )
+        assertEquals("Music (build 34)", appVersionLabel(null, 34))
+        assertEquals("Music (build 34)", appVersionLabel(" ", 34))
     }
 
     @Test

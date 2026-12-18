@@ -36,11 +36,12 @@ Third-party libraries
 Music is built with the following open-source libraries, each used under the
 Apache License, Version 2.0 (full text below):
 
-- AndroidX (Core, Activity, Lifecycle, Compose UI and Material 3)
+- AndroidX Core 1.16.0, Activity 1.10.1, Lifecycle 2.9.4,
+  Compose UI 1.7.6 and Material 3 1.3.1
   Copyright The Android Open Source Project
 - AndroidX Media3 (ExoPlayer, Session, UI) 1.9.4
   Copyright The Android Open Source Project
-- Kotlin and kotlinx.coroutines
+- Kotlin 2.1.0 and kotlinx.coroutines 1.10.2
   Copyright JetBrains s.r.o. and Kotlin Programming Language contributors
 - Guava 33.7.2-android
   Copyright The Guava Authors

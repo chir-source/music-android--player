@@ -1,6 +1,8 @@
 package com.localwave.player.ui
 
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.os.Build
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -115,6 +117,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -163,6 +166,7 @@ import com.localwave.player.util.playlistEntryOrder
 import com.localwave.player.util.playlistRowHeightDp
 import com.localwave.player.util.playlistGridDragCrossing
 import com.localwave.player.util.albumGridColumns
+import com.localwave.player.util.appVersionLabel
 import com.localwave.player.util.collageCoverKeys
 import com.localwave.player.util.queueDragCrossing
 import com.localwave.player.util.queueEdgeScrollSpeedPxPerSec
@@ -1365,19 +1369,22 @@ private fun PlaylistCoverCollage(
 }
 
 /**
- * Smart-playlist card cover (1.7.0): the first song's cover
- * replaces the gradient colour, the heart / trending / history
- * sign stays as a badge over it, and a dark scrim at the bottom
+ * Smart-playlist card cover (1.7.1): the same 2x2 collage of
+ * the first four songs' covers as a user playlist card replaces
+ * the gradient colour; the heart / trending / history sign
+ * stays as a badge over it, and a dark scrim at the bottom
  * keeps the badge and card text readable over any cover. An
- * empty list (no first song) falls back to gradient + big icon.
+ * empty list falls back to gradient + big icon, and fewer than
+ * four distinct covers degrade exactly like the user-playlist
+ * collage (3 / 2 / 1 layouts).
  */
 @Composable
 private fun SmartPlaylistCover(
-    firstSong: Song?,
+    songs: List<Song>,
     cellWidthDp: Float,
     icon: @Composable (Modifier, Color) -> Unit
 ) {
-    if (firstSong == null) {
+    if (songs.isEmpty()) {
         Box(
             Modifier.fillMaxSize().background(
                 Brush.linearGradient(
@@ -1394,10 +1401,7 @@ private fun SmartPlaylistCover(
         return
     }
     Box(Modifier.fillMaxSize()) {
-        AlbumArt(
-            firstSong.artwork, cellWidthDp.dp,
-            modifier = Modifier.fillMaxSize(), corner = 0.dp, fill = true
-        )
+        PlaylistCoverCollage(songs, cellWidthDp)
         // Dark scrim rising from the bottom edge.
         Box(
             Modifier.fillMaxWidth().fillMaxSize(0.55f)
@@ -1426,16 +1430,13 @@ private fun SmartPlaylistCover(
 @Composable
 fun PlaylistsScreen(
     playlists: List<PlaylistUi>,
-    likedCount: Int = 0,
     onOpenLiked: () -> Unit = {},
-    mostPlayedCount: Int = 0,
-    recentlyPlayedCount: Int = 0,
-    // First song of each smart list (1.7.0): its cover becomes
-    // the card cover, with the heart/trending/history sign as a
-    // badge over it. Null (empty list) keeps gradient + icon.
-    likedFirstSong: Song? = null,
-    mostPlayedFirstSong: Song? = null,
-    recentlyPlayedFirstSong: Song? = null,
+    // Smart lists (1.7.1): the first four songs' covers become
+    // the card's 2x2 collage, with the heart/trending/history
+    // sign as a badge over it. Empty keeps gradient + icon.
+    likedSongs: List<Song> = emptyList(),
+    mostPlayedSongs: List<Song> = emptyList(),
+    recentlyPlayedSongs: List<Song> = emptyList(),
     onOpenMostPlayed: () -> Unit = {},
     onOpenRecentlyPlayed: () -> Unit = {},
     onExport: (PlaylistUi) -> Unit = {},
@@ -1446,8 +1447,14 @@ fun PlaylistsScreen(
     onRename: (Long, String) -> Unit,
     onDelete: (Long) -> Unit,
     savedEntryOrder: List<String> = emptyList(),
-    onEntryOrderChange: (List<String>) -> Unit = {}
+    onEntryOrderChange: (List<String>) -> Unit = {},
+    // Reports grid drag-reorder activity so the tab pager can
+    // lock its own swipe while a card is being dragged (1.7.1).
+    onDragActiveChange: (Boolean) -> Unit = {}
 ) {
+    val likedCount = likedSongs.size
+    val mostPlayedCount = mostPlayedSongs.size
+    val recentlyPlayedCount = recentlyPlayedSongs.size
     var showCreate by remember { mutableStateOf(false) }
     var showExportChooser by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<PlaylistUi?>(null) }
@@ -1513,6 +1520,11 @@ fun PlaylistsScreen(
         var dragOffsetY by remember { mutableFloatStateOf(0f) }
         var dragFingerY by remember { mutableFloatStateOf(0f) }
         var settling by remember { mutableStateOf(false) }
+        val dragActive = draggingKey != null || settling
+        LaunchedEffect(dragActive) { onDragActiveChange(dragActive) }
+        DisposableEffect(Unit) {
+            onDispose { onDragActiveChange(false) }
+        }
         val haptics = LocalHapticFeedback.current
         val gridState = rememberLazyGridState()
         val dragScope = rememberCoroutineScope()
@@ -1775,7 +1787,7 @@ fun PlaylistsScreen(
                                 when (key) {
                                     PLAYLIST_KEY_LIKED ->
                                         SmartPlaylistCover(
-                                            likedFirstSong, cellWidthDp
+                                            likedSongs, cellWidthDp
                                         ) { mod, tint ->
                                             Icon(
                                                 Icons.Filled.Favorite,
@@ -1785,8 +1797,7 @@ fun PlaylistsScreen(
                                         }
                                     PLAYLIST_KEY_MOST ->
                                         SmartPlaylistCover(
-                                            mostPlayedFirstSong,
-                                            cellWidthDp
+                                            mostPlayedSongs, cellWidthDp
                                         ) { mod, tint ->
                                             Icon(
                                                 Icons.AutoMirrored.Filled
@@ -1797,7 +1808,7 @@ fun PlaylistsScreen(
                                         }
                                     PLAYLIST_KEY_RECENT ->
                                         SmartPlaylistCover(
-                                            recentlyPlayedFirstSong,
+                                            recentlyPlayedSongs,
                                             cellWidthDp
                                         ) { mod, tint ->
                                             Icon(
@@ -3051,6 +3062,31 @@ fun SettingsScreen(
     onRefresh: () -> Unit
 ) {
     var showLicenses by remember { mutableStateOf(false) }
+    // Actual installed version (1.7.1), read from the package at
+    // runtime so About never shows a hardcoded stale version.
+    val aboutContext = LocalContext.current
+    val versionLabel = remember(aboutContext) {
+        runCatching {
+            val info = if (Build.VERSION.SDK_INT >=
+                Build.VERSION_CODES.TIRAMISU
+            ) {
+                aboutContext.packageManager.getPackageInfo(
+                    aboutContext.packageName,
+                    PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                aboutContext.packageManager.getPackageInfo(
+                    aboutContext.packageName, 0
+                )
+            }
+            val code = if (Build.VERSION.SDK_INT >=
+                Build.VERSION_CODES.P
+            ) info.longVersionCode
+            else @Suppress("DEPRECATION") info.versionCode.toLong()
+            appVersionLabel(info.versionName, code)
+        }.getOrDefault("Music")
+    }
     if (showLicenses) {
         AlertDialog(
             onDismissRequest = { showLicenses = false },
@@ -3297,8 +3333,10 @@ fun SettingsScreen(
             Text("About", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Music 1.6.0 \u2014 a full-featured offline music player.\n" +
-                    "$songCount songs in your library.\n\n" +
+                "$versionLabel \u2014 a full-featured offline music player.\n" +
+                    "$songCount songs in your library.\n" +
+                    "Copyright \u00a9 2026 Sathi Patra. " +
+                    "Free and open-source software under the MIT License.\n\n" +
                     "Plays MP3, FLAC, AAC/M4A, OGG/Opus and WAV files stored on this phone. " +
                     "Background playback, notification and headset controls, playlists, " +
                     "favourites, queue, shuffle, repeat, sleep timer, playback speed, " +

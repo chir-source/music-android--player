@@ -3,7 +3,7 @@
 A full-featured, completely offline music player for the audio files already
 stored on your phone. No account, no streaming, no internet permission.
 
-**Package:** `com.localwave.player` · **Version:** 1.6.7 · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
+**Package:** `com.localwave.player` · **Version:** 1.7.1 (build 34) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
 
 ## Features
 
@@ -12,7 +12,8 @@ stored on your phone. No account, no streaming, no internet permission.
   (MP3, FLAC, AAC/M4A, OGG/Opus, WAV and anything else Android indexes as music)
 - Home screen with library stats, **Shuffle all**, Recently played,
   Favourites, Most played and Recently added
-- Browse by **Songs, Albums (grid), Artists, Folders and Playlists**
+- Browse by **Songs, Albums (grid), Artists, Folders and Playlists (grid)**;
+  swipe left/right to move between tabs, or use the bottom bar
 - Each song shows its own embedded cover art (songs sharing an album
   tag still show their different covers), with shared album art and a
   generated placeholder as fallbacks
@@ -27,10 +28,11 @@ stored on your phone. No account, no streaming, no internet permission.
   row/card; songs already in the chosen playlist are skipped and the
   app tells you how many were added
 - **Batch select**: long-press a song in Songs, a folder, album,
-  artist, Search or a playlist to select many songs (checkboxes,
-  Select all, Clear; Back exits), then add them to a playlist or
-  the queue, play them next, favourite them, remove them from the
-  playlist, or delete them from the device
+  artist or Search to select many songs (checkboxes, Select all,
+  Clear; Back exits), then add them to a playlist or the queue,
+  play them next, favourite them, or delete them from the device.
+  Inside a playlist, swipe left to remove a song, swipe right to
+  delete it from the device, and hold-drag to reorder
 - **Import / Export playlists** as .m3u files from the Playlists screen
   (import matches songs already on the phone by path, filename, then
   title and artist, and reports anything it could not find)
@@ -64,10 +66,10 @@ stored on your phone. No account, no streaming, no internet permission.
   black background, artwork, song title/artist and playback controls
   (the large widget also has favourite, shuffle and repeat)
 - **Shuffle, repeat off / all / one**, next / previous (restart-track behaviour)
-- **Play queue**: opens with the currently playing song at the top,
-  highlighted (scroll up for previous songs, down for next; follows
-  song changes while open); jump to, hold and drag to reorder, swipe
-  sideways to remove (with Undo), clear, play-next, add-to-queue
+- **Play queue**: Now playing pinned at the top, then Next up
+  (hold-drag to reorder, swipe sideways to remove with Undo,
+  Move up/down and Play next in each song's menu), then
+  Played earlier
 - **Sleep timer** (5–90 minutes) with live countdown and gentle volume
   fade-out in the last minute
 - **Crossfade** (Settings → Playback, Off/2/4/6 seconds, off by default):
@@ -86,9 +88,13 @@ stored on your phone. No account, no streaming, no internet permission.
 
 ### Organise
 - **Playlists**: create, rename, delete, add/remove songs, reorder songs,
-  export any playlist (including Liked) as an .m3u file
-- **Smart playlists**: Most played and Recently played (top 50), automatic
-  from your on-device play history, pinned in Playlists
+  import/export any playlist (including Liked) as an .m3u file.
+  Playlist cards show a 2×2 cover collage of their first four songs,
+  and every card (including Liked / Most played / Recently played)
+  can be hold-dragged to a new position in the grid
+- **Smart playlists**: Liked songs, Most played and Recently played
+  (top 50), automatic from your on-device play history, with the
+  heart / trending / history sign as a badge over their collage
 - **Duplicate finder** (Settings → Library): groups the same song saved
   more than once; you choose which copies to delete, nothing is automatic
 - **Folders**: Play all / Shuffle buttons on every folder
@@ -176,3 +182,12 @@ favourites and play counts live in a local SQLite database on the phone.
 The only permissions are reading audio files, showing the playback
 notification, running the foreground playback service, and opening the
 system equalizer.
+
+## Licence
+
+Music is free and open-source software under the **MIT License**.
+Copyright (c) 2026 Sathi Patra. See [LICENSE](LICENSE) for the full
+text. The libraries it is built with (AndroidX, Media3, Kotlin,
+kotlinx.coroutines and Guava) are used under the Apache License,
+Version 2.0; their full licence text is in the app under
+Settings → About → Open-source licenses.
