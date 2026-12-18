@@ -83,6 +83,7 @@ import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CardDefaults
@@ -154,6 +155,7 @@ import com.localwave.player.util.PLAYLIST_KEY_MOST
 import com.localwave.player.util.PLAYLIST_KEY_RECENT
 import com.localwave.player.util.movePlaylistEntry
 import com.localwave.player.util.playlistEntryOrder
+import com.localwave.player.util.playlistRowHeightDp
 import com.localwave.player.util.queueDragCrossing
 import com.localwave.player.util.queueEdgeScrollSpeedPxPerSec
 import com.localwave.player.util.selectionKey
@@ -808,12 +810,38 @@ fun SongsScreen(
 private fun GroupOverflowMenu(
     contentDescription: String,
     onAddToPlaylist: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box(modifier) {
-        IconButton(onClick = { expanded = true }) {
-            Icon(Icons.Filled.MoreVert, contentDescription = contentDescription)
+        if (compact) {
+            // 1.6.7: small subtle circle on album covers — the
+            // 40dp touch target stays, the visible disc is
+            // only 28dp and semi-transparent so it no longer
+            // covers the cover corner.
+            IconButton(
+                onClick = { expanded = true },
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(
+                    Modifier.size(28.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.45f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Filled.MoreVert,
+                        contentDescription = contentDescription,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        } else {
+            IconButton(onClick = { expanded = true }) {
+                Icon(Icons.Filled.MoreVert, contentDescription = contentDescription)
+            }
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(
@@ -858,13 +886,9 @@ fun AlbumsScreen(
                         GroupOverflowMenu(
                             contentDescription = "Album options",
                             onAddToPlaylist = { onAddToPlaylist(album) },
+                            compact = true,
                             modifier = Modifier.align(Alignment.TopEnd)
-                                .padding(4.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    MaterialTheme.colorScheme.surface
-                                        .copy(alpha = 0.85f)
-                                )
+                                .padding(2.dp)
                         )
                     }
                 }
@@ -1000,7 +1024,8 @@ private fun PlaylistImportButton(
     librarySongs: List<Song>,
     existingPlaylistNames: List<String>,
     onImportPlaylist: (String, List<Song>) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1052,11 +1077,31 @@ private fun PlaylistImportButton(
                 }
         },
         enabled = !importing,
-        modifier = modifier
+        modifier = modifier,
+        contentPadding = if (compact) {
+            PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+        } else {
+            ButtonDefaults.ContentPadding
+        }
     ) {
-        Icon(Icons.Filled.FileOpen, contentDescription = null)
-        Spacer(Modifier.width(6.dp))
-        Text(if (importing) "Importing…" else "Import playlist", maxLines = 1)
+        Icon(
+            Icons.Filled.FileOpen, contentDescription = null,
+            modifier = Modifier.size(if (compact) 18.dp else 24.dp)
+        )
+        Spacer(Modifier.width(if (compact) 3.dp else 6.dp))
+        Text(
+            when {
+                importing -> "Importing…"
+                compact -> "Import"
+                else -> "Import playlist"
+            },
+            maxLines = 1,
+            style = if (compact) {
+                MaterialTheme.typography.labelMedium
+            } else {
+                MaterialTheme.typography.labelLarge
+            }
+        )
     }
 
     report?.let { shown ->
@@ -1278,7 +1323,9 @@ fun PlaylistsScreen(
             "Hold and drag to rearrange playlists",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+            modifier = Modifier.padding(
+                start = 16.dp, end = 16.dp, top = 2.dp, bottom = 6.dp
+            )
         )
         val entryKeys = playlistEntryOrder(
             savedEntryOrder, playlists.map { it.id }
@@ -1290,7 +1337,12 @@ fun PlaylistsScreen(
         var dragOffsetY by remember { mutableFloatStateOf(0f) }
         var dragFingerY by remember { mutableFloatStateOf(0f) }
         var settling by remember { mutableStateOf(false) }
-        val rowHeightPx = with(LocalDensity.current) { 84.dp.toPx() }
+        val rowHeightDp = playlistRowHeightDp(
+            LocalDensity.current.fontScale
+        )
+        val rowHeightPx = with(LocalDensity.current) {
+            (rowHeightDp + 8f).dp.toPx()
+        }
         val edgePx = with(LocalDensity.current) { 72.dp.toPx() }
         val maxScrollSpeedPx = with(LocalDensity.current) { 800.dp.toPx() }
         val haptics = LocalHapticFeedback.current
@@ -1333,7 +1385,10 @@ fun PlaylistsScreen(
         LazyColumn(
             Modifier.fillMaxWidth().weight(1f),
             state = listState,
-            userScrollEnabled = draggingKey == null
+            userScrollEnabled = draggingKey == null,
+            // Top padding so the first card can never sit
+            // clipped under the hint line (1.6.7).
+            contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp)
         ) {
             itemsIndexed(
                 orderState,
@@ -1395,7 +1450,7 @@ fun PlaylistsScreen(
                 Card(
                     modifier = Modifier.fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .height(76.dp)
+                        .height(rowHeightDp.dp)
                         .then(
                             if (isDragging) {
                                 Modifier.zIndex(1f).graphicsLayer {
@@ -1489,7 +1544,7 @@ fun PlaylistsScreen(
                 ) {
                     Row(
                         Modifier.fillMaxSize()
-                            .padding(horizontal = 14.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         when (key) {
@@ -2100,9 +2155,14 @@ fun PlaylistDetailScreen(
                 )
             }
         }
+        // 1.6.7: all four actions on one compact line —
+        // Play all / Shuffle / Import / Export, equal width,
+        // short labels, so the header is narrower and more
+        // songs are visible.
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            Modifier.fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Button(
                 onClick = {
@@ -2111,10 +2171,20 @@ fun PlaylistDetailScreen(
                     }
                 },
                 enabled = songs.isNotEmpty(),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(
+                    horizontal = 4.dp, vertical = 6.dp
+                )
             ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                Spacer(Modifier.width(6.dp)); Text("Play all")
+                Icon(
+                    Icons.Filled.PlayArrow, contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(3.dp))
+                Text(
+                    "Play all", maxLines = 1,
+                    style = MaterialTheme.typography.labelMedium
+                )
             }
             OutlinedButton(
                 onClick = {
@@ -2123,29 +2193,44 @@ fun PlaylistDetailScreen(
                     }
                 },
                 enabled = songs.isNotEmpty(),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(
+                    horizontal = 4.dp, vertical = 6.dp
+                )
             ) {
-                Icon(Icons.Filled.Shuffle, contentDescription = null)
-                Spacer(Modifier.width(6.dp)); Text("Shuffle")
+                Icon(
+                    Icons.Filled.Shuffle, contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(3.dp))
+                Text(
+                    "Shuffle", maxLines = 1,
+                    style = MaterialTheme.typography.labelMedium
+                )
             }
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
             PlaylistImportButton(
                 librarySongs = librarySongs,
                 existingPlaylistNames = existingPlaylistNames,
                 onImportPlaylist = onImportPlaylist,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
+                compact = true
             )
             OutlinedButton(
                 onClick = onExport,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(
+                    horizontal = 4.dp, vertical = 6.dp
+                )
             ) {
-                Icon(Icons.Filled.Share, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text("Export playlist", maxLines = 1)
+                Icon(
+                    Icons.Filled.Share, contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(3.dp))
+                Text(
+                    "Export", maxLines = 1,
+                    style = MaterialTheme.typography.labelMedium
+                )
             }
         }
         Text(

@@ -1373,3 +1373,15 @@ fun movePlaylistEntry(
     if (from < 0) return order
     return movedOrder(order, from, from + delta)
 }
+
+/**
+ * Height (dp) of one Playlists-list card (1.6.7). The fixed
+ * 76dp row clipped the first card's title at larger font
+ * scales, where title + subtitle need more room. The row now
+ * grows with the font scale (capped so drag crossing stays
+ * predictable); every row uses the same height, so crossing
+ * maths remains exact. Vertical card padding is 4dp top and
+ * bottom, so the full row pitch is this + 8dp.
+ */
+fun playlistRowHeightDp(fontScale: Float): Float =
+    88f * fontScale.coerceIn(1f, 1.35f)

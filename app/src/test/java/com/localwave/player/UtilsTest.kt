@@ -34,6 +34,7 @@ import com.localwave.player.util.PLAYLIST_KEY_RECENT
 import com.localwave.player.util.movePlaylistEntry
 import com.localwave.player.util.parsePlaylistEntryOrder
 import com.localwave.player.util.playlistEntryOrder
+import com.localwave.player.util.playlistRowHeightDp
 import com.localwave.player.util.serializePlaylistEntryOrder
 import com.localwave.player.util.userPlaylistIdFromKey
 import com.localwave.player.util.userPlaylistKey
@@ -1066,6 +1067,17 @@ class UtilsTest {
         assertEquals(base, movePlaylistEntry(base, "liked", -1))
         assertEquals(base, movePlaylistEntry(base, "user:1", 1))
         assertEquals(base, movePlaylistEntry(base, "user:99", 1))
+    }
+
+
+    @Test
+    fun playlistRowHeightGrowsWithFontScale() {
+        // 1.6.7: fixed 76dp clipped the first card title.
+        assertEquals(88f, playlistRowHeightDp(1f), 0.01f)
+        assertEquals(88f, playlistRowHeightDp(0.85f), 0.01f)
+        assertEquals(105.6f, playlistRowHeightDp(1.2f), 0.01f)
+        // Capped so drag crossing stays predictable.
+        assertEquals(118.8f, playlistRowHeightDp(1.5f), 0.01f)
     }
 
 }
