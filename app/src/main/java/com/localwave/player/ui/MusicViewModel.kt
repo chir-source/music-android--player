@@ -24,6 +24,8 @@ import com.localwave.player.util.duplicateGroups
 import com.localwave.player.util.mostPlayedIds
 import com.localwave.player.util.recentlyPlayedIds
 import com.localwave.player.util.resumablePosition
+import com.localwave.player.util.BulkPlaylistAdd
+import com.localwave.player.util.planBulkPlaylistAdd
 import com.localwave.player.util.withoutSong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -292,11 +294,17 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
      * its local references, and take it out of the play queue. No
      * manual refresh needed.
      */
-    fun onSongDeleted(songId: Long) {
-        deletedSongIds += songId
-        _songs.value = withoutSong(_songs.value, songId) { it.id }
-        player.removeSongFromQueue(songId)
-        viewModelScope.launch { dao.removeSongReferences(songId) }
+    fun onSongDeleted(songId: Long) = onSongsDeleted(listOf(songId))
+
+    /** Batch form of [onSongDeleted] (batch select delete). */
+    fun onSongsDeleted(songIds: List<Long>) {
+        val distinct = songIds.distinct()
+        deletedSongIds += distinct
+        _songs.value = _songs.value.filter { it.id !in distinct }
+        distinct.forEach { player.removeSongFromQueue(it) }
+        viewModelScope.launch {
+            distinct.forEach { dao.removeSongReferences(it) }
+        }
     }
 
     fun songById(id: Long?): Song? = id?.let { wanted -> _songs.value.firstOrNull { it.id == wanted } }
@@ -357,6 +365,17 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Mark every song favourite (batch select; never un-favourites). */
+    fun addFavorites(songs: List<Song>) {
+        viewModelScope.launch {
+            songs.map { it.id }.distinct().forEach { id ->
+                if (id !in favoriteIds.value) {
+                    dao.addFavorite(FavoriteEntity(id))
+                }
+            }
+        }
+    }
+
     // ---- Playlists ----------------------------------------------------------
 
     fun createPlaylist(name: String, firstSong: Song? = null) {
@@ -390,6 +409,39 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * Add a whole folder/album/artist to [playlistId], in displayed
+     * order, skipping songs already there. [onResult] runs on the
+     * main thread with the added/skipped counts for the toast.
+     */
+    fun addSongsToPlaylist(
+        playlistId: Long,
+        songs: List<Song>,
+        onResult: (BulkPlaylistAdd) -> Unit
+    ) {
+        viewModelScope.launch {
+            onResult(dao.addSongsToPlaylist(playlistId, songs.map { it.id }))
+        }
+    }
+
+    /**
+     * Create a new playlist holding a whole folder/album/artist,
+     * distinct songs in displayed order.
+     */
+    fun createPlaylistWithSongs(
+        name: String,
+        songs: List<Song>,
+        onResult: (BulkPlaylistAdd) -> Unit
+    ) {
+        val clean = name.trim()
+        if (clean.isEmpty() || songs.isEmpty()) return
+        val plan = planBulkPlaylistAdd(songs.map { it.id }, emptyList())
+        viewModelScope.launch {
+            dao.insertPlaylistWithSongs(clean, plan.songIdsToAdd)
+            onResult(plan)
+        }
+    }
+
+    /**
      * Create a playlist from an imported .m3u file. [songs] is the
      * matched list in file order, duplicates included. The caller
      * (Screens) has already made [name] unique and reports the
@@ -410,6 +462,11 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     /** Remove one exact entry (the right copy of a duplicated song). */
     fun removeFromPlaylistEntry(entryId: Long) {
         viewModelScope.launch { dao.removePlaylistSongById(entryId) }
+    }
+
+    /** Remove the selected entries of a playlist (batch select). */
+    fun removeFromPlaylistEntries(entryIds: List<Long>) {
+        viewModelScope.launch { dao.removePlaylistSongsByIds(entryIds) }
     }
 
     fun moveInPlaylist(playlistId: Long, songs: List<Song>, from: Int, to: Int) {

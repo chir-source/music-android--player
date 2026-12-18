@@ -125,12 +125,19 @@ import com.localwave.player.ui.PlaylistUi
 import com.localwave.player.ui.PlaylistsScreen
 import com.localwave.player.ui.QueueScreen
 import com.localwave.player.ui.SearchScreen
+import com.localwave.player.ui.SelectionActionBar
+import com.localwave.player.ui.SongSelection
 import com.localwave.player.ui.SettingsScreen
 import com.localwave.player.ui.SongListDetailScreen
 import com.localwave.player.ui.DuplicatesScreen
 import com.localwave.player.ui.SongsScreen
 import com.localwave.player.util.M3uEntry
 import com.localwave.player.util.buildM3u
+import com.localwave.player.util.bulkPlaylistAddMessage
+import com.localwave.player.util.selectAllKeys
+import com.localwave.player.util.selectedIndicesInOrder
+import com.localwave.player.util.selectionKey
+import com.localwave.player.util.toggleSelection
 import com.localwave.player.util.formatDuration
 import com.localwave.player.util.formatSize
 import com.localwave.player.util.miniPlayerAlpha
@@ -391,12 +398,138 @@ private fun LocalWaveAppContent(
     var showQueue by remember { mutableStateOf(false) }
     var menuSong by remember { mutableStateOf<Song?>(null) }
     var addToPlaylistSong by remember { mutableStateOf<Song?>(null) }
+    // Songs waiting for a playlist choice (whole folder/album/
+    // artist, or a batch selection): heading line, suggested name
+    // for a new playlist, songs in displayed order.
+    var addAllToPlaylist by remember {
+        mutableStateOf<Triple<String, String, List<Song>>?>(null)
+    }
+    var newPlaylistSongs by remember {
+        mutableStateOf<Pair<String, List<Song>>?>(null)
+    }
+    // Batch selection (1.6.5): long-press a song in Songs, Folder,
+    // Album, Artist, Search or Playlist detail.
+    var selectionActive by remember { mutableStateOf(false) }
+    var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingBatchDelete by remember {
+        mutableStateOf<List<Song>?>(null)
+    }
     var newPlaylistSong by remember { mutableStateOf<Song?>(null) }
     var detailsSong by remember { mutableStateOf<Song?>(null) }
     var searchQuery by remember { mutableStateOf("") }
 
     fun toast(message: String) =
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+
+    // Open the playlist chooser for a whole folder/album/artist.
+    fun requestAddAllToPlaylist(sourceName: String, songs: List<Song>) {
+        if (songs.isEmpty()) {
+            toast("No songs to add")
+        } else {
+            addAllToPlaylist = Triple(
+                "${songs.size} songs from \u201c$sourceName\u201d",
+                sourceName,
+                songs
+            )
+        }
+    }
+
+    fun exitSelection() {
+        selectionActive = false
+        selectedKeys = emptySet()
+    }
+
+    // Selection belongs to one list: leaving the screen, switching
+    // tab, changing the search text or the sort order clears it, so
+    // row keys can never point at a different list.
+    LaunchedEffect(detail, tab, searchQuery, sortOrder) {
+        if (selectionActive) exitSelection()
+    }
+
+    // The selection handed to every selectable list screen. The bar
+    // receives the displayed songs, so actions always run on the
+    // selected songs in displayed order.
+    val songSelection = SongSelection(
+        active = selectionActive,
+        selectedKeys = selectedKeys,
+        onToggle = { index, song ->
+            selectedKeys = toggleSelection(
+                selectedKeys, selectionKey(index, song.id)
+            )
+        },
+        onLongPress = { index, song ->
+            if (!selectionActive) {
+                selectionActive = true
+                selectedKeys = setOf(selectionKey(index, song.id))
+            } else {
+                selectedKeys = toggleSelection(
+                    selectedKeys, selectionKey(index, song.id)
+                )
+            }
+        },
+        bar = { displayed ->
+            val indices = selectedIndicesInOrder(
+                selectedKeys, displayed.map { it.id }
+            )
+            val chosen = indices.map { displayed[it] }
+            val currentDetail = detail
+            val inUserPlaylist = currentDetail is Detail.PlaylistDetail
+            SelectionActionBar(
+                selectedCount = indices.size,
+                totalCount = displayed.size,
+                onSelectAll = {
+                    selectedKeys = selectAllKeys(displayed.map { it.id })
+                },
+                onClear = { selectedKeys = emptySet() },
+                onClose = { exitSelection() },
+                onAddToPlaylist = {
+                    addAllToPlaylist = Triple(
+                        "${chosen.size} selected songs",
+                        "",
+                        chosen
+                    )
+                    exitSelection()
+                },
+                onAddToQueue = {
+                    vm.player.addSongsToQueue(chosen)
+                    toast("Added ${chosen.size} songs to queue")
+                    exitSelection()
+                },
+                onPlayNext = {
+                    vm.player.playNextSongs(chosen)
+                    toast("Playing ${chosen.size} songs next")
+                    exitSelection()
+                },
+                onFavorite = {
+                    vm.addFavorites(chosen)
+                    toast("Added ${chosen.size} songs to favourites")
+                    exitSelection()
+                },
+                onRemoveFromPlaylist = if (inUserPlaylist) {
+                    {
+                        val playlist = playlists.firstOrNull {
+                            it.id == currentDetail.playlistId
+                        }
+                        val entryIds = indices.mapNotNull { index ->
+                            playlist?.entryIds?.getOrNull(index)
+                        }
+                        if (playlist != null && entryIds.isNotEmpty()) {
+                            vm.removeFromPlaylistEntries(entryIds)
+                            toast(
+                                "Removed ${entryIds.size} songs from " +
+                                    "\u201c${playlist.name}\u201d"
+                            )
+                        }
+                        exitSelection()
+                    }
+                } else null,
+                onDelete = {
+                    pendingBatchDelete =
+                        chosen.distinctBy { it.id }
+                }
+            )
+        }
+    )
 
     // ---- Permissions -------------------------------------------------------
     val audioPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -464,23 +597,31 @@ private fun LocalWaveAppContent(
     }
 
     // ---- Delete from device --------------------------------------------------
-    // The song awaiting the system delete-consent dialog (Android 11+).
-    // The result must be checked: only RESULT_OK means the file is
-    // gone. Previously the callback just refreshed the library either
-    // way, and detail screens held snapshots, so a deleted song stayed
-    // visible in the list until a manual refresh.
-    var pendingDelete by remember { mutableStateOf<Song?>(null) }
+    // The songs awaiting the system delete-consent dialog (Android
+    // 11+; one request can cover many files for batch select).
+    // The result must be checked: only RESULT_OK means the files
+    // are gone. Previously the callback just refreshed the library
+    // either way, and detail screens held snapshots, so a deleted
+    // song stayed visible in the list until a manual refresh.
+    var pendingDelete by remember { mutableStateOf<List<Song>?>(null) }
     val deleteLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
-        val song = pendingDelete
+        val deleting = pendingDelete
         pendingDelete = null
-        if (song != null) {
+        if (!deleting.isNullOrEmpty()) {
             if (result.resultCode == android.app.Activity.RESULT_OK) {
-                vm.onSongDeleted(song.id)
-                toast("Deleted \u201c${song.title}\u201d")
-                // Reconcile with MediaStore in the background; the row
-                // is already gone and cannot reappear (tombstone).
+                vm.onSongsDeleted(deleting.map { it.id })
+                toast(
+                    if (deleting.size == 1) {
+                        "Deleted \u201c${deleting.first().title}\u201d"
+                    } else {
+                        "Deleted ${deleting.size} songs"
+                    }
+                )
+                // Reconcile with MediaStore in the background; the
+                // rows are already gone and cannot reappear
+                // (tombstones).
                 vm.refreshLibrary()
             } else {
                 toast("Delete cancelled")
@@ -488,30 +629,43 @@ private fun LocalWaveAppContent(
         }
     }
 
-    fun deleteSong(song: Song) {
+    fun deleteSongs(toDelete: List<Song>) {
+        val distinct = toDelete.distinctBy { it.id }
+        if (distinct.isEmpty()) return
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val request = MediaStore.createDeleteRequest(
-                    context.contentResolver, listOf(song.uri)
+                    context.contentResolver, distinct.map { it.uri }
                 )
-                pendingDelete = song
+                pendingDelete = distinct
                 deleteLauncher.launch(
                     IntentSenderRequest.Builder(request.intentSender).build()
                 )
             } else {
-                val rows = context.contentResolver.delete(song.uri, null, null)
-                if (rows > 0) {
-                    vm.onSongDeleted(song.id)
-                    toast("Deleted \u201c${song.title}\u201d")
+                val deleted = distinct.filter { song ->
+                    runCatching {
+                        context.contentResolver.delete(song.uri, null, null) > 0
+                    }.getOrDefault(false)
+                }
+                if (deleted.isNotEmpty()) {
+                    vm.onSongsDeleted(deleted.map { it.id })
+                    toast(
+                        if (deleted.size == 1) {
+                            "Deleted \u201c${deleted.first().title}\u201d"
+                        } else {
+                            "Deleted ${deleted.size} songs"
+                        }
+                    )
                     vm.refreshLibrary()
-                } else toast("Could not delete this file")
+                } else toast("Could not delete these files")
             }
         }.onFailure { error ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-                error is RecoverableSecurityException
+                error is RecoverableSecurityException &&
+                distinct.size == 1
             ) {
                 runCatching {
-                    pendingDelete = song
+                    pendingDelete = distinct
                     deleteLauncher.launch(
                         IntentSenderRequest.Builder(
                             error.userAction.actionIntent.intentSender
@@ -522,10 +676,13 @@ private fun LocalWaveAppContent(
                     toast("Could not delete this file")
                 }
             } else {
-                toast("Could not delete this file")
+                pendingDelete = null
+                toast("Could not delete these files")
             }
         }
     }
+
+    fun deleteSong(song: Song) = deleteSongs(listOf(song))
 
     fun shareSong(song: Song) {
         val intent = Intent(Intent.ACTION_SEND).apply {
@@ -598,6 +755,10 @@ private fun LocalWaveAppContent(
             showNowPlaying -> closePlayer()
             else -> detail = null
         }
+    }
+    // Back exits batch selection before leaving the screen.
+    BackHandler(enabled = selectionActive && !showNowPlaying) {
+        exitSelection()
     }
 
     if (!hasPermission) {
@@ -776,7 +937,13 @@ private fun LocalWaveAppContent(
                                 favoriteIds = favoriteIds,
                                 onBack = { detail = null },
                                 onPlay = play,
-                                onMenu = { menuSong = it }
+                                onMenu = { menuSong = it },
+                                selection = songSelection,
+                                onAddAllToPlaylist = {
+                                    requestAddAllToPlaylist(
+                                        album.name, album.songs
+                                    )
+                                }
                             )
                         }
                     }
@@ -795,7 +962,13 @@ private fun LocalWaveAppContent(
                                 favoriteIds = favoriteIds,
                                 onBack = { detail = null },
                                 onPlay = play,
-                                onMenu = { menuSong = it }
+                                onMenu = { menuSong = it },
+                                selection = songSelection,
+                                onAddAllToPlaylist = {
+                                    requestAddAllToPlaylist(
+                                        artist.name, artist.songs
+                                    )
+                                }
                             )
                         }
                     }
@@ -814,7 +987,13 @@ private fun LocalWaveAppContent(
                                 favoriteIds = favoriteIds,
                                 onBack = { detail = null },
                                 onPlay = play,
-                                onMenu = { menuSong = it }
+                                onMenu = { menuSong = it },
+                                selection = songSelection,
+                                onAddAllToPlaylist = {
+                                    requestAddAllToPlaylist(
+                                        folder.name, folder.songs
+                                    )
+                                }
                             )
                         }
                     }
@@ -833,6 +1012,7 @@ private fun LocalWaveAppContent(
                                 onBack = { detail = null },
                                 onPlay = play,
                                 onMenu = { menuSong = it },
+                                selection = songSelection,
                                 // Exact-row remove by entry id, so
                                 // one copy of a duplicated song
                                 // removes the copy that was tapped.
@@ -865,7 +1045,14 @@ private fun LocalWaveAppContent(
                     }
                     Detail.Folders -> Column(Modifier.fillMaxSize()) {
                         DetailHeader("Folders") { detail = null }
-                        FoldersScreen(vm.folders(songs), { detail = Detail.FolderDetail(it.name) }, play)
+                        FoldersScreen(
+                            vm.folders(songs),
+                            { detail = Detail.FolderDetail(it.name) },
+                            play,
+                            onAddToPlaylist = { folder ->
+                                requestAddAllToPlaylist(folder.name, folder.songs)
+                            }
+                        )
                     }
                     Detail.Favorites -> SongListDetailScreen(
                         title = "Liked songs",
@@ -877,6 +1064,7 @@ private fun LocalWaveAppContent(
                         onBack = { detail = null },
                         onPlay = play,
                         onMenu = { menuSong = it },
+                        selection = songSelection,
                         onExport = { exportM3u("Liked songs", favorites) }
                     )
                     Detail.MostPlayed -> SongListDetailScreen(
@@ -889,6 +1077,7 @@ private fun LocalWaveAppContent(
                         onBack = { detail = null },
                         onPlay = play,
                         onMenu = { menuSong = it },
+                        selection = songSelection,
                         onExport = { exportM3u("Most played", mostPlayed) }
                     )
                     Detail.RecentlyPlayed -> SongListDetailScreen(
@@ -901,6 +1090,7 @@ private fun LocalWaveAppContent(
                         onBack = { detail = null },
                         onPlay = play,
                         onMenu = { menuSong = it },
+                        selection = songSelection,
                         onExport = {
                             exportM3u("Recently played", recentlyPlayed)
                         }
@@ -925,7 +1115,8 @@ private fun LocalWaveAppContent(
                             currentSongId = playerState.currentSongId,
                             favoriteIds = favoriteIds,
                             onPlay = play,
-                            onMenu = { menuSong = it }
+                            onMenu = { menuSong = it },
+                            selection = songSelection
                         )
                     }
                     Detail.Settings -> Column(Modifier.fillMaxSize()) {
@@ -989,14 +1180,25 @@ private fun LocalWaveAppContent(
                         favoriteIds = favoriteIds,
                         onSortChange = { vm.setSortOrder(it) },
                         onPlay = play,
-                        onMenu = { menuSong = it }
+                        onMenu = { menuSong = it },
+                        selection = songSelection
                     )
-                    Tab.ALBUMS -> AlbumsScreen(vm.albums(songs)) {
-                        detail = Detail.AlbumDetail(it.id, it.name)
-                    }
-                    Tab.ARTISTS -> ArtistsScreen(vm.artists(songs)) {
-                        detail = Detail.ArtistDetail(it.name)
-                    }
+                    Tab.ALBUMS -> AlbumsScreen(
+                        vm.albums(songs),
+                        onOpen = {
+                            detail = Detail.AlbumDetail(it.id, it.name)
+                        },
+                        onAddToPlaylist = { album ->
+                            requestAddAllToPlaylist(album.name, album.songs)
+                        }
+                    )
+                    Tab.ARTISTS -> ArtistsScreen(
+                        vm.artists(songs),
+                        onOpen = { detail = Detail.ArtistDetail(it.name) },
+                        onAddToPlaylist = { artist ->
+                            requestAddAllToPlaylist(artist.name, artist.songs)
+                        }
+                    )
                     // Folders tab root: the folders list directly
                     // (same screen/route the Home banner used);
                     // tapping a folder opens FolderDetail, Back
@@ -1005,7 +1207,10 @@ private fun LocalWaveAppContent(
                     Tab.FOLDERS -> FoldersScreen(
                         vm.folders(songs),
                         { detail = Detail.FolderDetail(it.name) },
-                        play
+                        play,
+                        onAddToPlaylist = { folder ->
+                            requestAddAllToPlaylist(folder.name, folder.songs)
+                        }
                     )
                     Tab.PLAYLISTS -> PlaylistsScreen(
                         playlists = playlists,
@@ -1255,6 +1460,142 @@ private fun LocalWaveAppContent(
                 }
             }
         }
+    }
+
+    // ---- Batch delete confirmation -----------------------------------------
+    pendingBatchDelete?.let { deleting ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingBatchDelete = null },
+            containerColor = dynamicContainerColor(
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            ),
+            title = {
+                Text(
+                    if (deleting.size == 1) "Delete this song?"
+                    else "Delete ${deleting.size} songs?"
+                )
+            },
+            text = {
+                Text(
+                    "The selected " +
+                        (if (deleting.size == 1) "file" else "files") +
+                        " will be deleted from this device. " +
+                        "Android will ask you to confirm once more. " +
+                        "This cannot be undone."
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        pendingBatchDelete = null
+                        exitSelection()
+                        deleteSongs(deleting)
+                    }
+                ) {
+                    Text(
+                        "Delete",
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { pendingBatchDelete = null }
+                ) { Text("Cancel") }
+            }
+        )
+    }
+
+    // ---- Add whole folder/album/artist to playlist -----------------------
+    addAllToPlaylist?.let { (heading, suggestedName, groupSongs) ->
+        ModalBottomSheet(
+            onDismissRequest = { addAllToPlaylist = null },
+            containerColor = dynamicContainerColor(
+                MaterialTheme.colorScheme.surfaceContainerLow
+            )
+        ) {
+            Column(Modifier.fillMaxWidth().padding(bottom = 28.dp)) {
+                Text(
+                    "Add to playlist",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                )
+                Text(
+                    heading,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (playlists.isEmpty()) {
+                    Text(
+                        "You have no playlists yet.",
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                // User playlists only: Liked songs and the smart
+                // lists (Most/Recently played) are never targets.
+                playlists.forEach { playlist: PlaylistUi ->
+                    ListItem(
+                        headlineContent = { Text(playlist.name) },
+                        supportingContent = { Text("${playlist.songs.size} songs") },
+                        leadingContent = {
+                            Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(horizontal = 4.dp)
+                            .clickable {
+                                addAllToPlaylist = null
+                                vm.addSongsToPlaylist(
+                                    playlist.id, groupSongs
+                                ) { result ->
+                                    toast(
+                                        bulkPlaylistAddMessage(
+                                            result.songIdsToAdd.size,
+                                            result.skippedCount,
+                                            playlist.name
+                                        )
+                                    )
+                                }
+                            }
+                    )
+                }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
+                    Button(
+                        onClick = {
+                            newPlaylistSongs = suggestedName to groupSongs
+                            addAllToPlaylist = null
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("New playlist with these songs")
+                    }
+                }
+            }
+        }
+    }
+
+    newPlaylistSongs?.let { (sourceName, groupSongs) ->
+        NameDialog(
+            title = "New playlist",
+            initial = sourceName,
+            confirmLabel = "Create",
+            onDismiss = { newPlaylistSongs = null },
+            onConfirm = { name ->
+                vm.createPlaylistWithSongs(name, groupSongs) { result ->
+                    toast(
+                        bulkPlaylistAddMessage(
+                            result.songIdsToAdd.size,
+                            result.skippedCount,
+                            name.trim()
+                        )
+                    )
+                }
+                newPlaylistSongs = null
+            }
+        )
     }
 
     newPlaylistSong?.let { song ->

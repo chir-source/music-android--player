@@ -485,6 +485,31 @@ class PlayerController(private val context: Context) {
         refresh(c)
     }
 
+    /** Insert [songs] right after the current track, in order. */
+    fun playNextSongs(songs: List<Song>) {
+        val c = controller ?: return
+        if (songs.isEmpty()) return
+        if (c.mediaItemCount == 0) {
+            playSongs(songs); return
+        }
+        c.addMediaItems(
+            (c.currentMediaItemIndex + 1).coerceAtMost(c.mediaItemCount),
+            songs.map { it.toMediaItem() }
+        )
+        refresh(c)
+    }
+
+    /** Append [songs] to the end of the queue, in order. */
+    fun addSongsToQueue(songs: List<Song>) {
+        val c = controller ?: return
+        if (songs.isEmpty()) return
+        if (c.mediaItemCount == 0) {
+            playSongs(songs); return
+        }
+        c.addMediaItems(songs.map { it.toMediaItem() })
+        refresh(c)
+    }
+
     fun removeFromQueue(index: Int) {
         val c = controller ?: return
         if (index in 0 until c.mediaItemCount &&

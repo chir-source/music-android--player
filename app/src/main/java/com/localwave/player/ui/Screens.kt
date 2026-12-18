@@ -17,7 +17,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.heightIn
@@ -53,12 +56,15 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.PlaylistRemove
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Search
@@ -69,6 +75,7 @@ import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -77,6 +84,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -116,6 +125,7 @@ import com.localwave.player.util.m3uEntryLabel
 import com.localwave.player.util.matchM3uEntries
 import com.localwave.player.util.parseM3u
 import com.localwave.player.util.playlistNameFromFileName
+import com.localwave.player.util.selectionKey
 import com.localwave.player.util.uniquePlaylistName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -240,6 +250,7 @@ internal fun rememberSongArtKeyed(
     return state.value
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SongRow(
     song: Song,
@@ -248,10 +259,26 @@ fun SongRow(
     onClick: () -> Unit,
     onMenu: () -> Unit,
     modifier: Modifier = Modifier,
-    leadingNumber: Int? = null
+    leadingNumber: Int? = null,
+    // Batch selection (1.6.5): long-press enters selection mode;
+    // in that mode taps toggle and a checkbox shows the state.
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    onLongClick: (() -> Unit)? = null
 ) {
     ListItem(
-        modifier = modifier.clickable { onClick() },
+        modifier = modifier.combinedClickable(
+            onClick = onClick,
+            onLongClick = onLongClick
+        ),
+        colors = if (selected) {
+            ListItemDefaults.colors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer
+                    .copy(alpha = 0.55f)
+            )
+        } else {
+            ListItemDefaults.colors()
+        },
         headlineContent = {
             Text(
                 song.title,
@@ -270,7 +297,15 @@ fun SongRow(
             )
         },
         leadingContent = {
-            if (leadingNumber != null) {
+            if (selectionMode) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = selected,
+                        onCheckedChange = { onClick() }
+                    )
+                    AlbumArt(song.artwork, 48.dp)
+                }
+            } else if (leadingNumber != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         leadingNumber.toString(),
@@ -300,8 +335,10 @@ fun SongRow(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                IconButton(onClick = onMenu) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = "Song options")
+                if (!selectionMode) {
+                    IconButton(onClick = onMenu) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Song options")
+                    }
                 }
             }
         }
@@ -339,6 +376,122 @@ fun EmptyState(title: String, message: String) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+}
+
+/**
+ * Batch-selection state handed to a song list screen. Null (the
+ * default) disables selection on that screen. [bar] is rendered by
+ * the screen above its list and receives the displayed songs, so
+ * the caller can compute the selected songs in displayed order.
+ */
+class SongSelection(
+    val active: Boolean,
+    val selectedKeys: Set<String>,
+    val onToggle: (Int, Song) -> Unit,
+    val onLongPress: (Int, Song) -> Unit,
+    val bar: @Composable (List<Song>) -> Unit
+)
+
+/**
+ * Selection action bar: count, Select all, Clear, close (X), and
+ * the batch actions as a horizontally scrolling row of labelled
+ * buttons. Actions are disabled when nothing is selected.
+ * [onRemoveFromPlaylist] is only passed inside a user playlist.
+ */
+@Composable
+fun SelectionActionBar(
+    selectedCount: Int,
+    totalCount: Int,
+    onSelectAll: () -> Unit,
+    onClear: () -> Unit,
+    onClose: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onAddToQueue: () -> Unit,
+    onPlayNext: () -> Unit,
+    onFavorite: () -> Unit,
+    onRemoveFromPlaylist: (() -> Unit)?,
+    onDelete: () -> Unit
+) {
+    Surface(
+        color = dynamicContainerColor(
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Filled.Close, contentDescription = "Exit selection")
+                }
+                Text(
+                    "$selectedCount selected",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = onSelectAll,
+                    enabled = selectedCount < totalCount
+                ) { Text("Select all") }
+                TextButton(
+                    onClick = onClear,
+                    enabled = selectedCount > 0
+                ) { Text("Clear") }
+            }
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                val enabled = selectedCount > 0
+                TextButton(onClick = onAddToPlaylist, enabled = enabled) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.PlaylistAdd,
+                        contentDescription = null
+                    )
+                    Spacer(Modifier.width(4.dp)); Text("Add to playlist")
+                }
+                TextButton(onClick = onAddToQueue, enabled = enabled) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.QueueMusic,
+                        contentDescription = null
+                    )
+                    Spacer(Modifier.width(4.dp)); Text("Add to queue")
+                }
+                TextButton(onClick = onPlayNext, enabled = enabled) {
+                    Icon(Icons.Filled.SkipNext, contentDescription = null)
+                    Spacer(Modifier.width(4.dp)); Text("Play next")
+                }
+                TextButton(onClick = onFavorite, enabled = enabled) {
+                    Icon(Icons.Filled.Favorite, contentDescription = null)
+                    Spacer(Modifier.width(4.dp)); Text("Favourite")
+                }
+                if (onRemoveFromPlaylist != null) {
+                    TextButton(
+                        onClick = onRemoveFromPlaylist, enabled = enabled
+                    ) {
+                        Icon(
+                            Icons.Filled.PlaylistRemove,
+                            contentDescription = null
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Remove from playlist")
+                    }
+                }
+                TextButton(onClick = onDelete, enabled = enabled) {
+                    Icon(
+                        Icons.Filled.Delete,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "Delete",
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -539,7 +692,8 @@ fun SongsScreen(
     favoriteIds: Set<Long>,
     onSortChange: (SortOrder) -> Unit,
     onPlay: (List<Song>, Int, Boolean) -> Unit,
-    onMenu: (Song) -> Unit
+    onMenu: (Song) -> Unit,
+    selection: SongSelection? = null
 ) {
     val sorted = remember(songs, sortOrder) { songs.sortedBy(sortOrder) }
     var sortMenu by remember { mutableStateOf(false) }
@@ -579,6 +733,7 @@ fun SongsScreen(
                 }
             }
         }
+        if (selection?.active == true) selection.bar(sorted)
         if (sorted.isEmpty()) {
             EmptyState("No songs", "No audio files were found on this device yet.")
         } else {
@@ -586,8 +741,18 @@ fun SongsScreen(
                 itemsIndexed(sorted, key = { _, s -> s.id }) { index, song ->
                     SongRow(
                         song, song.id == currentSongId, song.id in favoriteIds,
-                        onClick = { onPlay(sorted, index, false) },
-                        onMenu = { onMenu(song) }
+                        onClick = {
+                            if (selection?.active == true) {
+                                selection.onToggle(index, song)
+                            } else onPlay(sorted, index, false)
+                        },
+                        onMenu = { onMenu(song) },
+                        selectionMode = selection?.active == true,
+                        selected = selection != null &&
+                            selectionKey(index, song.id) in selection.selectedKeys,
+                        onLongClick = selection?.let {
+                            { it.onLongPress(index, song) }
+                        }
                     )
                 }
             }
@@ -595,8 +760,46 @@ fun SongsScreen(
     }
 }
 
+/**
+ * Overflow (\u22ee) menu for an album/artist/folder row or card:
+ * currently one action, "Add to playlist" for the whole group
+ * (1.6.5). [contentDescription] names the group for accessibility.
+ */
 @Composable
-fun AlbumsScreen(albums: List<Album>, onOpen: (Album) -> Unit) {
+private fun GroupOverflowMenu(
+    contentDescription: String,
+    onAddToPlaylist: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier) {
+        IconButton(onClick = { expanded = true }) {
+            Icon(Icons.Filled.MoreVert, contentDescription = contentDescription)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text("Add to playlist") },
+                leadingIcon = {
+                    Icon(
+                        Icons.AutoMirrored.Filled.PlaylistAdd,
+                        contentDescription = null
+                    )
+                },
+                onClick = {
+                    expanded = false
+                    onAddToPlaylist()
+                }
+            )
+        }
+    }
+}
+
+@Composable
+fun AlbumsScreen(
+    albums: List<Album>,
+    onOpen: (Album) -> Unit,
+    onAddToPlaylist: ((Album) -> Unit)? = null
+) {
     if (albums.isEmpty()) {
         EmptyState("No albums", "Albums from your music files will appear here.")
         return
@@ -612,6 +815,19 @@ fun AlbumsScreen(albums: List<Album>, onOpen: (Album) -> Unit) {
             Column(Modifier.clickable { onOpen(album) }) {
                 Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
                     AlbumArt(album.artwork, 400.dp, modifier = Modifier.fillMaxSize(), corner = 14.dp)
+                    if (onAddToPlaylist != null) {
+                        GroupOverflowMenu(
+                            contentDescription = "Album options",
+                            onAddToPlaylist = { onAddToPlaylist(album) },
+                            modifier = Modifier.align(Alignment.TopEnd)
+                                .padding(4.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    MaterialTheme.colorScheme.surface
+                                        .copy(alpha = 0.85f)
+                                )
+                        )
+                    }
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(album.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -628,7 +844,11 @@ fun AlbumsScreen(albums: List<Album>, onOpen: (Album) -> Unit) {
 }
 
 @Composable
-fun ArtistsScreen(artists: List<Artist>, onOpen: (Artist) -> Unit) {
+fun ArtistsScreen(
+    artists: List<Artist>,
+    onOpen: (Artist) -> Unit,
+    onAddToPlaylist: ((Artist) -> Unit)? = null
+) {
     if (artists.isEmpty()) {
         EmptyState("No artists", "Artists from your music files will appear here.")
         return
@@ -642,7 +862,16 @@ fun ArtistsScreen(artists: List<Artist>, onOpen: (Artist) -> Unit) {
                     Text("${artist.songs.size} songs • ${artist.albumCount} albums")
                 },
                 leadingContent = { AlbumArt(artist.artwork, 52.dp, corner = 26.dp) },
-                trailingContent = { Icon(Icons.Filled.Person, contentDescription = null) }
+                trailingContent = {
+                    if (onAddToPlaylist != null) {
+                        GroupOverflowMenu(
+                            contentDescription = "Artist options",
+                            onAddToPlaylist = { onAddToPlaylist(artist) }
+                        )
+                    } else {
+                        Icon(Icons.Filled.Person, contentDescription = null)
+                    }
+                }
             )
         }
     }
@@ -652,7 +881,8 @@ fun ArtistsScreen(artists: List<Artist>, onOpen: (Artist) -> Unit) {
 fun FoldersScreen(
     folders: List<Folder>,
     onOpen: (Folder) -> Unit,
-    onPlay: (List<Song>, Int, Boolean) -> Unit = { _, _, _ -> }
+    onPlay: (List<Song>, Int, Boolean) -> Unit = { _, _, _ -> },
+    onAddToPlaylist: ((Folder) -> Unit)? = null
 ) {
     if (folders.isEmpty()) {
         EmptyState("No folders", "Folders containing music will appear here.")
@@ -683,6 +913,12 @@ fun FoldersScreen(
                         }) {
                             Icon(Icons.Filled.Shuffle,
                                 contentDescription = "Shuffle folder")
+                        }
+                        if (onAddToPlaylist != null) {
+                            GroupOverflowMenu(
+                                contentDescription = "Folder options",
+                                onAddToPlaylist = { onAddToPlaylist(folder) }
+                            )
                         }
                     }
                 }
@@ -1272,7 +1508,12 @@ fun SongListDetailScreen(
     onImportPlaylist: ((String, List<Song>) -> Unit)? = null,
     // Exact-row remove (index + song), so removing one copy of a
     // duplicated song removes the copy that was tapped.
-    onRemoveFromListAt: ((Int, Song) -> Unit)? = null
+    onRemoveFromListAt: ((Int, Song) -> Unit)? = null,
+    // Add every song shown here (whole album/folder/artist) to a
+    // playlist (1.6.5). Null hides the button (playlists, Liked,
+    // smart lists are not bulk-added to themselves).
+    onAddAllToPlaylist: (() -> Unit)? = null,
+    selection: SongSelection? = null
 ) {
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -1311,6 +1552,24 @@ fun SongListDetailScreen(
                 Spacer(Modifier.width(6.dp)); Text("Shuffle")
             }
         }
+        if (onAddAllToPlaylist != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onAddAllToPlaylist,
+                    enabled = songs.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.PlaylistAdd,
+                        contentDescription = null
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Add all to playlist", maxLines = 1)
+                }
+            }
+        }
         // Clearly labelled Import / Export buttons (1.6.2), always
         // shown when available so they are easy to find; exporting an
         // empty playlist explains itself instead of hiding the button.
@@ -1339,6 +1598,7 @@ fun SongListDetailScreen(
                 }
             }
         }
+        if (selection?.active == true) selection.bar(songs)
         if (songs.isEmpty()) {
             EmptyState("Nothing here yet", "Songs you add will appear in this list.")
         } else {
@@ -1353,12 +1613,23 @@ fun SongListDetailScreen(
                         Box(Modifier.weight(1f)) {
                             SongRow(
                                 song, song.id == currentSongId, song.id in favoriteIds,
-                                onClick = { onPlay(songs, index, false) },
+                                onClick = {
+                                    if (selection?.active == true) {
+                                        selection.onToggle(index, song)
+                                    } else onPlay(songs, index, false)
+                                },
                                 onMenu = { onMenu(song) },
-                                leadingNumber = index + 1
+                                leadingNumber = index + 1,
+                                selectionMode = selection?.active == true,
+                                selected = selection != null &&
+                                    selectionKey(index, song.id) in
+                                    selection.selectedKeys,
+                                onLongClick = selection?.let {
+                                    { it.onLongPress(index, song) }
+                                }
                             )
                         }
-                        if (onMove != null) {
+                        if (onMove != null && selection?.active != true) {
                             Column {
                                 TextButton(
                                     onClick = { onMove(index, index - 1) },
@@ -1372,7 +1643,10 @@ fun SongListDetailScreen(
                                 ) { Text("↓") }
                             }
                         }
-                        if (onRemoveFromList != null || onRemoveFromListAt != null) {
+                        if ((onRemoveFromList != null ||
+                                onRemoveFromListAt != null) &&
+                            selection?.active != true
+                        ) {
                             IconButton(onClick = {
                                 if (onRemoveFromListAt != null) {
                                     onRemoveFromListAt(index, song)
@@ -1402,7 +1676,8 @@ fun SearchScreen(
     currentSongId: Long?,
     favoriteIds: Set<Long>,
     onPlay: (List<Song>, Int, Boolean) -> Unit,
-    onMenu: (Song) -> Unit
+    onMenu: (Song) -> Unit,
+    selection: SongSelection? = null
 ) {
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -1436,13 +1711,27 @@ fun SearchScreen(
                 "Type a song, artist, album, folder or genre name. Bengali and other Unicode names work too."
             )
             results.isEmpty() -> EmptyState("No matches", "Nothing in your library matches “$query”.")
-            else -> LazyColumn(Modifier.fillMaxSize()) {
-                itemsIndexed(results, key = { _, s -> s.id }) { index, song ->
-                    SongRow(
-                        song, song.id == currentSongId, song.id in favoriteIds,
-                        onClick = { onPlay(results, index, false) },
-                        onMenu = { onMenu(song) }
-                    )
+            else -> Column(Modifier.fillMaxSize()) {
+                if (selection?.active == true) selection.bar(results)
+                LazyColumn(Modifier.fillMaxSize()) {
+                    itemsIndexed(results, key = { _, s -> s.id }) { index, song ->
+                        SongRow(
+                            song, song.id == currentSongId, song.id in favoriteIds,
+                            onClick = {
+                                if (selection?.active == true) {
+                                    selection.onToggle(index, song)
+                                } else onPlay(results, index, false)
+                            },
+                            onMenu = { onMenu(song) },
+                            selectionMode = selection?.active == true,
+                            selected = selection != null &&
+                                selectionKey(index, song.id) in
+                                selection.selectedKeys,
+                            onLongClick = selection?.let {
+                                { it.onLongPress(index, song) }
+                            }
+                        )
+                    }
                 }
             }
         }

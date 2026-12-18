@@ -21,6 +21,13 @@ import com.localwave.player.util.queueEarlierIndices
 import com.localwave.player.util.fullQueueOrderAfterNextReorder
 import com.localwave.player.util.playNextTargetIndex
 import com.localwave.player.util.queueEdgeScrollSpeedPxPerSec
+import com.localwave.player.util.BulkPlaylistAdd
+import com.localwave.player.util.bulkPlaylistAddMessage
+import com.localwave.player.util.planBulkPlaylistAdd
+import com.localwave.player.util.selectAllKeys
+import com.localwave.player.util.selectedIndicesInOrder
+import com.localwave.player.util.selectionKey
+import com.localwave.player.util.toggleSelection
 import com.localwave.player.util.combinedVolumeFactor
 import com.localwave.player.util.crossfadeVolumeFactor
 import com.localwave.player.util.currentLyricIndex
@@ -913,6 +920,78 @@ class UtilsTest {
         )
         assertEquals(
             0f, queueEdgeScrollSpeedPxPerSec(0f, 0f, 100f, 800f)
+        )
+    }
+
+
+    @Test
+    fun bulkAddToPlaylistDedupesAndKeepsOrder() {
+        // Displayed order kept; songs already in the playlist and
+        // repeats inside the folder/album are skipped once each.
+        val plan = planBulkPlaylistAdd(
+            candidateIds = listOf(5L, 2L, 9L, 2L, 7L),
+            existingIds = listOf(9L, 1L)
+        )
+        assertEquals(listOf(5L, 2L, 7L), plan.songIdsToAdd)
+        assertEquals(2, plan.skippedCount)
+        // Empty folder/album and all-already-there both add nothing.
+        assertEquals(
+            BulkPlaylistAdd(emptyList(), 0),
+            planBulkPlaylistAdd(emptyList(), listOf(1L))
+        )
+        assertEquals(
+            BulkPlaylistAdd(emptyList(), 2),
+            planBulkPlaylistAdd(listOf(1L, 2L), listOf(2L, 1L, 1L))
+        )
+        // New playlist (nothing existing): distinct, in order.
+        assertEquals(
+            listOf(3L, 1L),
+            planBulkPlaylistAdd(listOf(3L, 1L, 3L), emptyList()).songIdsToAdd
+        )
+        assertEquals(
+            "Added 12 songs to \u201cRoad\u201d (3 already there)",
+            bulkPlaylistAddMessage(12, 3, "Road")
+        )
+        assertEquals(
+            "Added 1 song to \u201cRoad\u201d",
+            bulkPlaylistAddMessage(1, 0, "Road")
+        )
+        assertEquals(
+            "Added 0 songs to \u201cRoad\u201d (4 already there)",
+            bulkPlaylistAddMessage(0, 4, "Road")
+        )
+    }
+
+
+    @Test
+    fun batchSelectionToggleSelectAllAndOrder() {
+        val ids = listOf(10L, 20L, 10L, 30L) // duplicate entry kept apart
+        var selected = emptySet<String>()
+        // Long-press enters with that row; taps toggle.
+        selected = toggleSelection(selected, selectionKey(2, 10L))
+        selected = toggleSelection(selected, selectionKey(0, 10L))
+        assertEquals(2, selected.size)
+        selected = toggleSelection(selected, selectionKey(2, 10L))
+        assertEquals(setOf(selectionKey(0, 10L)), selected)
+        // Actions always run in displayed order, not tap order.
+        val tapped = setOf(
+            selectionKey(3, 30L), selectionKey(0, 10L), selectionKey(2, 10L)
+        )
+        assertEquals(listOf(0, 2, 3), selectedIndicesInOrder(tapped, ids))
+        // Select all covers every row incl. the duplicate entry.
+        assertEquals(4, selectAllKeys(ids).size)
+        assertEquals(
+            listOf(0, 1, 2, 3),
+            selectedIndicesInOrder(selectAllKeys(ids), ids)
+        )
+        // Stale keys from a previous list are ignored; clear = empty.
+        assertEquals(
+            emptyList<Int>(),
+            selectedIndicesInOrder(setOf("9:99", "0:77"), ids)
+        )
+        assertEquals(
+            emptyList<Int>(),
+            selectedIndicesInOrder(emptySet(), ids)
         )
     }
 

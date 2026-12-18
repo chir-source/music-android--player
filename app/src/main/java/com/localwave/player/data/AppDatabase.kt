@@ -7,6 +7,8 @@ import android.database.sqlite.SQLiteOpenHelper
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import com.localwave.player.util.BulkPlaylistAdd
+import com.localwave.player.util.planBulkPlaylistAdd
 
 data class PlaylistEntity(
     val id: Long = 0,
@@ -317,6 +319,50 @@ class MusicDao(context: Context) {
         return id
     }
 
+    /**
+     * Add a whole folder/album/artist to an existing playlist in
+     * one transaction: songs already in the playlist (or repeated
+     * in [songIds]) are skipped, the rest are appended in the
+     * given order after the current last position. Returns what
+     * was added/skipped so the UI can report it honestly.
+     */
+    suspend fun addSongsToPlaylist(
+        playlistId: Long,
+        songIds: List<Long>
+    ): BulkPlaylistAdd {
+        val plan = synchronized(this) {
+            val existing = mutableListOf<Long>()
+            var nextPosition = 0
+            db.rawQuery(
+                "SELECT songId, position FROM playlist_songs " +
+                    "WHERE playlistId = ?",
+                arrayOf(playlistId.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    existing.add(c.getLong(0))
+                    nextPosition = maxOf(nextPosition, c.getInt(1) + 1)
+                }
+            }
+            val planned = planBulkPlaylistAdd(songIds, existing)
+            if (planned.songIdsToAdd.isNotEmpty()) {
+                db.beginTransaction()
+                try {
+                    planned.songIdsToAdd.forEachIndexed { index, songId ->
+                        insertPlaylistSongRow(
+                            playlistId, songId, nextPosition + index
+                        )
+                    }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            }
+            planned
+        }
+        if (plan.songIdsToAdd.isNotEmpty()) refreshAll()
+        return plan
+    }
+
     /** Replace a playlist's entries with [songIds] in order (reorder). */
     suspend fun replacePlaylistSongs(playlistId: Long, songIds: List<Long>) {
         synchronized(this) {
@@ -355,6 +401,26 @@ class MusicDao(context: Context) {
     suspend fun removePlaylistSongById(entryId: Long) {
         synchronized(this) {
             db.delete("playlist_songs", "id = ?", arrayOf(entryId.toString()))
+        }
+        refreshAll()
+    }
+
+    /** Remove exact playlist entries by row id (batch select). */
+    suspend fun removePlaylistSongsByIds(entryIds: List<Long>) {
+        if (entryIds.isEmpty()) return
+        synchronized(this) {
+            db.beginTransaction()
+            try {
+                for (entryId in entryIds) {
+                    db.delete(
+                        "playlist_songs", "id = ?",
+                        arrayOf(entryId.toString())
+                    )
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
         }
         refreshAll()
     }

@@ -1246,3 +1246,74 @@ fun queueEdgeScrollSpeedPxPerSec(
         else -> 0f
     }
 }
+
+// ---------------------------------------------------------------------------
+// Adding a whole folder / album / artist to a playlist (1.6.5)
+// ---------------------------------------------------------------------------
+
+/** Result of planning a bulk add: what to insert, what was skipped. */
+data class BulkPlaylistAdd(
+    val songIdsToAdd: List<Long>,
+    val skippedCount: Int
+)
+
+/**
+ * Plan adding [candidateIds] (a folder/album/artist, in displayed
+ * order) to a playlist that already contains [existingIds]. Songs
+ * already in the playlist are skipped, and a song repeated inside
+ * the candidate list is added only once. Order is preserved.
+ */
+fun planBulkPlaylistAdd(
+    candidateIds: List<Long>,
+    existingIds: Collection<Long>
+): BulkPlaylistAdd {
+    val seen = existingIds.toMutableSet()
+    val toAdd = mutableListOf<Long>()
+    for (id in candidateIds) {
+        if (seen.add(id)) toAdd.add(id)
+    }
+    return BulkPlaylistAdd(toAdd, candidateIds.size - toAdd.size)
+}
+
+/** User-facing summary, e.g. Added 12 songs to "Road" (3 already there). */
+fun bulkPlaylistAddMessage(
+    addedCount: Int,
+    skippedCount: Int,
+    playlistName: String
+): String {
+    val noun = if (addedCount == 1) "song" else "songs"
+    val base = "Added $addedCount $noun to \u201c$playlistName\u201d"
+    return if (skippedCount > 0) "$base ($skippedCount already there)" else base
+}
+
+// ---------------------------------------------------------------------------
+// Batch selection (1.6.5)
+// ---------------------------------------------------------------------------
+
+/**
+ * Identity of one selectable row. Index + song id, so the same song
+ * appearing twice in a playlist can be selected entry by entry.
+ * Selection is cleared whenever the list context changes
+ * (navigation, tab, search text, sort order).
+ */
+fun selectionKey(index: Int, songId: Long): String = "$index:$songId"
+
+/** Toggle one row key in [selected]; returns the new set. */
+fun toggleSelection(selected: Set<String>, key: String): Set<String> =
+    if (key in selected) selected - key else selected + key
+
+/** Every row key of a list, for Select all. */
+fun selectAllKeys(songIds: List<Long>): Set<String> =
+    songIds.mapIndexed { index, id -> selectionKey(index, id) }.toSet()
+
+/**
+ * Indices of the selected rows in displayed order, whatever order
+ * they were tapped in. Stale keys (list changed under the
+ * selection) are ignored.
+ */
+fun selectedIndicesInOrder(
+    selected: Set<String>,
+    songIds: List<Long>
+): List<Int> = songIds.indices.filter { index ->
+    selectionKey(index, songIds[index]) in selected
+}
