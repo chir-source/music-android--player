@@ -36,6 +36,7 @@ import com.localwave.player.util.parsePlaylistEntryOrder
 import com.localwave.player.util.playlistEntryOrder
 import com.localwave.player.util.playlistRowHeightDp
 import com.localwave.player.util.albumGridColumns
+import com.localwave.player.util.playlistGridDragCrossing
 import com.localwave.player.util.serializePlaylistEntryOrder
 import com.localwave.player.util.userPlaylistIdFromKey
 import com.localwave.player.util.userPlaylistKey
@@ -1088,5 +1089,22 @@ class UtilsTest {
         assertEquals(2, albumGridColumns(599f))
         assertEquals(3, albumGridColumns(600f))
         assertEquals(3, albumGridColumns(900f))
+    }
+
+    @Test
+    fun playlistGridDragCrossingMovesAndClamps() {
+        // Right past midpoint: pos 0 -> 1, residual shrinks.
+        val r = playlistGridDragCrossing(0, 60f, 0f, 100f, 160f, 2, 7)
+        assertEquals(1, r.first)
+        assertEquals(-40f, r.second, 0.01f)
+        // Down a row: pos 0 -> 2.
+        assertEquals(2, playlistGridDragCrossing(0, 0f, 90f, 100f, 160f, 2, 7).first)
+        // Diagonal: pos 1 -> 2 (row+1, col-1).
+        assertEquals(2, playlistGridDragCrossing(1, -60f, 90f, 100f, 160f, 2, 7).first)
+        // Clamp at ends / last partial row.
+        assertEquals(0, playlistGridDragCrossing(0, -500f, -500f, 100f, 160f, 2, 7).first)
+        assertEquals(6, playlistGridDragCrossing(5, 500f, 500f, 100f, 160f, 2, 7).first)
+        // Small drag stays.
+        assertEquals(3, playlistGridDragCrossing(3, 20f, 30f, 100f, 160f, 2, 7).first)
     }
 }

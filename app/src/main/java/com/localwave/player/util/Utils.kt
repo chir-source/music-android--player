@@ -1388,3 +1388,31 @@ fun playlistRowHeightDp(fontScale: Float): Float =
 
 /** Album grid columns (1.6.8): fixed 2 portrait, 3 wide. */
 fun albumGridColumns(widthDp: Float): Int = if (widthDp >= 600f) 3 else 2
+
+/**
+ * Grid drag crossing (1.6.9 playlists grid): given current index
+ * and finger offset from its cell, target cell by midpoint
+ * crossing in both axes. Returns (newPos, residualX, residualY).
+ */
+fun playlistGridDragCrossing(
+    currentPos: Int, offsetX: Float, offsetY: Float,
+    pitchX: Float, pitchY: Float, columns: Int, size: Int
+): Triple<Int, Float, Float> {
+    if (currentPos !in 0 until size || pitchX <= 0f ||
+        pitchY <= 0f || columns <= 0
+    ) return Triple(currentPos, 0f, 0f)
+    val col = currentPos % columns
+    val row = currentPos / columns
+    val colDelta = kotlin.math.round(offsetX / pitchX).toInt()
+    val rowDelta = kotlin.math.round(offsetY / pitchY).toInt()
+    val targetCol = (col + colDelta).coerceIn(0, columns - 1)
+    val maxRow = (size - 1) / columns
+    val targetRow = (row + rowDelta).coerceIn(0, maxRow)
+    var newPos = targetRow * columns + targetCol
+    if (newPos >= size) newPos = size - 1
+    val resX = (offsetX - (newPos % columns - col) * pitchX)
+        .coerceIn(-pitchX / 2f, pitchX / 2f)
+    val resY = (offsetY - (newPos / columns - row) * pitchY)
+        .coerceIn(-pitchY / 2f, pitchY / 2f)
+    return Triple(newPos, resX, resY)
+}
