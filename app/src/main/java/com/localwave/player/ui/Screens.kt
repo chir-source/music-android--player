@@ -5,6 +5,9 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.produceState
@@ -16,6 +19,9 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -60,7 +66,10 @@ import androidx.compose.material.icons.filled.PlaylistRemove
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Person
@@ -90,17 +99,32 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
@@ -125,9 +149,18 @@ import com.localwave.player.util.m3uEntryLabel
 import com.localwave.player.util.matchM3uEntries
 import com.localwave.player.util.parseM3u
 import com.localwave.player.util.playlistNameFromFileName
+import com.localwave.player.util.PLAYLIST_KEY_LIKED
+import com.localwave.player.util.PLAYLIST_KEY_MOST
+import com.localwave.player.util.PLAYLIST_KEY_RECENT
+import com.localwave.player.util.movePlaylistEntry
+import com.localwave.player.util.playlistEntryOrder
+import com.localwave.player.util.queueDragCrossing
+import com.localwave.player.util.queueEdgeScrollSpeedPxPerSec
 import com.localwave.player.util.selectionKey
+import com.localwave.player.util.userPlaylistIdFromKey
 import com.localwave.player.util.uniquePlaylistName
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -142,6 +175,12 @@ fun AlbumArt(
     modifier: Modifier = Modifier,
     corner: Dp = 10.dp,
     round: Boolean = false,
+    // Fill the caller's box instead of the fixed [size] (album
+    // grid: the cell is a perfect square via aspectRatio(1f), and
+    // the artwork must be exactly that square, crop-filled).
+    // Without this, .size(400.dp) overrode fillMaxSize and the
+    // thumbnail overflowed its cell instead of being square.
+    fill: Boolean = false,
     // Previous song's cover, shown only while this song's cover is
     // still extracting. AnimatedContent creates a fresh AlbumArt for
     // the incoming song, so without this (and adjacent prefetch) the
@@ -150,7 +189,7 @@ fun AlbumArt(
 ) {
     Box(
         modifier = modifier
-            .size(size)
+            .then(if (fill) Modifier.fillMaxSize() else Modifier.size(size))
             .clip(if (round) CircleShape else RoundedCornerShape(corner))
             .background(
                 Brush.linearGradient(
@@ -814,7 +853,7 @@ fun AlbumsScreen(
         items(albums, key = { "${it.id}-${it.name}" }) { album ->
             Column(Modifier.clickable { onOpen(album) }) {
                 Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
-                    AlbumArt(album.artwork, 400.dp, modifier = Modifier.fillMaxSize(), corner = 14.dp)
+                    AlbumArt(album.artwork, 400.dp, corner = 14.dp, fill = true)
                     if (onAddToPlaylist != null) {
                         GroupOverflowMenu(
                             contentDescription = "Album options",
@@ -1177,7 +1216,9 @@ fun PlaylistsScreen(
     onOpen: (PlaylistUi) -> Unit,
     onCreate: (String) -> Unit,
     onRename: (Long, String) -> Unit,
-    onDelete: (Long) -> Unit
+    onDelete: (Long) -> Unit,
+    savedEntryOrder: List<String> = emptyList(),
+    onEntryOrderChange: (List<String>) -> Unit = {}
 ) {
     var showCreate by remember { mutableStateOf(false) }
     var showExportChooser by remember { mutableStateOf(false) }
@@ -1226,113 +1267,390 @@ fun PlaylistsScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
         )
-        // Liked songs is always pinned at the top, like YouTube Music /
-        // Spotify, so hearted songs have an obvious home.
-        Card(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
-                .clickable { onOpenLiked() },
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.primaryContainer
+        // Unified, reorderable list (1.6.6): Liked / Most played /
+        // Recently played are no longer pinned above user
+        // playlists. Every entry moves by long-press drag (or
+        // Move up/down in its menu) and the order is persisted.
+        // All rows share one height so drag crossing is exact;
+        // the dragged row renders once, in place, opaque and
+        // elevated, others slide aside (the proven queue model).
+        Text(
+            "Hold and drag to rearrange playlists",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+        )
+        val entryKeys = playlistEntryOrder(
+            savedEntryOrder, playlists.map { it.id }
+        )
+        val orderState = remember(entryKeys) {
+            mutableStateListOf<String>().apply { addAll(entryKeys) }
+        }
+        var draggingKey by remember { mutableStateOf<String?>(null) }
+        var dragOffsetY by remember { mutableFloatStateOf(0f) }
+        var dragFingerY by remember { mutableFloatStateOf(0f) }
+        var settling by remember { mutableStateOf(false) }
+        val rowHeightPx = with(LocalDensity.current) { 84.dp.toPx() }
+        val edgePx = with(LocalDensity.current) { 72.dp.toPx() }
+        val maxScrollSpeedPx = with(LocalDensity.current) { 800.dp.toPx() }
+        val haptics = LocalHapticFeedback.current
+        val listState = rememberLazyListState()
+        val dragScope = rememberCoroutineScope()
+
+        fun applyDragDelta(key: String, deltaY: Float) {
+            val currentPos = orderState.indexOf(key)
+            if (currentPos < 0) return
+            val (newPos, residual) = queueDragCrossing(
+                currentPos, dragOffsetY + deltaY,
+                rowHeightPx, orderState.size
             )
-        ) {
-            Row(
-                Modifier.padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    Icons.Filled.Favorite, contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(36.dp)
+            if (newPos != currentPos) {
+                orderState.removeAt(currentPos)
+                orderState.add(newPos, key)
+                haptics.performHapticFeedback(
+                    HapticFeedbackType.TextHandleMove
                 )
-                Spacer(Modifier.width(14.dp))
-                Column {
-                    Text(
-                        "Liked songs",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        if (likedCount == 0) "Tap the heart on a song to save it here"
-                        else "$likedCount songs",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            }
+            dragOffsetY = residual
+        }
+
+        LaunchedEffect(draggingKey) {
+            val key = draggingKey ?: return@LaunchedEffect
+            while (draggingKey == key) {
+                val viewport = listState.layoutInfo.viewportSize.height
+                val speed = queueEdgeScrollSpeedPxPerSec(
+                    dragFingerY, viewport.toFloat(),
+                    edgePx, maxScrollSpeedPx
+                )
+                if (speed != 0f) {
+                    val consumed = listState.scrollBy(speed / 60f)
+                    if (consumed != 0f) applyDragDelta(key, consumed)
                 }
+                delay(16)
             }
         }
-        // Smart playlists (1.6.0): automatic, from play history.
-        SmartPlaylistCard(
-            title = "Most played",
-            subtitle = if (mostPlayedCount == 0)
-                "Songs you play most will appear here"
-            else "Top $mostPlayedCount by play count",
-            icon = { Icon(Icons.AutoMirrored.Filled.TrendingUp, null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(36.dp)) },
-            onClick = onOpenMostPlayed
-        )
-        SmartPlaylistCard(
-            title = "Recently played",
-            subtitle = if (recentlyPlayedCount == 0)
-                "Songs you played recently will appear here"
-            else "Last $recentlyPlayedCount songs you played",
-            icon = { Icon(Icons.Filled.History, null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(36.dp)) },
-            onClick = onOpenRecentlyPlayed
-        )
-        if (playlists.isEmpty()) {
-            EmptyState(
-                "No playlists yet",
-                "Create a playlist or import an .m3u file above, " +
-                    "then add songs from any song's ⋮ menu."
-            )
-        } else {
-            LazyColumn(Modifier.fillMaxSize()) {
-                items(playlists, key = { it.id }) { playlist ->
-                    var menu by remember(playlist.id) { mutableStateOf(false) }
-                    ListItem(
-                        modifier = Modifier.clickable { onOpen(playlist) },
-                        headlineContent = { Text(playlist.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        supportingContent = {
-                            Text("${playlist.songs.size} songs • ${formatTotalDuration(playlist.songs.sumOf { it.durationMs })}")
-                        },
-                        leadingContent = {
-                            val art = playlist.songs.firstOrNull()?.artwork
-                            if (art != null) AlbumArt(art, 52.dp)
-                            else Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(40.dp))
-                        },
-                        trailingContent = {
-                            Box {
-                                IconButton(onClick = { menu = true }) {
-                                    Icon(Icons.Filled.MoreVert, contentDescription = "Playlist options")
+
+        LazyColumn(
+            Modifier.fillMaxWidth().weight(1f),
+            state = listState,
+            userScrollEnabled = draggingKey == null
+        ) {
+            itemsIndexed(
+                orderState,
+                key = { _, key -> "playlist-entry-$key" }
+            ) { pos, key ->
+                val isDragging = draggingKey == key
+                val userId = userPlaylistIdFromKey(key)
+                val playlist = userId?.let { id ->
+                    playlists.firstOrNull { it.id == id }
+                }
+                var menu by remember(key) { mutableStateOf(false) }
+                val title: String
+                val subtitle: String
+                val containerColor: Color
+                val onOpenEntry: () -> Unit
+                when (key) {
+                    PLAYLIST_KEY_LIKED -> {
+                        title = "Liked songs"
+                        subtitle = if (likedCount == 0)
+                            "Tap the heart on a song to save it here"
+                        else "$likedCount songs"
+                        containerColor =
+                            MaterialTheme.colorScheme.primaryContainer
+                        onOpenEntry = onOpenLiked
+                    }
+                    PLAYLIST_KEY_MOST -> {
+                        title = "Most played"
+                        subtitle = if (mostPlayedCount == 0)
+                            "Songs you play most will appear here"
+                        else "Top $mostPlayedCount by play count"
+                        containerColor =
+                            MaterialTheme.colorScheme.surfaceVariant
+                        onOpenEntry = onOpenMostPlayed
+                    }
+                    PLAYLIST_KEY_RECENT -> {
+                        title = "Recently played"
+                        subtitle = if (recentlyPlayedCount == 0)
+                            "Songs you played recently will appear here"
+                        else "Last $recentlyPlayedCount songs you played"
+                        containerColor =
+                            MaterialTheme.colorScheme.surfaceVariant
+                        onOpenEntry = onOpenRecentlyPlayed
+                    }
+                    else -> {
+                        title = playlist?.name ?: ""
+                        subtitle = playlist?.let {
+                            "${it.songs.size} songs • " +
+                                formatTotalDuration(
+                                    it.songs.sumOf { song -> song.durationMs }
+                                )
+                        } ?: ""
+                        containerColor =
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        onOpenEntry = {
+                            playlist?.let { onOpen(it) }
+                        }
+                    }
+                }
+                Card(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .height(76.dp)
+                        .then(
+                            if (isDragging) {
+                                Modifier.zIndex(1f).graphicsLayer {
+                                    translationY = dragOffsetY
+                                    shadowElevation = 12f
                                 }
-                                DropdownMenu(
-                                    expanded = menu,
-                                    onDismissRequest = { menu = false },
-                                    containerColor = dynamicContainerColor(
-                                        MaterialTheme.colorScheme.surfaceContainer
+                            } else {
+                                Modifier.animateItem()
+                            }
+                        )
+                        .pointerInput(key) {
+                            var ownsDrag = false
+                            var startOrder: List<String> = emptyList()
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { offset ->
+                                    if (settling || draggingKey != null) {
+                                        ownsDrag = false
+                                        return@detectDragGesturesAfterLongPress
+                                    }
+                                    ownsDrag = true
+                                    startOrder = orderState.toList()
+                                    draggingKey = key
+                                    dragOffsetY = 0f
+                                    val info = listState.layoutInfo
+                                        .visibleItemsInfo
+                                        .firstOrNull {
+                                            it.key ==
+                                                "playlist-entry-$key"
+                                        }
+                                    dragFingerY =
+                                        (info?.offset ?: 0) + offset.y
+                                    haptics.performHapticFeedback(
+                                        HapticFeedbackType.LongPress
                                     )
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("Export as .m3u") },
-                                        leadingIcon = { Icon(Icons.Filled.Share, null) },
-                                        onClick = { menu = false; onExport(playlist) }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Rename") },
-                                        leadingIcon = { Icon(Icons.Filled.Edit, null) },
-                                        onClick = { menu = false; renameTarget = playlist }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Delete playlist") },
-                                        leadingIcon = { Icon(Icons.Filled.Delete, null) },
-                                        onClick = { menu = false; deleteTarget = playlist }
+                                },
+                                onDrag = { change, dragAmount ->
+                                    if (!ownsDrag) {
+                                        return@detectDragGesturesAfterLongPress
+                                    }
+                                    change.consume()
+                                    dragFingerY += dragAmount.y
+                                    applyDragDelta(key, dragAmount.y)
+                                },
+                                onDragEnd = {
+                                    if (!ownsDrag) {
+                                        return@detectDragGesturesAfterLongPress
+                                    }
+                                    ownsDrag = false
+                                    settling = true
+                                    val finalOrder = orderState.toList()
+                                    dragScope.launch {
+                                        animate(
+                                            initialValue = dragOffsetY,
+                                            targetValue = 0f,
+                                            animationSpec = tween(
+                                                150,
+                                                easing = FastOutSlowInEasing
+                                            )
+                                        ) { value, _ ->
+                                            dragOffsetY = value
+                                        }
+                                        if (finalOrder != startOrder) {
+                                            onEntryOrderChange(finalOrder)
+                                        }
+                                        draggingKey = null
+                                        dragOffsetY = 0f
+                                        settling = false
+                                    }
+                                },
+                                onDragCancel = {
+                                    if (!ownsDrag) {
+                                        return@detectDragGesturesAfterLongPress
+                                    }
+                                    ownsDrag = false
+                                    orderState.clear()
+                                    orderState.addAll(startOrder)
+                                    draggingKey = null
+                                    dragOffsetY = 0f
+                                }
+                            )
+                        }
+                        .clickable(enabled = draggingKey == null) {
+                            onOpenEntry()
+                        },
+                    colors = CardDefaults.cardColors(
+                        containerColor = containerColor
+                    ),
+                    elevation = CardDefaults.cardElevation(
+                        defaultElevation = if (isDragging) 8.dp else 0.dp
+                    )
+                ) {
+                    Row(
+                        Modifier.fillMaxSize()
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        when (key) {
+                            PLAYLIST_KEY_LIKED -> Icon(
+                                Icons.Filled.Favorite,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(36.dp)
+                            )
+                            PLAYLIST_KEY_MOST -> Icon(
+                                Icons.AutoMirrored.Filled.TrendingUp,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(36.dp)
+                            )
+                            PLAYLIST_KEY_RECENT -> Icon(
+                                Icons.Filled.History,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(36.dp)
+                            )
+                            else -> {
+                                val art = playlist?.songs
+                                    ?.firstOrNull()?.artwork
+                                if (art != null) {
+                                    AlbumArt(art, 52.dp)
+                                } else {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled
+                                            .QueueMusic,
+                                        contentDescription = null,
+                                        tint = MaterialTheme
+                                            .colorScheme.primary,
+                                        modifier = Modifier.size(40.dp)
                                     )
                                 }
                             }
                         }
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                title, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography
+                                    .titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                subtitle, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            Icons.Filled.DragHandle,
+                            contentDescription = "Hold and drag to rearrange",
+                            tint = MaterialTheme.colorScheme
+                                .onSurfaceVariant
+                        )
+                        Box {
+                            IconButton(onClick = { menu = true }) {
+                                Icon(
+                                    Icons.Filled.MoreVert,
+                                    contentDescription = "Playlist options"
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = menu,
+                                onDismissRequest = { menu = false },
+                                containerColor = dynamicContainerColor(
+                                    MaterialTheme.colorScheme
+                                        .surfaceContainer
+                                )
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Move up") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Filled.KeyboardArrowUp,
+                                            null
+                                        )
+                                    },
+                                    enabled = pos > 0,
+                                    onClick = {
+                                        menu = false
+                                        onEntryOrderChange(
+                                            movePlaylistEntry(
+                                                orderState.toList(), key, -1
+                                            )
+                                        )
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Move down") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Filled.KeyboardArrowDown,
+                                            null
+                                        )
+                                    },
+                                    enabled = pos < orderState.size - 1,
+                                    onClick = {
+                                        menu = false
+                                        onEntryOrderChange(
+                                            movePlaylistEntry(
+                                                orderState.toList(), key, 1
+                                            )
+                                        )
+                                    }
+                                )
+                                if (playlist != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Export as .m3u") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Share, null)
+                                        },
+                                        onClick = {
+                                            menu = false
+                                            onExport(playlist)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Rename") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Edit, null)
+                                        },
+                                        onClick = {
+                                            menu = false
+                                            renameTarget = playlist
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Delete playlist") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Delete, null)
+                                        },
+                                        onClick = {
+                                            menu = false
+                                            deleteTarget = playlist
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (playlists.isEmpty()) {
+                item(key = "playlist-entry-empty") {
+                    Text(
+                        "No playlists yet. Create a playlist or " +
+                            "import an .m3u file above, then add " +
+                            "songs from any song's ⋮ menu.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                        modifier = Modifier.padding(
+                            horizontal = 16.dp, vertical = 12.dp
+                        )
                     )
                 }
             }
@@ -1420,34 +1738,6 @@ fun PlaylistsScreen(
                 TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
             }
         )
-    }
-}
-
-@Composable
-private fun SmartPlaylistCard(
-    title: String,
-    subtitle: String,
-    icon: @Composable () -> Unit,
-    onClick: () -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            .clickable { onClick() },
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant
-        )
-    ) {
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            icon()
-            Spacer(Modifier.width(14.dp))
-            Column {
-                Text(title, style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold)
-                Text(subtitle, style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
     }
 }
 
@@ -1659,6 +1949,647 @@ fun SongListDetailScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+
+/**
+ * User playlist detail (1.6.6 redesign, per Sathi): no batch
+ * selection here, for beauty — batch select stays on Songs,
+ * Folder, Album, Artist and Search. Instead:
+ *  - swipe left (end to start) removes the song from this
+ *    playlist, with Undo restoring it at its old place;
+ *  - swipe right (start to end) deletes it from the device,
+ *    behind the in-app confirmation + Android consent dialog
+ *    (the row springs back; nothing is deleted by the swipe
+ *    alone);
+ *  - press and hold, then drag to change a song's position,
+ *    like the queue: haptic on lift/crossing, dragged row once,
+ *    in place, opaque and elevated, others slide aside, edge
+ *    auto-scroll, order persisted once on release;
+ *  - the row menu offers Move up / Move down / Remove from
+ *    playlist / Delete from device / Song options.
+ * Swipe backgrounds are clearly coloured and labelled so the
+ * two directions can never be confused. Rows are keyed by
+ * playlist ENTRY id, never index, so duplicated songs and
+ * removals cannot hand state to the wrong row.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PlaylistDetailScreen(
+    playlist: PlaylistUi,
+    currentSongId: Long?,
+    favoriteIds: Set<Long>,
+    onBack: () -> Unit,
+    onPlay: (List<Song>, Int, Boolean) -> Unit,
+    onMenu: (Song) -> Unit,
+    onRemoveAt: (Int, Song) -> Unit,
+    onRestoreAt: (Int, Song) -> Unit,
+    onDeleteFromDevice: (Song) -> Unit,
+    onMove: (Int, Int) -> Unit,
+    onExport: () -> Unit,
+    librarySongs: List<Song> = emptyList(),
+    existingPlaylistNames: List<String> = emptyList(),
+    onImportPlaylist: (String, List<Song>) -> Unit = { _, _ -> }
+) {
+    val songs = playlist.songs
+    // Stable entry keys in displayed order.
+    val entryKeys = songs.indices.map { index ->
+        val entryId = playlist.entryIds.getOrNull(index)
+        if (entryId != null) "pl-entry-$entryId"
+        else "pl-legacy-$index-${songs[index].id}"
+    }
+    val orderState = remember(entryKeys) {
+        mutableStateListOf<String>().apply { addAll(entryKeys) }
+    }
+    val songByKey = entryKeys.zip(songs).toMap()
+    val indexByKey = entryKeys.withIndex()
+        .associate { (index, key) -> key to index }
+    val orderedSongs = orderState.mapNotNull { songByKey[it] }
+
+    var draggingKey by remember { mutableStateOf<String?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var dragFingerY by remember { mutableFloatStateOf(0f) }
+    var settling by remember { mutableStateOf(false) }
+    val rowHeightPx = with(LocalDensity.current) { 72.dp.toPx() }
+    val edgePx = with(LocalDensity.current) { 72.dp.toPx() }
+    val maxScrollSpeedPx = with(LocalDensity.current) { 800.dp.toPx() }
+    val haptics = LocalHapticFeedback.current
+    val listState = rememberLazyListState()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    fun applyDragDelta(key: String, deltaY: Float) {
+        val currentPos = orderState.indexOf(key)
+        if (currentPos < 0) return
+        val (newPos, residual) = queueDragCrossing(
+            currentPos, dragOffsetY + deltaY,
+            rowHeightPx, orderState.size
+        )
+        if (newPos != currentPos) {
+            orderState.removeAt(currentPos)
+            orderState.add(newPos, key)
+            haptics.performHapticFeedback(
+                HapticFeedbackType.TextHandleMove
+            )
+        }
+        dragOffsetY = residual
+    }
+
+    LaunchedEffect(draggingKey) {
+        val key = draggingKey ?: return@LaunchedEffect
+        while (draggingKey == key) {
+            val viewport = listState.layoutInfo.viewportSize.height
+            val speed = queueEdgeScrollSpeedPxPerSec(
+                dragFingerY, viewport.toFloat(), edgePx, maxScrollSpeedPx
+            )
+            if (speed != 0f) {
+                val consumed = listState.scrollBy(speed / 60f)
+                if (consumed != 0f) applyDragDelta(key, consumed)
+            }
+            delay(16)
+        }
+    }
+
+    fun removeWithUndo(pos: Int, song: Song) {
+        val originalIndex = indexByKey[
+            orderState.getOrNull(pos)
+        ] ?: pos
+        onRemoveAt(originalIndex, song)
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(
+                message = "Removed \u201c${song.title}\u201d from " +
+                    "\u201c${playlist.name}\u201d",
+                actionLabel = "Undo",
+                duration = SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                onRestoreAt(originalIndex, song)
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back"
+                )
+            }
+            AlbumArt(songs.firstOrNull()?.artwork, 56.dp, corner = 12.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    playlist.name,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    "${songs.size} songs",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Button(
+                onClick = {
+                    if (orderedSongs.isNotEmpty()) {
+                        onPlay(orderedSongs, 0, false)
+                    }
+                },
+                enabled = songs.isNotEmpty(),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                Spacer(Modifier.width(6.dp)); Text("Play all")
+            }
+            OutlinedButton(
+                onClick = {
+                    if (orderedSongs.isNotEmpty()) {
+                        onPlay(orderedSongs, 0, true)
+                    }
+                },
+                enabled = songs.isNotEmpty(),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Filled.Shuffle, contentDescription = null)
+                Spacer(Modifier.width(6.dp)); Text("Shuffle")
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            PlaylistImportButton(
+                librarySongs = librarySongs,
+                existingPlaylistNames = existingPlaylistNames,
+                onImportPlaylist = onImportPlaylist,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(
+                onClick = onExport,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Filled.Share, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Export playlist", maxLines = 1)
+            }
+        }
+        Text(
+            "Hold and drag to rearrange \u2022 swipe left to remove " +
+                "from playlist \u2022 swipe right to delete from device",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+        )
+        if (songs.isEmpty()) {
+            EmptyState(
+                "Nothing here yet",
+                "Songs you add will appear in this list."
+            )
+        } else {
+            Box(Modifier.fillMaxSize()) {
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    state = listState,
+                    userScrollEnabled = draggingKey == null
+                ) {
+                    itemsIndexed(
+                        orderState,
+                        key = { _, key -> key }
+                    ) { pos, key ->
+                        val song = songByKey[key]
+                            ?: return@itemsIndexed
+                        val isDragging = draggingKey == key
+                        var menu by remember(key) {
+                            mutableStateOf(false)
+                        }
+                        val dismissState =
+                            rememberSwipeToDismissBoxState(
+                                confirmValueChange = { value ->
+                                    when (value) {
+                                        SwipeToDismissBoxValue
+                                            .EndToStart -> {
+                                            if (draggingKey == null) {
+                                                removeWithUndo(pos, song)
+                                                true
+                                            } else false
+                                        }
+                                        SwipeToDismissBoxValue
+                                            .StartToEnd -> {
+                                            // Spring back; the
+                                            // confirmation dialog
+                                            // decides, never the
+                                            // swipe alone.
+                                            if (draggingKey == null) {
+                                                onDeleteFromDevice(song)
+                                            }
+                                            false
+                                        }
+                                        else -> false
+                                    }
+                                }
+                            )
+                        SwipeToDismissBox(
+                            state = dismissState,
+                            enableDismissFromStartToEnd =
+                                draggingKey == null,
+                            enableDismissFromEndToStart =
+                                draggingKey == null,
+                            modifier = if (isDragging) {
+                                Modifier.zIndex(1f).graphicsLayer {
+                                    translationY = dragOffsetY
+                                    shadowElevation = 12f
+                                }
+                            } else {
+                                Modifier.animateItem()
+                            },
+                            backgroundContent = {
+                                val direction =
+                                    dismissState.dismissDirection
+                                if (direction ==
+                                    SwipeToDismissBoxValue.StartToEnd
+                                ) {
+                                    // Swipe right: delete from
+                                    // device (red, labelled).
+                                    Row(
+                                        Modifier.fillMaxSize()
+                                            .background(
+                                                MaterialTheme
+                                                    .colorScheme.error
+                                            )
+                                            .padding(horizontal = 20.dp),
+                                        verticalAlignment =
+                                            Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Delete,
+                                            contentDescription = null,
+                                            tint = MaterialTheme
+                                                .colorScheme.onError
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            "Delete from device",
+                                            color = MaterialTheme
+                                                .colorScheme.onError,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                } else if (direction ==
+                                    SwipeToDismissBoxValue.EndToStart
+                                ) {
+                                    // Swipe left: remove from
+                                    // playlist only (amber,
+                                    // labelled).
+                                    Row(
+                                        Modifier.fillMaxSize()
+                                            .background(Color(0xFFF59E0B))
+                                            .padding(horizontal = 20.dp),
+                                        verticalAlignment =
+                                            Alignment.CenterVertically,
+                                        horizontalArrangement =
+                                            Arrangement.End
+                                    ) {
+                                        Text(
+                                            "Remove from playlist",
+                                            color = Color(0xFF1A1200),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Icon(
+                                            Icons.Filled.PlaylistRemove,
+                                            contentDescription = null,
+                                            tint = Color(0xFF1A1200)
+                                        )
+                                    }
+                                }
+                            }
+                        ) {
+                            Surface(
+                                tonalElevation =
+                                    if (isDragging) 6.dp else 0.dp,
+                                shadowElevation =
+                                    if (isDragging) 8.dp else 0.dp,
+                                color = MaterialTheme.colorScheme.surface,
+                                modifier = Modifier.fillMaxWidth()
+                                    .height(72.dp)
+                                    .pointerInput(key) {
+                                        var ownsDrag = false
+                                        var startOrder:
+                                            List<String> = emptyList()
+                                        var startPos = -1
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = { offset ->
+                                                if (settling ||
+                                                    draggingKey != null
+                                                ) {
+                                                    ownsDrag = false
+                                                    return@detectDragGesturesAfterLongPress
+                                                }
+                                                ownsDrag = true
+                                                startOrder =
+                                                    orderState.toList()
+                                                startPos =
+                                                    orderState.indexOf(key)
+                                                draggingKey = key
+                                                dragOffsetY = 0f
+                                                val info = listState
+                                                    .layoutInfo
+                                                    .visibleItemsInfo
+                                                    .firstOrNull {
+                                                        it.key == key
+                                                    }
+                                                dragFingerY =
+                                                    (info?.offset ?: 0) +
+                                                        offset.y
+                                                haptics
+                                                    .performHapticFeedback(
+                                                        HapticFeedbackType
+                                                            .LongPress
+                                                    )
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                if (!ownsDrag) {
+                                                    return@detectDragGesturesAfterLongPress
+                                                }
+                                                change.consume()
+                                                dragFingerY += dragAmount.y
+                                                applyDragDelta(
+                                                    key, dragAmount.y
+                                                )
+                                            },
+                                            onDragEnd = {
+                                                if (!ownsDrag) {
+                                                    return@detectDragGesturesAfterLongPress
+                                                }
+                                                ownsDrag = false
+                                                settling = true
+                                                val finalPos =
+                                                    orderState.indexOf(key)
+                                                scope.launch {
+                                                    animate(
+                                                        initialValue =
+                                                            dragOffsetY,
+                                                        targetValue = 0f,
+                                                        animationSpec =
+                                                            tween(
+                                                                150,
+                                                                easing =
+                                                                    FastOutSlowInEasing
+                                                            )
+                                                    ) { value, _ ->
+                                                        dragOffsetY = value
+                                                    }
+                                                    if (startPos >= 0 &&
+                                                        finalPos >= 0 &&
+                                                        finalPos != startPos
+                                                    ) {
+                                                        // Persisted
+                                                        // once, as a
+                                                        // single move
+                                                        // of the entry.
+                                                        onMove(
+                                                            startPos,
+                                                            finalPos
+                                                        )
+                                                    }
+                                                    draggingKey = null
+                                                    dragOffsetY = 0f
+                                                    settling = false
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                if (!ownsDrag) {
+                                                    return@detectDragGesturesAfterLongPress
+                                                }
+                                                ownsDrag = false
+                                                orderState.clear()
+                                                orderState.addAll(
+                                                    startOrder
+                                                )
+                                                draggingKey = null
+                                                dragOffsetY = 0f
+                                            }
+                                        )
+                                    }
+                                    .clickable(
+                                        enabled = draggingKey == null
+                                    ) {
+                                        onPlay(orderedSongs, pos, false)
+                                    }
+                            ) {
+                                Row(
+                                    Modifier.fillMaxSize()
+                                        .padding(
+                                            start = 12.dp, end = 4.dp
+                                        ),
+                                    verticalAlignment =
+                                        Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        (pos + 1).toString(),
+                                        style = MaterialTheme
+                                            .typography.labelLarge,
+                                        color = MaterialTheme
+                                            .colorScheme
+                                            .onSurfaceVariant,
+                                        modifier = Modifier.width(28.dp)
+                                    )
+                                    AlbumArt(song.artwork, 48.dp)
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            song.title, maxLines = 1,
+                                            overflow =
+                                                TextOverflow.Ellipsis,
+                                            fontWeight =
+                                                if (song.id ==
+                                                    currentSongId
+                                                ) FontWeight.Bold
+                                                else FontWeight.Normal,
+                                            color =
+                                                if (song.id ==
+                                                    currentSongId
+                                                ) MaterialTheme
+                                                    .colorScheme.primary
+                                                else MaterialTheme
+                                                    .colorScheme.onSurface
+                                        )
+                                        Text(
+                                            "${song.artist} • " +
+                                                song.album,
+                                            maxLines = 1,
+                                            overflow =
+                                                TextOverflow.Ellipsis,
+                                            style = MaterialTheme
+                                                .typography.bodyMedium,
+                                            color = MaterialTheme
+                                                .colorScheme
+                                                .onSurfaceVariant
+                                        )
+                                    }
+                                    if (song.id in favoriteIds) {
+                                        Icon(
+                                            Icons.Filled.Favorite,
+                                            contentDescription =
+                                                "Favourite",
+                                            tint = MaterialTheme
+                                                .colorScheme.primary,
+                                            modifier =
+                                                Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                                    Text(
+                                        formatDuration(song.durationMs),
+                                        style = MaterialTheme
+                                            .typography.labelMedium,
+                                        color = MaterialTheme
+                                            .colorScheme
+                                            .onSurfaceVariant
+                                    )
+                                    Icon(
+                                        Icons.Filled.DragHandle,
+                                        contentDescription =
+                                            "Hold and drag to rearrange",
+                                        tint = MaterialTheme
+                                            .colorScheme
+                                            .onSurfaceVariant
+                                    )
+                                    Box {
+                                        IconButton(
+                                            onClick = { menu = true }
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.MoreVert,
+                                                contentDescription =
+                                                    "Song options"
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = menu,
+                                            onDismissRequest = {
+                                                menu = false
+                                            },
+                                            containerColor =
+                                                dynamicContainerColor(
+                                                    MaterialTheme
+                                                        .colorScheme
+                                                        .surfaceContainer
+                                                )
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("Move up") },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Filled
+                                                            .KeyboardArrowUp,
+                                                        null
+                                                    )
+                                                },
+                                                enabled = pos > 0,
+                                                onClick = {
+                                                    menu = false
+                                                    onMove(pos, pos - 1)
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text("Move down")
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Filled
+                                                            .KeyboardArrowDown,
+                                                        null
+                                                    )
+                                                },
+                                                enabled =
+                                                    pos < orderState.size - 1,
+                                                onClick = {
+                                                    menu = false
+                                                    onMove(pos, pos + 1)
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        "Remove from " +
+                                                            "playlist"
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Filled.PlaylistRemove,
+                                                        null
+                                                    )
+                                                },
+                                                onClick = {
+                                                    menu = false
+                                                    removeWithUndo(
+                                                        pos, song
+                                                    )
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        "Delete from device"
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Filled.Delete,
+                                                        null
+                                                    )
+                                                },
+                                                onClick = {
+                                                    menu = false
+                                                    onDeleteFromDevice(song)
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text("Song options")
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Filled
+                                                            .MoreVert,
+                                                        null
+                                                    )
+                                                },
+                                                onClick = {
+                                                    menu = false
+                                                    onMenu(song)
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                        .padding(16.dp)
+                )
             }
         }
     }

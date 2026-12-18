@@ -1317,3 +1317,59 @@ fun selectedIndicesInOrder(
 ): List<Int> = songIds.indices.filter { index ->
     selectionKey(index, songIds[index]) in selected
 }
+
+// ---------------------------------------------------------------------------
+// Playlist entry order (1.6.6): Liked / Most played / Recently
+// played are no longer pinned above user playlists. Every entry
+// in the Playlists list can be moved; the order is persisted.
+// ---------------------------------------------------------------------------
+
+/** Stable keys for the built-in playlist entries. */
+const val PLAYLIST_KEY_LIKED = "liked"
+const val PLAYLIST_KEY_MOST = "most"
+const val PLAYLIST_KEY_RECENT = "recent"
+
+/** Stable key for a user playlist entry. */
+fun userPlaylistKey(id: Long): String = "user:$id"
+
+/** User playlist id from its entry key, or null for built-ins. */
+fun userPlaylistIdFromKey(key: String): Long? =
+    key.removePrefix("user:").takeIf { it != key }?.toLongOrNull()
+
+/**
+ * The Playlists list order: the saved order first (stale keys for
+ * deleted playlists dropped, duplicates removed), then anything
+ * not yet saved in default order (Liked, Most played, Recently
+ * played, then user playlists in their existing order), so a new
+ * playlist appends at the end and the default matches the old
+ * pinned layout.
+ */
+fun playlistEntryOrder(
+    saved: List<String>,
+    userPlaylistIds: List<Long>
+): List<String> {
+    val defaults = listOf(
+        PLAYLIST_KEY_LIKED, PLAYLIST_KEY_MOST, PLAYLIST_KEY_RECENT
+    ) + userPlaylistIds.map { userPlaylistKey(it) }
+    val valid = defaults.toSet()
+    val kept = saved.filter { it in valid }.distinct()
+    return kept + defaults.filter { it !in kept }
+}
+
+/** Parse the persisted comma-separated entry order. */
+fun parsePlaylistEntryOrder(raw: String?): List<String> =
+    raw?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+        ?: emptyList()
+
+/** Serialise the entry order for persistence. */
+fun serializePlaylistEntryOrder(order: List<String>): String =
+    order.joinToString(",")
+
+/** [order] with [key] moved one place by [delta] (-1 up, +1 down). */
+fun movePlaylistEntry(
+    order: List<String>, key: String, delta: Int
+): List<String> {
+    val from = order.indexOf(key)
+    if (from < 0) return order
+    return movedOrder(order, from, from + delta)
+}

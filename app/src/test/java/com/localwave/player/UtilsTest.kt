@@ -28,6 +28,15 @@ import com.localwave.player.util.selectAllKeys
 import com.localwave.player.util.selectedIndicesInOrder
 import com.localwave.player.util.selectionKey
 import com.localwave.player.util.toggleSelection
+import com.localwave.player.util.PLAYLIST_KEY_LIKED
+import com.localwave.player.util.PLAYLIST_KEY_MOST
+import com.localwave.player.util.PLAYLIST_KEY_RECENT
+import com.localwave.player.util.movePlaylistEntry
+import com.localwave.player.util.parsePlaylistEntryOrder
+import com.localwave.player.util.playlistEntryOrder
+import com.localwave.player.util.serializePlaylistEntryOrder
+import com.localwave.player.util.userPlaylistIdFromKey
+import com.localwave.player.util.userPlaylistKey
 import com.localwave.player.util.combinedVolumeFactor
 import com.localwave.player.util.crossfadeVolumeFactor
 import com.localwave.player.util.currentLyricIndex
@@ -993,6 +1002,70 @@ class UtilsTest {
             emptyList<Int>(),
             selectedIndicesInOrder(emptySet(), ids)
         )
+    }
+
+    @Test
+    fun playlistEntryOrderDefaultsAppendAndCleanup() {
+        // Default = old pinned layout.
+        assertEquals(
+            listOf("liked", "most", "recent", "user:1", "user:2"),
+            playlistEntryOrder(emptyList(), listOf(1L, 2L))
+        )
+        // Saved order wins; smart entries can sit anywhere.
+        assertEquals(
+            listOf("user:2", "recent", "liked", "most", "user:1"),
+            playlistEntryOrder(
+                listOf("user:2", "recent", "liked", "most", "user:1"),
+                listOf(1L, 2L)
+            )
+        )
+        // New playlist appends at the end.
+        assertEquals(
+            listOf("recent", "liked", "most", "user:1", "user:9"),
+            playlistEntryOrder(
+                listOf("recent", "liked", "most", "user:1"),
+                listOf(1L, 9L)
+            )
+        )
+        // Deleted playlist dropped, duplicates removed, junk ignored.
+        assertEquals(
+            listOf("most", "liked", "recent", "user:1"),
+            playlistEntryOrder(
+                listOf("most", "user:7", "most", "junk", "liked"),
+                listOf(1L)
+            )
+        )
+        // No user playlists: just the three built-ins, saved order.
+        assertEquals(
+            listOf("recent", "most", "liked"),
+            playlistEntryOrder(listOf("recent", "most", "liked"), emptyList())
+        )
+        // Persist round-trip.
+        val order = listOf("user:3", "liked", "recent", "most")
+        assertEquals(order, parsePlaylistEntryOrder(serializePlaylistEntryOrder(order)))
+        assertEquals(emptyList<String>(), parsePlaylistEntryOrder(null))
+        assertEquals(emptyList<String>(), parsePlaylistEntryOrder(""))
+        // Keys.
+        assertEquals("user:42", userPlaylistKey(42L))
+        assertEquals(42L, userPlaylistIdFromKey("user:42"))
+        assertEquals(null, userPlaylistIdFromKey(PLAYLIST_KEY_LIKED))
+        assertEquals(null, userPlaylistIdFromKey("user:abc"))
+        assertEquals("liked", PLAYLIST_KEY_LIKED)
+        assertEquals("most", PLAYLIST_KEY_MOST)
+        assertEquals("recent", PLAYLIST_KEY_RECENT)
+        // Move up/down, clamped at both ends, unknown key no-op.
+        val base = listOf("liked", "most", "recent", "user:1")
+        assertEquals(
+            listOf("most", "liked", "recent", "user:1"),
+            movePlaylistEntry(base, "liked", 1)
+        )
+        assertEquals(
+            listOf("liked", "recent", "most", "user:1"),
+            movePlaylistEntry(base, "recent", -1)
+        )
+        assertEquals(base, movePlaylistEntry(base, "liked", -1))
+        assertEquals(base, movePlaylistEntry(base, "user:1", 1))
+        assertEquals(base, movePlaylistEntry(base, "user:99", 1))
     }
 
 }

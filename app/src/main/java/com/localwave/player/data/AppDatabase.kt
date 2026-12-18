@@ -405,6 +405,30 @@ class MusicDao(context: Context) {
         refreshAll()
     }
 
+    /**
+     * Insert a song back at [position] (Undo of swipe-remove):
+     * entries at/after it shift one place down, one transaction.
+     */
+    suspend fun insertPlaylistSongAt(
+        playlistId: Long, songId: Long, position: Int
+    ) {
+        synchronized(this) {
+            db.beginTransaction()
+            try {
+                db.execSQL(
+                    "UPDATE playlist_songs SET position = position + 1 " +
+                        "WHERE playlistId = ? AND position >= ?",
+                    arrayOf(playlistId.toString(), position.toString())
+                )
+                insertPlaylistSongRow(playlistId, songId, position)
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
+        refreshAll()
+    }
+
     /** Remove exact playlist entries by row id (batch select). */
     suspend fun removePlaylistSongsByIds(entryIds: List<Long>) {
         if (entryIds.isEmpty()) return

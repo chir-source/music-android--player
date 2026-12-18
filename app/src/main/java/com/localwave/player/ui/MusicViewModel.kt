@@ -27,6 +27,8 @@ import com.localwave.player.util.resumablePosition
 import com.localwave.player.util.BulkPlaylistAdd
 import com.localwave.player.util.planBulkPlaylistAdd
 import com.localwave.player.util.withoutSong
+import com.localwave.player.util.parsePlaylistEntryOrder
+import com.localwave.player.util.serializePlaylistEntryOrder
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -119,6 +121,24 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     val swipeArtwork: StateFlow<Boolean> = _swipeArtwork.asStateFlow()
 
     /** Crossfade length in seconds (0 = off, default). */
+    /**
+     * Saved order of the Playlists list entries (1.6.6): Liked /
+     * Most played / Recently played are no longer pinned; every
+     * entry can be moved and the order persists here.
+     */
+    private val _playlistEntryOrder = MutableStateFlow(
+        parsePlaylistEntryOrder(prefs.getString("playlist_entry_order", null))
+    )
+    val playlistEntryOrder: StateFlow<List<String>> =
+        _playlistEntryOrder.asStateFlow()
+
+    fun savePlaylistEntryOrder(order: List<String>) {
+        _playlistEntryOrder.value = order
+        prefs.edit()
+            .putString("playlist_entry_order", serializePlaylistEntryOrder(order))
+            .apply()
+    }
+
     private val _crossfadeSec = MutableStateFlow(
         prefs.getInt("crossfade_sec", 0).takeIf { it in CROSSFADE_OPTIONS } ?: 0
     )
@@ -462,6 +482,13 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     /** Remove one exact entry (the right copy of a duplicated song). */
     fun removeFromPlaylistEntry(entryId: Long) {
         viewModelScope.launch { dao.removePlaylistSongById(entryId) }
+    }
+
+    /** Put a swipe-removed song back at its old place (Undo). */
+    fun restoreToPlaylist(playlistId: Long, songId: Long, index: Int) {
+        viewModelScope.launch {
+            dao.insertPlaylistSongAt(playlistId, songId, index.coerceAtLeast(0))
+        }
     }
 
     /** Remove the selected entries of a playlist (batch select). */

@@ -104,6 +104,7 @@ import com.localwave.player.data.Folder
 import com.localwave.player.data.Song
 import com.localwave.player.playback.PlayerService
 import com.localwave.player.ui.AlbumArt
+import com.localwave.player.ui.PlaylistDetailScreen
 import com.localwave.player.ui.DynamicArt
 import com.localwave.player.ui.LocalDynamicArt
 import com.localwave.player.ui.dynamicBackgroundBrush
@@ -317,6 +318,7 @@ private fun LocalWaveAppContent(
     val recentlyPlayed by vm.recentlyPlayed.collectAsState()
     val mostPlayed by vm.mostPlayed.collectAsState()
     val playlists by vm.playlists.collectAsState()
+    val playlistEntryOrder by vm.playlistEntryOrder.collectAsState()
     val sortOrder by vm.sortOrder.collectAsState()
     val themeMode by vm.themeMode.collectAsState()
     val accentTheme by vm.accentTheme.collectAsState()
@@ -1002,31 +1004,33 @@ private fun LocalWaveAppContent(
                         if (playlist == null) {
                             LaunchedEffect(Unit) { detail = null }
                         } else {
-                            SongListDetailScreen(
-                                title = playlist.name,
-                                subtitle = "${playlist.songs.size} songs",
-                                songs = playlist.songs,
-                                artwork = playlist.songs.firstOrNull()?.artwork,
+                            // Dedicated playlist detail (1.6.6):
+                            // no batch selection here; swipe
+                            // left removes with Undo, swipe
+                            // right deletes from device behind
+                            // confirmation, hold-drag reorders.
+                            PlaylistDetailScreen(
+                                playlist = playlist,
                                 currentSongId = playerState.currentSongId,
                                 favoriteIds = favoriteIds,
                                 onBack = { detail = null },
                                 onPlay = play,
                                 onMenu = { menuSong = it },
-                                selection = songSelection,
-                                // Exact-row remove by entry id, so
-                                // one copy of a duplicated song
-                                // removes the copy that was tapped.
-                                onRemoveFromListAt = { index, _ ->
+                                onRemoveAt = { index, _ ->
                                     playlist.entryIds.getOrNull(index)
                                         ?.let { entryId ->
                                             vm.removeFromPlaylistEntry(
                                                 entryId
                                             )
-                                            toast(
-                                                "Removed from " +
-                                                    "\u201c${playlist.name}\u201d"
-                                            )
                                         }
+                                },
+                                onRestoreAt = { index, song ->
+                                    vm.restoreToPlaylist(
+                                        playlist.id, song.id, index
+                                    )
+                                },
+                                onDeleteFromDevice = { song ->
+                                    pendingBatchDelete = listOf(song)
                                 },
                                 onMove = { from, to ->
                                     vm.moveInPlaylist(playlist, from, to)
@@ -1238,6 +1242,10 @@ private fun LocalWaveAppContent(
                         onDelete = { id ->
                             vm.deletePlaylist(id)
                             toast("Playlist deleted")
+                        },
+                        savedEntryOrder = playlistEntryOrder,
+                        onEntryOrderChange = { order ->
+                            vm.savePlaylistEntryOrder(order)
                         }
                     )
                 }
