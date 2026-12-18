@@ -1,6 +1,10 @@
 package com.localwave.player.ui
 
 import android.graphics.Bitmap
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.produceState
@@ -49,6 +53,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MoreVert
@@ -83,6 +88,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -102,8 +108,18 @@ import com.localwave.player.data.Song
 import com.localwave.player.data.SortOrder
 import com.localwave.player.data.ThemeMode
 import com.localwave.player.data.sortedBy
+import com.localwave.player.util.M3uLibrarySong
+import com.localwave.player.util.decodeM3uBytes
 import com.localwave.player.util.formatDuration
 import com.localwave.player.util.formatTotalDuration
+import com.localwave.player.util.m3uEntryLabel
+import com.localwave.player.util.matchM3uEntries
+import com.localwave.player.util.parseM3u
+import com.localwave.player.util.playlistNameFromFileName
+import com.localwave.player.util.uniquePlaylistName
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // ---------------------------------------------------------------------------
 // Shared pieces
@@ -342,8 +358,10 @@ fun HomeScreen(
     favoriteIds: Set<Long>,
     onPlay: (List<Song>, Int, Boolean) -> Unit,
     onMenu: (Song) -> Unit,
-    onOpenFolders: () -> Unit,
-    onOpenFavorites: () -> Unit
+    // Kept for call-site compatibility; the banner no longer shows a
+    // Folders button now that Folders has its own bottom tab (1.6.2).
+    onOpenFolders: () -> Unit = {},
+    onOpenFavorites: () -> Unit = {}
 ) {
     if (songs.isEmpty()) {
         EmptyState(
@@ -353,37 +371,40 @@ fun HomeScreen(
         return
     }
     val recentlyAdded = remember(songs) { songs.sortedBy(SortOrder.DATE_ADDED).take(20) }
+    val albumCount = remember(songs) { songs.map { it.albumId }.distinct().size }
+    val artistCount = remember(songs) { songs.map { it.artist }.distinct().size }
+    val totalDuration = remember(songs) { songs.sumOf { it.durationMs } }
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
         item {
-            Card(
-                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer
-                )
+            // No banner card (1.6.2): Home starts with the sections
+            // below. Library stats are one small line and Shuffle
+            // all is a compact button; Folders has its own tab now.
+            Row(
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(Modifier.padding(20.dp)) {
-                    Text(
-                        "Your music, on your phone",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold
+                Text(
+                    "${songs.size} songs • $albumCount albums • " +
+                        "$artistCount artists • " +
+                        formatTotalDuration(totalDuration),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(10.dp))
+                Button(
+                    onClick = { onPlay(songs, 0, true) },
+                    contentPadding = PaddingValues(
+                        horizontal = 16.dp, vertical = 10.dp
                     )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "${songs.size} songs • ${songs.map { it.albumId }.distinct().size} albums • " +
-                            "${songs.map { it.artist }.distinct().size} artists • " +
-                            formatTotalDuration(songs.sumOf { it.durationMs })
+                ) {
+                    Icon(
+                        Icons.Filled.Shuffle, contentDescription = null,
+                        modifier = Modifier.size(18.dp)
                     )
-                    Spacer(Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(onClick = { onPlay(songs, 0, true) }) {
-                            Icon(Icons.Filled.Shuffle, contentDescription = null)
-                            Spacer(Modifier.width(6.dp)); Text("Shuffle all")
-                        }
-                        OutlinedButton(onClick = onOpenFolders) {
-                            Icon(Icons.Filled.Folder, contentDescription = null)
-                            Spacer(Modifier.width(6.dp)); Text("Folders")
-                        }
-                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text("Shuffle all", fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -670,6 +691,241 @@ fun FoldersScreen(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Playlist import (.m3u / .m3u8 via SAF, no storage permission)
+// ---------------------------------------------------------------------------
+
+private data class PlaylistImportReport(
+    val title: String,
+    val message: String,
+    val unmatched: List<String> = emptyList()
+)
+
+private data class PlaylistImportOutcome(
+    val report: PlaylistImportReport,
+    val playlistName: String? = null,
+    val matchedSongs: List<Song> = emptyList()
+)
+
+/** Largest playlist file accepted for import (a .m3u is plain text). */
+private const val MAX_M3U_BYTES = 10 * 1024 * 1024
+
+/**
+ * Labelled "Import playlist" button: opens the system file picker,
+ * reads the chosen .m3u/.m3u8 file, matches its entries against
+ * [librarySongs] and, when at least one song matches, calls
+ * [onImportPlaylist] with a unique playlist name (from the file name)
+ * and the matched songs in file order, duplicates included. A dialog
+ * always reports matched/unmatched counts and lists what was not
+ * found. Used in the Playlists header and the playlist detail screen
+ * so import is easy to find (1.6.2).
+ */
+@Composable
+private fun PlaylistImportButton(
+    librarySongs: List<Song>,
+    existingPlaylistNames: List<String>,
+    onImportPlaylist: (String, List<Song>) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var importing by remember { mutableStateOf(false) }
+    var report by remember { mutableStateOf<PlaylistImportReport?>(null) }
+
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            importing = true
+            scope.launch {
+                val outcome = withContext(Dispatchers.IO) {
+                    runCatching {
+                        importM3uFile(
+                            context, uri, librarySongs, existingPlaylistNames
+                        )
+                    }.getOrElse {
+                        PlaylistImportOutcome(
+                            PlaylistImportReport(
+                                "Could not import playlist",
+                                "That file could not be read. " +
+                                    "Please choose an .m3u or .m3u8 playlist file."
+                            )
+                        )
+                    }
+                }
+                importing = false
+                outcome.playlistName?.let { name ->
+                    onImportPlaylist(name, outcome.matchedSongs)
+                }
+                report = outcome.report
+            }
+        }
+    }
+
+    OutlinedButton(
+        onClick = {
+            // */* on purpose: .m3u files arrive with many different
+            // MIME types (audio/x-mpegurl, text/plain, octet-stream…)
+            // depending on the app they came from, and a narrow filter
+            // greys the file out. The content is validated on import.
+            runCatching { picker.launch(arrayOf("*/*")) }
+                .onFailure {
+                    report = PlaylistImportReport(
+                        "Could not import playlist",
+                        "No file picker app was found on this phone."
+                    )
+                }
+        },
+        enabled = !importing,
+        modifier = modifier
+    ) {
+        Icon(Icons.Filled.FileOpen, contentDescription = null)
+        Spacer(Modifier.width(6.dp))
+        Text(if (importing) "Importing…" else "Import playlist", maxLines = 1)
+    }
+
+    report?.let { shown ->
+        AlertDialog(
+            onDismissRequest = { report = null },
+            containerColor = dynamicContainerColor(
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            ),
+            title = { Text(shown.title) },
+            text = {
+                Column {
+                    Text(shown.message)
+                    if (shown.unmatched.isNotEmpty()) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            "Not found in your library (${shown.unmatched.size}):",
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Column(
+                            Modifier.heightIn(max = 240.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            shown.unmatched.take(50).forEach { label ->
+                                Text(
+                                    "• $label",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                            if (shown.unmatched.size > 50) {
+                                Text(
+                                    "…and ${shown.unmatched.size - 50} more",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { report = null }) { Text("OK") }
+            }
+        )
+    }
+}
+
+/** Read + parse + match one picked file. Runs on Dispatchers.IO. */
+private fun importM3uFile(
+    context: android.content.Context,
+    uri: Uri,
+    librarySongs: List<Song>,
+    existingPlaylistNames: List<String>
+): PlaylistImportOutcome {
+    val displayName = runCatching {
+        context.contentResolver.query(
+            uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment
+
+    val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            out.write(buffer, 0, read)
+            if (out.size() > MAX_M3U_BYTES) {
+                return PlaylistImportOutcome(
+                    PlaylistImportReport(
+                        "Could not import playlist",
+                        "That file is too large to be an .m3u playlist."
+                    )
+                )
+            }
+        }
+        out.toByteArray()
+    } ?: return PlaylistImportOutcome(
+        PlaylistImportReport(
+            "Could not import playlist",
+            "That file could not be opened."
+        )
+    )
+
+    val entries = parseM3u(decodeM3uBytes(bytes))
+    if (entries.isEmpty()) {
+        return PlaylistImportOutcome(
+            PlaylistImportReport(
+                "No songs in that file",
+                "No playlist entries were found. " +
+                    "Please choose an .m3u or .m3u8 playlist file."
+            )
+        )
+    }
+
+    val matches = matchM3uEntries(
+        entries,
+        librarySongs.map { song ->
+            M3uLibrarySong(
+                songId = song.id,
+                title = song.title,
+                artist = song.artist,
+                durationMs = song.durationMs,
+                path = song.path,
+                uri = song.uri.toString()
+            )
+        }
+    )
+    val byId = librarySongs.associateBy { it.id }
+    val matchedSongs = matches.mapNotNull { match -> match.songId?.let { byId[it] } }
+    val unmatched = matches.filter { it.songId == null }
+        .map { m3uEntryLabel(it.entry) }
+
+    if (matchedSongs.isEmpty()) {
+        return PlaylistImportOutcome(
+            PlaylistImportReport(
+                title = "No songs matched",
+                message = "None of the ${entries.size} songs in that file " +
+                    "were found in your library, so no playlist was created. " +
+                    "Import works when the songs are already on this phone.",
+                unmatched = unmatched
+            )
+        )
+    }
+
+    val name = uniquePlaylistName(
+        playlistNameFromFileName(displayName), existingPlaylistNames
+    )
+    return PlaylistImportOutcome(
+        report = PlaylistImportReport(
+            title = "Playlist imported",
+            message = "Created “$name” with ${matchedSongs.size} of " +
+                "${entries.size} songs" +
+                if (unmatched.isEmpty()) "."
+                else "; ${unmatched.size} could not be found on this phone.",
+            unmatched = unmatched
+        ),
+        playlistName = name,
+        matchedSongs = matchedSongs
+    )
+}
+
 @Composable
 fun PlaylistsScreen(
     playlists: List<PlaylistUi>,
@@ -680,12 +936,15 @@ fun PlaylistsScreen(
     onOpenMostPlayed: () -> Unit = {},
     onOpenRecentlyPlayed: () -> Unit = {},
     onExport: (PlaylistUi) -> Unit = {},
+    librarySongs: List<Song> = emptyList(),
+    onImportPlaylist: (String, List<Song>) -> Unit = { _, _ -> },
     onOpen: (PlaylistUi) -> Unit,
     onCreate: (String) -> Unit,
     onRename: (Long, String) -> Unit,
     onDelete: (Long) -> Unit
 ) {
     var showCreate by remember { mutableStateOf(false) }
+    var showExportChooser by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<PlaylistUi?>(null) }
     var deleteTarget by remember { mutableStateOf<PlaylistUi?>(null) }
 
@@ -702,6 +961,35 @@ fun PlaylistsScreen(
                 Spacer(Modifier.width(4.dp)); Text("New playlist")
             }
         }
+        // Import / export as clearly labelled buttons (1.6.2): export
+        // used to hide in each playlist's ⋮ menu, where it was hard
+        // to find, and import did not exist.
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            PlaylistImportButton(
+                librarySongs = librarySongs,
+                existingPlaylistNames = playlists.map { it.name },
+                onImportPlaylist = onImportPlaylist,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(
+                onClick = { showExportChooser = true },
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Filled.Share, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Export playlist", maxLines = 1)
+            }
+        }
+        Text(
+            "Import or export playlists as .m3u files. " +
+                "Import creates a new playlist from songs already on this phone.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+        )
         // Liked songs is always pinned at the top, like YouTube Music /
         // Spotify, so hearted songs have an obvious home.
         Card(
@@ -760,7 +1048,8 @@ fun PlaylistsScreen(
         if (playlists.isEmpty()) {
             EmptyState(
                 "No playlists yet",
-                "Create a playlist, then add songs from any song's ⋮ menu."
+                "Create a playlist or import an .m3u file above, " +
+                    "then add songs from any song's ⋮ menu."
             )
         } else {
             LazyColumn(Modifier.fillMaxSize()) {
@@ -814,6 +1103,58 @@ fun PlaylistsScreen(
         }
     }
 
+    if (showExportChooser) {
+        AlertDialog(
+            onDismissRequest = { showExportChooser = false },
+            containerColor = dynamicContainerColor(
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            ),
+            title = { Text("Export playlist (.m3u)") },
+            text = {
+                if (playlists.isEmpty()) {
+                    Text(
+                        "No playlists to export yet. " +
+                            "Create or import one first."
+                    )
+                } else {
+                    Column(
+                        Modifier.heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text("Choose a playlist to save as an .m3u file:")
+                        Spacer(Modifier.height(8.dp))
+                        playlists.forEach { playlist ->
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .clickable {
+                                        showExportChooser = false
+                                        onExport(playlist)
+                                    }
+                                    .padding(vertical = 10.dp)
+                            ) {
+                                Text(
+                                    playlist.name, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    "${playlist.songs.size} songs",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showExportChooser = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
     if (showCreate) {
         NameDialog(
             title = "New playlist", initial = "", confirmLabel = "Create",
@@ -923,7 +1264,15 @@ fun SongListDetailScreen(
     onMenu: (Song) -> Unit,
     onRemoveFromList: ((Song) -> Unit)? = null,
     onMove: ((Int, Int) -> Unit)? = null,
-    onExport: (() -> Unit)? = null
+    onExport: (() -> Unit)? = null,
+    // Import (.m3u) from the detail screen too: creates a NEW
+    // playlist, it does not add to the one being viewed.
+    librarySongs: List<Song> = emptyList(),
+    existingPlaylistNames: List<String> = emptyList(),
+    onImportPlaylist: ((String, List<Song>) -> Unit)? = null,
+    // Exact-row remove (index + song), so removing one copy of a
+    // duplicated song removes the copy that was tapped.
+    onRemoveFromListAt: ((Int, Song) -> Unit)? = null
 ) {
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -962,21 +1311,44 @@ fun SongListDetailScreen(
                 Spacer(Modifier.width(6.dp)); Text("Shuffle")
             }
         }
-        if (onExport != null && songs.isNotEmpty()) {
-            OutlinedButton(
-                onClick = onExport,
-                modifier = Modifier.fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 2.dp)
+        // Clearly labelled Import / Export buttons (1.6.2), always
+        // shown when available so they are easy to find; exporting an
+        // empty playlist explains itself instead of hiding the button.
+        if (onExport != null || onImportPlaylist != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(Icons.Filled.Share, contentDescription = null)
-                Spacer(Modifier.width(6.dp)); Text("Export as .m3u")
+                if (onImportPlaylist != null) {
+                    PlaylistImportButton(
+                        librarySongs = librarySongs,
+                        existingPlaylistNames = existingPlaylistNames,
+                        onImportPlaylist = onImportPlaylist,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (onExport != null) {
+                    OutlinedButton(
+                        onClick = onExport,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.Share, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Export playlist", maxLines = 1)
+                    }
+                }
             }
         }
         if (songs.isEmpty()) {
             EmptyState("Nothing here yet", "Songs you add will appear in this list.")
         } else {
             LazyColumn(Modifier.fillMaxSize()) {
-                itemsIndexed(songs, key = { _, s -> s.id }) { index, song ->
+                // Index in the key: a playlist may contain the same
+                // song twice (imported duplicates), and a song-id key
+                // would crash on the duplicate.
+                itemsIndexed(
+                    songs, key = { index, s -> "detail-$index-${s.id}" }
+                ) { index, song ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f)) {
                             SongRow(
@@ -1000,8 +1372,14 @@ fun SongListDetailScreen(
                                 ) { Text("↓") }
                             }
                         }
-                        if (onRemoveFromList != null) {
-                            IconButton(onClick = { onRemoveFromList(song) }) {
+                        if (onRemoveFromList != null || onRemoveFromListAt != null) {
+                            IconButton(onClick = {
+                                if (onRemoveFromListAt != null) {
+                                    onRemoveFromListAt(index, song)
+                                } else {
+                                    onRemoveFromList?.invoke(song)
+                                }
+                            }) {
                                 Icon(Icons.Filled.Close, contentDescription = "Remove from playlist")
                             }
                         }

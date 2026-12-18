@@ -3,8 +3,15 @@ package com.localwave.player
 import com.localwave.player.util.DuplicateInput
 import com.localwave.player.util.LyricLine
 import com.localwave.player.util.M3uEntry
+import com.localwave.player.util.M3uLibrarySong
 import com.localwave.player.util.PlayStatInput
 import com.localwave.player.util.buildM3u
+import com.localwave.player.util.decodeM3uBytes
+import com.localwave.player.util.m3uEntryLabel
+import com.localwave.player.util.matchM3uEntries
+import com.localwave.player.util.parseM3u
+import com.localwave.player.util.playlistNameFromFileName
+import com.localwave.player.util.uniquePlaylistName
 import com.localwave.player.util.canSwipeRemoveQueueRow
 import com.localwave.player.util.queueEntryKey
 import com.localwave.player.util.queueDragTargetPos
@@ -21,6 +28,10 @@ import com.localwave.player.util.pagerCoverLeftPx
 import com.localwave.player.util.pagerNeighbourVisibleAtRest
 import com.localwave.player.util.recentlyPlayedIds
 import com.localwave.player.util.sleepFadeFactor
+import com.localwave.player.ui.queueDragOffsetClampedPx
+import com.localwave.player.ui.queueDragOverlayTopPx
+import com.localwave.player.ui.queueDragSettleOffsetPx
+import com.localwave.player.ui.queuePlaceholderTopPx
 import com.localwave.player.util.ArtworkSourceKind
 import com.localwave.player.util.artColorTarget
 import com.localwave.player.util.artworkCacheKey
@@ -704,6 +715,127 @@ class UtilsTest {
     }
 
     @Test
+    fun m3uImportParsing() {
+        // BOM + CRLF + EXTINF duration/artist-title + directives.
+        val text = "\uFEFF#EXTM3U\r\n" +
+            "#EXTINF:168,Kishore Kumar - আমি চিনি গো\r\n" +
+            "/storage/emulated/0/Music/ami.mp3\r\n" +
+            "#EXTGRP:Favourites\r\n" +
+            "#EXTINF:200.5,Other Artist – En Dash Song\n" +
+            "relative/path/song.flac\n" +
+            // No EXTINF: bare path line.
+            "C:\\Music\\Bare Song.mp3\n" +
+            // EXTINF with attributes and no artist separator.
+            "#EXTINF:-1 tvg-id=\"x,y\" group-title=\"Music\",Just A Title\n" +
+            "content://media/external/audio/media/42\n" +
+            // Dangling EXTINF at end of file is dropped.
+            "#EXTINF:100,Ghost - Never Lands\n"
+        val entries = parseM3u(text)
+        assertEquals(4, entries.size)
+        assertEquals("আমি চিনি গো", entries[0].title)
+        assertEquals("Kishore Kumar", entries[0].artist)
+        assertEquals(168_000L, entries[0].durationMs)
+        assertEquals("/storage/emulated/0/Music/ami.mp3", entries[0].location)
+        assertEquals("En Dash Song", entries[1].title)
+        assertEquals("Other Artist", entries[1].artist)
+        assertEquals(200_500L, entries[1].durationMs)
+        assertEquals("", entries[2].title)
+        assertEquals("C:\\Music\\Bare Song.mp3", entries[2].location)
+        assertEquals("Bare Song", m3uEntryLabel(entries[2]))
+        assertEquals("Just A Title", entries[3].title)
+        assertEquals("", entries[3].artist)
+        assertEquals(0L, entries[3].durationMs)
+        // Empty / directive-only files parse to no entries.
+        assertTrue(parseM3u("").isEmpty())
+        assertTrue(parseM3u("#EXTM3U\n\n#EXTINF:10,A - B\n").isEmpty())
+    }
+
+    @Test
+    fun m3uImportDecoding() {
+        val body = "#EXTM3U\n#EXTINF:10,A - B\n/song.mp3\n"
+        val utf8Bom = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) +
+            body.toByteArray(Charsets.UTF_8)
+        assertEquals(body, decodeM3uBytes(utf8Bom))
+        assertEquals(body, decodeM3uBytes(body.toByteArray(Charsets.UTF_8)))
+        val utf16 = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) +
+            body.toByteArray(Charsets.UTF_16LE)
+        assertEquals(body, decodeM3uBytes(utf16))
+        assertEquals(1, parseM3u(decodeM3uBytes(utf16)).size)
+    }
+
+    @Test
+    fun m3uImportMatching() {
+        val library = listOf(
+            M3uLibrarySong(1, "Ami Chini Go", "Kishore Kumar", 168_000,
+                "/storage/Music/ami.mp3", "content://media/external/audio/media/1"),
+            // Same filename in another folder: exact path must win,
+            // and filename-only matching must use the label to choose.
+            M3uLibrarySong(2, "Ami Chini Go (Live)", "Other Artist", 300_000,
+                "/storage/Other/ami.mp3", "content://media/external/audio/media/2"),
+            M3uLibrarySong(3, "Blue Sky", "The Band", 200_000,
+                "/storage/Music/Blue Sky.flac",
+                "content://media/external/audio/media/3"),
+            M3uLibrarySong(4, "Solo Title", "Someone", 100_000,
+                "/storage/Music/track04.mp3",
+                "content://media/external/audio/media/4")
+        )
+        val entries = listOf(
+            // 1. Exact path beats the same-filename song.
+            M3uEntry("Wrong Label", "Nobody", 0, "/storage/Music/ami.mp3"),
+            // 2. Filename, case-insensitive, Windows separators; the
+            // EXTINF label picks between the two ami.mp3 copies.
+            M3uEntry("Ami Chini Go (Live)", "Other Artist", 0,
+                "D:\\Songs\\AMI.MP3"),
+            // file:// URI with percent-encoding -> exact path.
+            M3uEntry("", "", 0, "file:///storage/Music/Blue%20Sky.flac"),
+            // Exact content URI (our own export fallback).
+            M3uEntry("", "", 0, "content://media/external/audio/media/4"),
+            // 3. Normalised title+artist (punctuation/case differ).
+            M3uEntry("blue sky!", "THE BAND", 0, "/elsewhere/renamed.xyz"),
+            // Title only when no artist is named.
+            M3uEntry("Solo Title", "", 0, "/elsewhere/whatever.xyz"),
+            // Duplicate of the first entry: order + duplicates kept.
+            M3uEntry("Wrong Label", "Nobody", 0, "/storage/Music/ami.mp3"),
+            // Unmatched.
+            M3uEntry("Missing Song", "Ghost", 0, "/nowhere/missing.mp3")
+        )
+        val matches = matchM3uEntries(entries, library)
+        assertEquals(
+            listOf(1L, 2L, 3L, 4L, 3L, 4L, 1L, null),
+            matches.map { it.songId }
+        )
+        // Round trip: our export parses and matches back by path.
+        val exported = buildM3u(listOf(
+            M3uEntry("Ami Chini Go", "Kishore Kumar", 168_000,
+                "/storage/Music/ami.mp3"),
+            M3uEntry("Blue Sky", "The Band", 200_000,
+                "/storage/Music/Blue Sky.flac")
+        ))
+        assertEquals(
+            listOf(1L, 3L),
+            matchM3uEntries(parseM3u(exported), library).map { it.songId }
+        )
+        // Empty library matches nothing.
+        assertTrue(matchM3uEntries(entries, emptyList())
+            .all { it.songId == null })
+    }
+
+    @Test
+    fun m3uImportNaming() {
+        assertEquals("My Favourites",
+            playlistNameFromFileName("My Favourites.m3u"))
+        assertEquals("Road Trip",
+            playlistNameFromFileName("/storage/Download/Road Trip.M3U8"))
+        assertEquals("Imported playlist", playlistNameFromFileName(null))
+        assertEquals("Imported playlist", playlistNameFromFileName(".m3u"))
+        assertEquals("New", uniquePlaylistName("New", listOf("Old")))
+        assertEquals("Mix (2)",
+            uniquePlaylistName("Mix", listOf("mix", "Other")))
+        assertEquals("Mix (3)",
+            uniquePlaylistName("Mix", listOf("Mix", "Mix (2)")))
+    }
+
+    @Test
     fun pagerNeighboursFullyOffScreenAtRest() {
         // Device-density maths: 1080px screen, 24dp padding each
         // side at density 2.75 -> viewport = 1080 - 132 = 948px.
@@ -731,5 +863,25 @@ class UtilsTest {
         assertTrue(
             pagerNeighbourVisibleAtRest(viewport, viewport * 0.94f, gap)
         )
+    }
+
+    @Test
+    fun queueDragOverlayGeometry() {
+        // Dragging now-playing (pos 0) down from the top anchor:
+        // offset clamps at both ends of the queue.
+        assertEquals(0f, queueDragOffsetClampedPx(0, -500f, 100f, 10), 0.01f)
+        assertEquals(300f, queueDragOffsetClampedPx(0, 300f, 100f, 10), 0.01f)
+        assertEquals(900f, queueDragOffsetClampedPx(0, 5000f, 100f, 10), 0.01f)
+        assertEquals(-200f, queueDragOffsetClampedPx(2, -500f, 100f, 10), 0.01f)
+        // Overlay follows finger from captured start top.
+        assertEquals(250, queueDragOverlayTopPx(100, 150f))
+        // Placeholder lands exactly on the target slot.
+        assertEquals(400, queuePlaceholderTopPx(100, 0, 3, 100f))
+        assertEquals(300f, queueDragSettleOffsetPx(0, 3, 100f), 0.01f)
+        assertEquals(-200f, queueDragSettleOffsetPx(3, 1, 100f), 0.01f)
+        // Nav labels shrink on narrow screens so 6 tabs fit.
+        assertEquals(11f, navLabelFontSp(430f), 0.01f)
+        assertEquals(10f, navLabelFontSp(360f), 0.01f)
+        assertEquals(9f, navLabelFontSp(320f), 0.01f)
     }
 }

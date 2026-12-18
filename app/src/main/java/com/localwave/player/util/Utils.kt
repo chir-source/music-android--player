@@ -781,6 +781,293 @@ fun buildM3u(entries: List<M3uEntry>): String {
     return out.toString()
 }
 
+// ---- .m3u / .m3u8 import (1.6.2) -------------------------------------------
+// Pure parse + match logic, unit-tested in UtilsTest. The UI reads the
+// picked file through SAF (no storage permission) and hands the text
+// here; matched song ids keep file order, duplicates included.
+
+/** Decode playlist file bytes: UTF-8 (BOM or not), UTF-16 if BOM-marked. */
+fun decodeM3uBytes(bytes: ByteArray): String = when {
+    bytes.size >= 3 && bytes[0] == 0xEF.toByte() &&
+        bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte() ->
+        String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+    bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() ->
+        String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+    bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() ->
+        String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+    else -> String(bytes, Charsets.UTF_8)
+}
+
+/**
+ * Parse extended/plain M3U text. Handles a UTF-8 BOM, CRLF/CR/LF,
+ * `#EXTINF:<seconds>,<artist> - <title>` (attributes before the comma
+ * are tolerated), other `#` directives (ignored), and bare path/URI
+ * lines with no EXTINF. A dangling EXTINF with no location is dropped.
+ */
+fun parseM3u(content: String): List<M3uEntry> {
+    val out = mutableListOf<M3uEntry>()
+    var pendingTitle = ""
+    var pendingArtist = ""
+    var pendingDurationMs = 0L
+    var hasPending = false
+    for (rawLine in content.removePrefix("\uFEFF").lines()) {
+        val line = rawLine.trim().removePrefix("\uFEFF").trim()
+        if (line.isEmpty()) continue
+        if (line.startsWith("#")) {
+            if (line.startsWith("#EXTINF:", ignoreCase = true)) {
+                val rest = line.substringAfter(':')
+                // First comma outside quotes separates duration/attrs
+                // from the label (IPTV-style attributes may hold commas).
+                var comma = -1
+                var inQuotes = false
+                for (i in rest.indices) {
+                    when (rest[i]) {
+                        '"' -> inQuotes = !inQuotes
+                        ',' -> if (!inQuotes) { comma = i; break }
+                    }
+                }
+                val head = if (comma >= 0) rest.substring(0, comma) else rest
+                val label = if (comma >= 0) rest.substring(comma + 1).trim() else ""
+                val seconds = head.trim().split(Regex("\\s+")).firstOrNull()
+                    ?.toDoubleOrNull() ?: 0.0
+                pendingDurationMs = if (seconds > 0) (seconds * 1000).toLong() else 0L
+                val (artist, title) = splitArtistTitle(label)
+                pendingArtist = artist
+                pendingTitle = title
+                hasPending = true
+            }
+            // #EXTM3U and every other directive: ignore, keep pending.
+            continue
+        }
+        out += M3uEntry(
+            title = if (hasPending) pendingTitle else "",
+            artist = if (hasPending) pendingArtist else "",
+            durationMs = if (hasPending) pendingDurationMs else 0L,
+            location = line
+        )
+        hasPending = false
+        pendingTitle = ""; pendingArtist = ""; pendingDurationMs = 0L
+    }
+    return out
+}
+
+/** "Artist - Title" -> (artist, title); no separator -> ("", whole). */
+private fun splitArtistTitle(label: String): Pair<String, String> {
+    val separators = listOf(" - ", " – ", " — ")
+    var bestIndex = -1
+    var bestSeparator = ""
+    for (separator in separators) {
+        val index = label.indexOf(separator)
+        if (index > 0 && (bestIndex < 0 || index < bestIndex)) {
+            bestIndex = index
+            bestSeparator = separator
+        }
+    }
+    if (bestIndex < 0) return "" to label.trim()
+    val artist = label.substring(0, bestIndex).trim()
+    val title = label.substring(bestIndex + bestSeparator.length).trim()
+    return if (artist.isEmpty() || title.isEmpty()) "" to label.trim()
+    else artist to title
+}
+
+/** One library song, as far as playlist import matching cares. */
+data class M3uLibrarySong(
+    val songId: Long,
+    val title: String,
+    val artist: String,
+    val durationMs: Long,
+    val path: String?,
+    val uri: String?
+)
+
+/** One parsed entry and the library song it matched, if any. */
+data class M3uMatch(val entry: M3uEntry, val songId: Long?)
+
+/** Human label for an entry (unmatched list in the import report). */
+fun m3uEntryLabel(entry: M3uEntry): String {
+    val label = listOf(entry.artist, entry.title)
+        .filter { it.isNotBlank() }.joinToString(" - ")
+    if (label.isNotEmpty()) return label
+    val fileName = m3uFileName(entry.location)
+    val stem = if ('.' in fileName) fileName.substringBeforeLast('.') else fileName
+    return stem.ifEmpty { entry.location }
+}
+
+/** Last path segment of a path/URI (both / and \ separators). */
+private fun m3uFileName(location: String): String {
+    val clean = location.trim().trim('"')
+        .substringBefore('?').substringBefore('#')
+    return clean.substringAfterLast('/').substringAfterLast('\\').trim()
+}
+
+/** Percent-decode a URI path (%20 etc.); '+' stays a literal plus. */
+private fun percentDecode(text: String): String {
+    if ('%' !in text) return text
+    val bytes = java.io.ByteArrayOutputStream(text.length)
+    var i = 0
+    while (i < text.length) {
+        val hex = if (text[i] == '%' && i + 2 < text.length + 1 && i + 2 <= text.lastIndex) {
+            text.substring(i + 1, i + 3).toIntOrNull(16)
+        } else null
+        if (hex != null) {
+            bytes.write(hex)
+            i += 3
+        } else {
+            bytes.write(text[i].toString().toByteArray(Charsets.UTF_8))
+            i++
+        }
+    }
+    return String(bytes.toByteArray(), Charsets.UTF_8)
+}
+
+/**
+ * Candidate filesystem paths for an entry location: the raw path, its
+ * percent-decoded form, and the decoded path of a file:// URI.
+ * content:// and http(s):// locations have no filesystem path.
+ */
+private fun m3uLocationPaths(location: String): List<String> {
+    val clean = location.trim().trim('"')
+    return when {
+        clean.startsWith("file://", ignoreCase = true) -> {
+            var rest = clean.substring("file://".length)
+            if (!rest.startsWith("/")) {
+                // file://host/path -> /path
+                val slash = rest.indexOf('/')
+                rest = if (slash >= 0) rest.substring(slash) else "/$rest"
+            }
+            listOf(percentDecode(rest), rest).distinct()
+        }
+        clean.contains("://") -> emptyList()
+        else -> listOf(clean, percentDecode(clean)).distinct()
+    }
+}
+
+/** Title/artist guessed from a filename stem ("01 - Artist - Title"). */
+private fun titleArtistFromFileName(location: String): Pair<String, String> {
+    val name = m3uFileName(percentDecode(location.trim().trim('"')))
+    val stem = name.substringBeforeLast('.', name)
+        .replace('_', ' ')
+        .replace(Regex("^\\d{1,3}[\\s.\\-_]+"), "")
+        .trim()
+    return splitArtistTitle(stem)
+}
+
+/**
+ * Match parsed entries against the library, preserving order and
+ * duplicates. Per entry, in order: exact file path (or exact content
+ * URI), then filename (case-insensitive), then normalised
+ * title+artist (title only when the entry names no artist). Within a
+ * tier with several candidates, an exact title+artist match wins,
+ * then the closest duration, then library order.
+ */
+fun matchM3uEntries(
+    entries: List<M3uEntry>,
+    library: List<M3uLibrarySong>
+): List<M3uMatch> {
+    val byPath = library.filter { !it.path.isNullOrBlank() }
+        .groupBy { it.path!!.trim() }
+    val byUri = library.filter { !it.uri.isNullOrBlank() }
+        .groupBy { it.uri!!.trim() }
+    val byFileName = library.filter { !it.path.isNullOrBlank() }
+        .groupBy { m3uFileName(it.path!!).lowercase(Locale.ROOT) }
+    val byTitleArtist = library.groupBy {
+        normalizeForDuplicate(it.title) + "|" + normalizeForDuplicate(it.artist)
+    }
+    val byTitle = library.groupBy { normalizeForDuplicate(it.title) }
+
+    fun pick(
+        candidates: List<M3uLibrarySong>?,
+        title: String,
+        artist: String,
+        durationMs: Long
+    ): M3uLibrarySong? {
+        if (candidates.isNullOrEmpty()) return null
+        if (candidates.size == 1) return candidates[0]
+        val wantedTitle = normalizeForDuplicate(title)
+        val wantedArtist = normalizeForDuplicate(artist)
+        val labelled = candidates.filter {
+            normalizeForDuplicate(it.title) == wantedTitle &&
+                (wantedArtist.isEmpty() ||
+                    normalizeForDuplicate(it.artist) == wantedArtist)
+        }
+        val pool = labelled.ifEmpty { candidates }
+        if (pool.size == 1 || durationMs <= 0) return pool[0]
+        return pool.minByOrNull {
+            if (it.durationMs > 0) kotlin.math.abs(it.durationMs - durationMs)
+            else Long.MAX_VALUE
+        }
+    }
+
+    return entries.map { entry ->
+        val (fileArtist, fileTitle) = titleArtistFromFileName(entry.location)
+        val title = entry.title.ifBlank { fileTitle }
+        val artist = entry.artist.ifBlank { fileArtist }
+
+        var matched: M3uLibrarySong? = null
+        // 1. Exact path / exact URI.
+        for (path in m3uLocationPaths(entry.location)) {
+            matched = pick(byPath[path], title, artist, entry.durationMs)
+            if (matched != null) break
+        }
+        if (matched == null) {
+            matched = pick(
+                byUri[entry.location.trim().trim('"')],
+                title, artist, entry.durationMs
+            )
+        }
+        // 2. Filename, case-insensitive (needs an extension, so a
+        // content:// numeric id can never match this way).
+        if (matched == null) {
+            val fileName = m3uFileName(percentDecode(entry.location.trim().trim('"')))
+            if ('.' in fileName) {
+                matched = pick(
+                    byFileName[fileName.lowercase(Locale.ROOT)],
+                    title, artist, entry.durationMs
+                )
+            }
+        }
+        // 3. Normalised title+artist (title only if artist unknown).
+        if (matched == null && normalizeForDuplicate(title).isNotEmpty()) {
+            matched = if (normalizeForDuplicate(artist).isNotEmpty()) {
+                pick(
+                    byTitleArtist[
+                        normalizeForDuplicate(title) + "|" +
+                            normalizeForDuplicate(artist)
+                    ],
+                    title, artist, entry.durationMs
+                )
+            } else {
+                pick(
+                    byTitle[normalizeForDuplicate(title)],
+                    title, artist, entry.durationMs
+                )
+            }
+        }
+        M3uMatch(entry, matched?.songId)
+    }
+}
+
+/** Playlist name from an imported file's display name. */
+fun playlistNameFromFileName(fileName: String?): String {
+    val base = fileName.orEmpty().trim()
+        .substringAfterLast('/').substringAfterLast('\\').trim()
+    val stem = if ('.' in base) {
+        base.substringBeforeLast('.').trim()
+    } else base
+    return stem.ifBlank { "Imported playlist" }.take(80).trim()
+        .ifBlank { "Imported playlist" }
+}
+
+/** [base], or "base (2)", "base (3)"… if the name is already taken. */
+fun uniquePlaylistName(base: String, existing: Collection<String>): String {
+    val clean = base.trim().ifBlank { "Imported playlist" }
+    val taken = existing.map { it.trim().lowercase(Locale.ROOT) }.toSet()
+    if (clean.lowercase(Locale.ROOT) !in taken) return clean
+    var suffix = 2
+    while ("$clean ($suffix)".lowercase(Locale.ROOT) in taken) suffix++
+    return "$clean ($suffix)"
+}
+
 data class DuplicateInput(
     val songId: Long,
     val title: String,

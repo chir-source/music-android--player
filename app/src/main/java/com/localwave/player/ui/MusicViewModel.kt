@@ -43,7 +43,9 @@ data class ContinueItem(
 data class PlaylistUi(
     val id: Long,
     val name: String,
-    val songs: List<Song>
+    val songs: List<Song>,
+    /** Playlist row id per song in [songs] (same order/size). */
+    val entryIds: List<Long> = emptyList()
 )
 
 class MusicViewModel(app: Application) : AndroidViewModel(app) {
@@ -188,12 +190,16 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         combine(_songs, dao.observePlaylists(), dao.observePlaylistSongs()) { songs, lists, entries ->
             val byId = songs.associateBy { it.id }
             lists.map { playlist ->
+                val visible = entries.filter { it.playlistId == playlist.id }
+                    .sortedWith(compareBy({ it.position }, { it.id }))
+                    .mapNotNull { entry ->
+                        byId[entry.songId]?.let { song -> song to entry.id }
+                    }
                 PlaylistUi(
                     id = playlist.id,
                     name = playlist.name,
-                    songs = entries.filter { it.playlistId == playlist.id }
-                        .sortedBy { it.position }
-                        .mapNotNull { byId[it.songId] }
+                    songs = visible.map { it.first },
+                    entryIds = visible.map { it.second }
                 )
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -383,17 +389,54 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Create a playlist from an imported .m3u file. [songs] is the
+     * matched list in file order, duplicates included. The caller
+     * (Screens) has already made [name] unique and reports the
+     * matched/unmatched counts to the user.
+     */
+    fun importPlaylist(name: String, songs: List<Song>) {
+        val clean = name.trim()
+        if (clean.isEmpty() || songs.isEmpty()) return
+        viewModelScope.launch {
+            dao.insertPlaylistWithSongs(clean, songs.map { it.id })
+        }
+    }
+
     fun removeFromPlaylist(playlistId: Long, songId: Long) {
         viewModelScope.launch { dao.removePlaylistSong(playlistId, songId) }
+    }
+
+    /** Remove one exact entry (the right copy of a duplicated song). */
+    fun removeFromPlaylistEntry(entryId: Long) {
+        viewModelScope.launch { dao.removePlaylistSongById(entryId) }
     }
 
     fun moveInPlaylist(playlistId: Long, songs: List<Song>, from: Int, to: Int) {
         if (from !in songs.indices || to !in songs.indices) return
         val reordered = songs.toMutableList().apply { add(to, removeAt(from)) }
         viewModelScope.launch {
-            reordered.forEachIndexed { index, song ->
-                dao.setPlaylistSongPosition(playlistId, song.id, index)
-            }
+            // Rewrite in one go so duplicated songs keep their places.
+            dao.replacePlaylistSongs(playlistId, reordered.map { it.id })
+        }
+    }
+
+    /**
+     * Move by entry row id: only positions change, so entries whose
+     * song is currently missing from the library are left untouched.
+     */
+    fun moveInPlaylist(playlist: PlaylistUi, from: Int, to: Int) {
+        if (from !in playlist.songs.indices || to !in playlist.songs.indices) return
+        if (playlist.entryIds.size != playlist.songs.size) {
+            moveInPlaylist(playlist.id, playlist.songs, from, to)
+            return
+        }
+        val reorderedIds = playlist.entryIds.toMutableList()
+            .apply { add(to, removeAt(from)) }
+        viewModelScope.launch {
+            dao.updatePlaylistSongPositions(
+                reorderedIds.mapIndexed { index, entryId -> entryId to index }
+            )
         }
     }
 

@@ -38,6 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LibraryMusic
@@ -60,6 +61,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -91,7 +93,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.localwave.player.data.Album
@@ -170,7 +174,21 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class Tab(val label: String) {
-    HOME("Home"), SONGS("Songs"), ALBUMS("Albums"), ARTISTS("Artists"), PLAYLISTS("Playlists")
+    HOME("Home"), SONGS("Songs"), ALBUMS("Albums"), ARTISTS("Artists"),
+    FOLDERS("Folders"), PLAYLISTS("Playlists")
+}
+
+/**
+ * Bottom-nav label size for six tabs (1.6.2). All labels stay
+ * visible on one line; the longest ("Playlists", 9 chars) must fit
+ * one sixth of the width: ~60dp on a 360dp phone, ~53dp at 320dp.
+ * 11sp only when there is room, 10sp on ordinary phones, 9sp on
+ * narrow screens, instead of dropping to icon-only.
+ */
+internal fun navLabelFontSp(widthDp: Float): Float = when {
+    widthDp >= 420f -> 11f
+    widthDp >= 340f -> 10f
+    else -> 9f
 }
 
 private sealed interface Detail {
@@ -661,37 +679,71 @@ private fun LocalWaveAppContent(
                         onNext = { vm.player.next() },
                         artShape = artShape
                     )
-                    NavigationBar(containerColor = Color.Transparent) {
-                        NavigationBarItem(
-                            selected = tab == Tab.HOME && detail == null,
-                            onClick = { tab = Tab.HOME; detail = null },
-                            icon = { Icon(Icons.Filled.Home, null) },
-                            label = { Text(Tab.HOME.label) }
-                        )
-                        NavigationBarItem(
-                            selected = tab == Tab.SONGS && detail == null,
-                            onClick = { tab = Tab.SONGS; detail = null },
-                            icon = { Icon(Icons.Filled.LibraryMusic, null) },
-                            label = { Text(Tab.SONGS.label) }
-                        )
-                        NavigationBarItem(
-                            selected = tab == Tab.ALBUMS && detail == null,
-                            onClick = { tab = Tab.ALBUMS; detail = null },
-                            icon = { Icon(Icons.Filled.Album, null) },
-                            label = { Text(Tab.ALBUMS.label) }
-                        )
-                        NavigationBarItem(
-                            selected = tab == Tab.ARTISTS && detail == null,
-                            onClick = { tab = Tab.ARTISTS; detail = null },
-                            icon = { Icon(Icons.Filled.Person, null) },
-                            label = { Text(Tab.ARTISTS.label) }
-                        )
-                        NavigationBarItem(
-                            selected = tab == Tab.PLAYLISTS && detail == null,
-                            onClick = { tab = Tab.PLAYLISTS; detail = null },
-                            icon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) },
-                            label = { Text(Tab.PLAYLISTS.label) }
-                        )
+                    // Six tabs incl. Folders (1.6.2). Labels all
+                    // shown, single line, sized by width so
+                    // "Playlists" fits small screens; selected
+                    // state is a neutral onSurface pill + bold
+                    // label, readable on the dynamic gradient in
+                    // light and dark (the default secondaryContainer
+                    // indicator clashed with the art hue).
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val labelSp = navLabelFontSp(maxWidth.value)
+                        NavigationBar(containerColor = Color.Transparent) {
+                            val tabs = listOf(
+                                Tab.HOME to Icons.Filled.Home,
+                                Tab.SONGS to Icons.Filled.LibraryMusic,
+                                Tab.ALBUMS to Icons.Filled.Album,
+                                Tab.ARTISTS to Icons.Filled.Person,
+                                Tab.FOLDERS to Icons.Filled.Folder,
+                                Tab.PLAYLISTS to
+                                    Icons.AutoMirrored.Filled.QueueMusic
+                            )
+                            for ((tabItem, icon) in tabs) {
+                                val selected = if (tabItem == Tab.FOLDERS) {
+                                    // Also lit when the folders list
+                                    // was opened via the Home banner
+                                    // route (Detail.Folders).
+                                    (tab == Tab.FOLDERS && detail == null) ||
+                                        detail == Detail.Folders
+                                } else {
+                                    tab == tabItem && detail == null
+                                }
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = {
+                                        tab = tabItem
+                                        detail = null
+                                    },
+                                    icon = { Icon(icon, null) },
+                                    label = {
+                                        Text(
+                                            tabItem.label,
+                                            fontSize = labelSp.sp,
+                                            fontWeight = if (selected)
+                                                FontWeight.Bold
+                                            else FontWeight.Normal,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Clip
+                                        )
+                                    },
+                                    alwaysShowLabel = true,
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme
+                                            .colorScheme.onSurface,
+                                        selectedTextColor = MaterialTheme
+                                            .colorScheme.onSurface,
+                                        indicatorColor = MaterialTheme
+                                            .colorScheme.onSurface
+                                            .copy(alpha = 0.16f),
+                                        unselectedIconColor = MaterialTheme
+                                            .colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme
+                                            .colorScheme.onSurfaceVariant
+                                    )
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -779,15 +831,32 @@ private fun LocalWaveAppContent(
                                 onBack = { detail = null },
                                 onPlay = play,
                                 onMenu = { menuSong = it },
-                                onRemoveFromList = { song ->
-                                    vm.removeFromPlaylist(playlist.id, song.id)
-                                    toast("Removed from “${playlist.name}”")
+                                // Exact-row remove by entry id, so
+                                // one copy of a duplicated song
+                                // removes the copy that was tapped.
+                                onRemoveFromListAt = { index, _ ->
+                                    playlist.entryIds.getOrNull(index)
+                                        ?.let { entryId ->
+                                            vm.removeFromPlaylistEntry(
+                                                entryId
+                                            )
+                                            toast(
+                                                "Removed from " +
+                                                    "\u201c${playlist.name}\u201d"
+                                            )
+                                        }
                                 },
                                 onMove = { from, to ->
-                                    vm.moveInPlaylist(playlist.id, playlist.songs, from, to)
+                                    vm.moveInPlaylist(playlist, from, to)
                                 },
                                 onExport = {
                                     exportM3u(playlist.name, playlist.songs)
+                                },
+                                librarySongs = songs,
+                                existingPlaylistNames =
+                                    playlists.map { it.name },
+                                onImportPlaylist = { name, imported ->
+                                    vm.importPlaylist(name, imported)
                                 }
                             )
                         }
@@ -926,6 +995,16 @@ private fun LocalWaveAppContent(
                     Tab.ARTISTS -> ArtistsScreen(vm.artists(songs)) {
                         detail = Detail.ArtistDetail(it.name)
                     }
+                    // Folders tab root: the folders list directly
+                    // (same screen/route the Home banner used);
+                    // tapping a folder opens FolderDetail, Back
+                    // returns here. No DetailHeader: the top bar
+                    // already titles it "Folders".
+                    Tab.FOLDERS -> FoldersScreen(
+                        vm.folders(songs),
+                        { detail = Detail.FolderDetail(it.name) },
+                        play
+                    )
                     Tab.PLAYLISTS -> PlaylistsScreen(
                         playlists = playlists,
                         likedCount = favorites.size,
@@ -938,6 +1017,10 @@ private fun LocalWaveAppContent(
                         },
                         onExport = { playlist ->
                             exportM3u(playlist.name, playlist.songs)
+                        },
+                        librarySongs = songs,
+                        onImportPlaylist = { name, imported ->
+                            vm.importPlaylist(name, imported)
                         },
                         onOpen = { detail = Detail.PlaylistDetail(it.id) },
                         onCreate = { name ->

@@ -17,7 +17,9 @@ data class PlaylistEntity(
 data class PlaylistSongEntity(
     val playlistId: Long,
     val songId: Long,
-    val position: Int
+    val position: Int,
+    /** Row id (DB v3+). A playlist may hold the same song twice. */
+    val id: Long = 0
 )
 
 data class FavoriteEntity(
@@ -47,17 +49,21 @@ data class PlayStatEntity(
  */
 class MusicDao(context: Context) {
 
-    private val helper = object : SQLiteOpenHelper(context, "localwave.db", null, 2) {
+    private val helper = object : SQLiteOpenHelper(context, "localwave.db", null, 3) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL(
                 "CREATE TABLE playlists (" +
                     "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
                     "name TEXT NOT NULL, createdAt INTEGER NOT NULL)"
             )
+            // No (playlistId, songId) primary key: the same song may
+            // appear twice in one playlist (imported .m3u order and
+            // duplicates are preserved, 1.6.2).
             db.execSQL(
                 "CREATE TABLE playlist_songs (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
                     "playlistId INTEGER NOT NULL, songId INTEGER NOT NULL, " +
-                    "position INTEGER NOT NULL, PRIMARY KEY (playlistId, songId))"
+                    "position INTEGER NOT NULL)"
             )
             db.execSQL(
                 "CREATE TABLE favorites (" +
@@ -74,6 +80,24 @@ class MusicDao(context: Context) {
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
             // v2: per-song resume positions. Existing data is kept.
             if (oldVersion < 2) createPositionsTable(db)
+            // v3: playlist_songs gains a row id and loses its
+            // (playlistId, songId) primary key so duplicate songs in
+            // one playlist are possible. Rows are copied in order.
+            if (oldVersion < 3) {
+                db.execSQL(
+                    "CREATE TABLE playlist_songs_new (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                        "playlistId INTEGER NOT NULL, songId INTEGER NOT NULL, " +
+                        "position INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "INSERT INTO playlist_songs_new (playlistId, songId, position) " +
+                        "SELECT playlistId, songId, position FROM playlist_songs " +
+                        "ORDER BY playlistId ASC, position ASC"
+                )
+                db.execSQL("DROP TABLE playlist_songs")
+                db.execSQL("ALTER TABLE playlist_songs_new RENAME TO playlist_songs")
+            }
         }
 
         private fun createPositionsTable(db: SQLiteDatabase) {
@@ -121,11 +145,13 @@ class MusicDao(context: Context) {
     private fun queryPlaylistSongs(): List<PlaylistSongEntity> {
         val out = mutableListOf<PlaylistSongEntity>()
         db.rawQuery(
-            "SELECT playlistId, songId, position FROM playlist_songs " +
-                "ORDER BY playlistId ASC, position ASC", null
+            "SELECT playlistId, songId, position, id FROM playlist_songs " +
+                "ORDER BY playlistId ASC, position ASC, id ASC", null
         ).use { c ->
             while (c.moveToNext()) {
-                out += PlaylistSongEntity(c.getLong(0), c.getLong(1), c.getInt(2))
+                out += PlaylistSongEntity(
+                    c.getLong(0), c.getLong(1), c.getInt(2), c.getLong(3)
+                )
             }
         }
         return out
@@ -250,34 +276,105 @@ class MusicDao(context: Context) {
         ).use { c -> if (c.moveToFirst()) c.getInt(0) else -1 }
     }
 
+    private fun insertPlaylistSongRow(playlistId: Long, songId: Long, position: Int) {
+        db.insert("playlist_songs", null, ContentValues().apply {
+            put("playlistId", playlistId)
+            put("songId", songId)
+            put("position", position)
+        })
+    }
+
     suspend fun insertPlaylistSong(entry: PlaylistSongEntity) {
         synchronized(this) {
-            db.insertWithOnConflict("playlist_songs", null, ContentValues().apply {
-                put("playlistId", entry.playlistId)
-                put("songId", entry.songId)
-                put("position", entry.position)
-            }, SQLiteDatabase.CONFLICT_IGNORE)
+            insertPlaylistSongRow(entry.playlistId, entry.songId, entry.position)
         }
         refreshAll()
     }
 
+    /**
+     * Create a playlist with all its songs in one transaction and a
+     * single refresh (.m3u import). Order and duplicates in [songIds]
+     * are preserved. Returns the new playlist id.
+     */
+    suspend fun insertPlaylistWithSongs(name: String, songIds: List<Long>): Long {
+        val id = synchronized(this) {
+            db.beginTransaction()
+            try {
+                val playlistId = db.insert("playlists", null, ContentValues().apply {
+                    put("name", name)
+                    put("createdAt", System.currentTimeMillis())
+                })
+                songIds.forEachIndexed { index, songId ->
+                    insertPlaylistSongRow(playlistId, songId, index)
+                }
+                db.setTransactionSuccessful()
+                playlistId
+            } finally {
+                db.endTransaction()
+            }
+        }
+        refreshAll()
+        return id
+    }
+
+    /** Replace a playlist's entries with [songIds] in order (reorder). */
+    suspend fun replacePlaylistSongs(playlistId: Long, songIds: List<Long>) {
+        synchronized(this) {
+            db.beginTransaction()
+            try {
+                db.delete(
+                    "playlist_songs", "playlistId = ?",
+                    arrayOf(playlistId.toString())
+                )
+                songIds.forEachIndexed { index, songId ->
+                    insertPlaylistSongRow(playlistId, songId, index)
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
+        refreshAll()
+    }
+
+    /** Remove ONE occurrence of a song (the earliest in the playlist). */
     suspend fun removePlaylistSong(playlistId: Long, songId: Long) {
         synchronized(this) {
-            db.delete(
-                "playlist_songs", "playlistId = ? AND songId = ?",
+            db.execSQL(
+                "DELETE FROM playlist_songs WHERE id = (" +
+                    "SELECT id FROM playlist_songs " +
+                    "WHERE playlistId = ? AND songId = ? " +
+                    "ORDER BY position ASC, id ASC LIMIT 1)",
                 arrayOf(playlistId.toString(), songId.toString())
             )
         }
         refreshAll()
     }
 
-    suspend fun setPlaylistSongPosition(playlistId: Long, songId: Long, position: Int) {
+    /** Remove one exact playlist entry by row id. */
+    suspend fun removePlaylistSongById(entryId: Long) {
         synchronized(this) {
-            db.update(
-                "playlist_songs", ContentValues().apply { put("position", position) },
-                "playlistId = ? AND songId = ?",
-                arrayOf(playlistId.toString(), songId.toString())
-            )
+            db.delete("playlist_songs", "id = ?", arrayOf(entryId.toString()))
+        }
+        refreshAll()
+    }
+
+    /** Set positions by entry row id, one transaction + refresh. */
+    suspend fun updatePlaylistSongPositions(positions: List<Pair<Long, Int>>) {
+        synchronized(this) {
+            db.beginTransaction()
+            try {
+                for ((entryId, position) in positions) {
+                    db.update(
+                        "playlist_songs",
+                        ContentValues().apply { put("position", position) },
+                        "id = ?", arrayOf(entryId.toString())
+                    )
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
         }
         refreshAll()
     }
