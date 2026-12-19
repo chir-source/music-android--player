@@ -40,6 +40,13 @@ import com.localwave.player.util.playlistGridDragCrossing
 import com.localwave.player.util.tabPagerScrollEnabled
 import com.localwave.player.util.appVersionLabel
 import com.localwave.player.util.collageCoverKeys
+import com.localwave.player.util.dynamicAccentArgb
+import com.localwave.player.util.shuffledNextUpOrder
+import com.localwave.player.util.SmartContinueSong
+import com.localwave.player.util.smartContinueIds
+import com.localwave.player.util.isAlreadyInQueue
+import com.localwave.player.util.queueSourceLabel
+import com.localwave.player.util.vividArtStop
 import com.localwave.player.util.serializePlaylistEntryOrder
 import com.localwave.player.util.userPlaylistIdFromKey
 import com.localwave.player.util.userPlaylistKey
@@ -1124,7 +1131,7 @@ class UtilsTest {
     @Test
     fun appVersionLabelUsesInstalledVersion() {
         assertEquals(
-            "Music 1.7.1 (build 34)", appVersionLabel("1.7.1", 34)
+            "Music 1.8.0 (build 35)", appVersionLabel("1.8.0", 35)
         )
         assertEquals(
             "Music 2.0 (build 40)", appVersionLabel(" 2.0 ", 40)
@@ -1145,5 +1152,68 @@ class UtilsTest {
             listOf("a", "b"),
             collageCoverKeys(listOf("a", "b", "c"), max = 2)
         )
+    }
+
+    @Test
+    fun dynamicAccentSameHueLighterInDark() {
+        // Deep red cover (Sathi's screenshot): accent stays red
+        // family, lighter, strong contrast on the deep stop.
+        val art = 0xFF8B0000.toInt()
+        val accent = dynamicAccentArgb(art, darkBackground = true)
+        val hueDiff = kotlin.math.abs(hslOf(accent)[0] - hslOf(art)[0])
+        assertTrue(hueDiff < 20f || hueDiff > 340f)
+        assertTrue(hslOf(accent)[2] > hslOf(art)[2])
+        assertTrue(contrastRatio(accent, vividArtStop(art, true, 1)) >= 4.5)
+        // Blue cover stays blue, never wallpaper purple/red.
+        val blue = dynamicAccentArgb(0xFF0D47A1.toInt(), true)
+        assertTrue(hslOf(blue)[0] in 190f..240f)
+        // Grey cover gets a neutral accent.
+        assertEquals(0xFFF2F2F2.toInt(),
+            dynamicAccentArgb(0xFF808080.toInt(), true))
+        // Light appearance: deeper accent, still same hue.
+        val light = dynamicAccentArgb(art, darkBackground = false)
+        assertTrue(hslOf(light)[2] < 0.6f)
+        assertTrue(contrastRatio(light, vividArtStop(art, false, 1)) >= 4.5)
+    }
+
+    @Test
+    fun shuffledNextUpKeepsCurrentAndEarlier() {
+        val order = shuffledNextUpOrder(10, 3, seed = 42L)
+        assertEquals(listOf(0, 1, 2, 3), order.take(4))
+        assertEquals((4..9).toSet(), order.drop(4).toSet())
+        assertEquals((0..9).toList(), shuffledNextUpOrder(10, 9, 1L))
+        assertEquals(emptyList<Int>(), shuffledNextUpOrder(0, 0, 1L))
+    }
+
+    @Test
+    fun smartContinueArtistAlbumFolderOrder() {
+        val last = SmartContinueSong(1, "Arijit", "AlbumX", "Hindi")
+        val library = listOf(
+            last,
+            SmartContinueSong(2, "Other", "Other", "Hindi"),
+            SmartContinueSong(3, "arijit", "Other", "Else"),
+            SmartContinueSong(4, "Other", "AlbumX", "Else"),
+            SmartContinueSong(5, "Nobody", "None", "Nowhere"),
+            SmartContinueSong(6, "Arijit", "AlbumX", "Hindi")
+        )
+        // 6 already queued, 1 is last, 5 unrelated.
+        assertEquals(
+            listOf(3L, 4L, 2L),
+            smartContinueIds(library, last, queueIds = listOf(1L, 6L))
+        )
+        assertEquals(
+            emptyList<Long>(),
+            smartContinueIds(library, null, emptyList())
+        )
+    }
+
+    @Test
+    fun duplicateAndSourceLabel() {
+        assertTrue(isAlreadyInQueue(listOf(1L, 2L), 2L))
+        assertEquals(false, isAlreadyInQueue(listOf(1L), 9L))
+        assertEquals("Playlist \u2022 Hindi Hits",
+            queueSourceLabel("Playlist", "Hindi Hits"))
+        assertEquals("Songs", queueSourceLabel("Songs"))
+        assertEquals("Songs", queueSourceLabel("Songs", "  "))
     }
 }

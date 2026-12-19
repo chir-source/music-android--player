@@ -1,17 +1,15 @@
 package com.localwave.player.ui
 
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.toArgb
+import com.localwave.player.util.dynamicAccentArgb
 import com.localwave.player.data.AccentTheme
 import com.localwave.player.data.ThemeMode
 
@@ -36,10 +34,17 @@ private fun seedFor(accent: AccentTheme): Seed = when (accent) {
         Seed(Color(0xFFFFFFFF), Color(0xFFD9D9D9), Color(0xFFBDBDBD))
 }
 
+/** Fixed-theme accent colour (also used to tint widget icons). */
+fun accentSeedArgb(accent: AccentTheme): Int = seedFor(accent).primary.toArgb()
+
 @Composable
 fun LocalWaveTheme(
     themeMode: ThemeMode,
     accent: AccentTheme = AccentTheme.DYNAMIC,
+    // Current song's cover colour (1.8.0): Dynamic accent is
+    // derived from THIS, same hue lighter/brighter, never the
+    // wallpaper colour. Null = no cover yet, purple fallback.
+    dynamicArtArgb: Int? = null,
     content: @Composable () -> Unit
 ) {
     val dark = when (themeMode) {
@@ -47,8 +52,10 @@ fun LocalWaveTheme(
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
     }
-    val context = LocalContext.current
-    val seed = seedFor(accent)
+    val seed = if (accent == AccentTheme.DYNAMIC && dynamicArtArgb != null) {
+        val accentColour = Color(dynamicAccentArgb(dynamicArtArgb, dark))
+        Seed(accentColour, accentColour, accentColour)
+    } else seedFor(accent)
     val colors = when {
         // White theme: neutral white/grey accents made to sit on the
         // dark appearance and the dynamic cover-art background — white
@@ -92,18 +99,21 @@ fun LocalWaveTheme(
             onSurfaceVariant = Color(0xFF444444),
             outline = Color(0xFF777777)
         )
-        accent == AccentTheme.DYNAMIC &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
-            if (dark) dynamicDarkColorScheme(context)
-            else dynamicLightColorScheme(context)
         dark -> darkColorScheme(
-            primary = seed.primary.copy(alpha = 1f).let {
+            primary = if (accent == AccentTheme.DYNAMIC) seed.primary
+            else seed.primary.copy(alpha = 1f).let {
                 Color(
                     red = (it.red + 0.35f).coerceAtMost(1f),
                     green = (it.green + 0.35f).coerceAtMost(1f),
                     blue = (it.blue + 0.35f).coerceAtMost(1f)
                 )
             },
+            onPrimary = if (accent == AccentTheme.DYNAMIC)
+                Color(0xFF111111) else Color(0xFFFFFFFF),
+            primaryContainer = if (accent == AccentTheme.DYNAMIC)
+                seed.primary.copy(alpha = 0.35f)
+            else Color(0xFF2A2440),
+            onPrimaryContainer = Color(0xFFFFFFFF),
             secondary = seed.secondary,
             tertiary = seed.tertiary,
             background = Color(0xFF0F0D17),

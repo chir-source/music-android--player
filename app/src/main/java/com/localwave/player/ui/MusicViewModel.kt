@@ -29,6 +29,8 @@ import com.localwave.player.util.planBulkPlaylistAdd
 import com.localwave.player.util.withoutSong
 import com.localwave.player.util.parsePlaylistEntryOrder
 import com.localwave.player.util.serializePlaylistEntryOrder
+import com.localwave.player.util.SmartContinueSong
+import com.localwave.player.util.smartContinueIds
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -139,6 +141,12 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             .apply()
     }
 
+    /** Smart continue (1.8.0): opt-in, default OFF. */
+    private val _smartContinue = MutableStateFlow(
+        prefs.getBoolean("smart_continue", false)
+    )
+    val smartContinue: StateFlow<Boolean> = _smartContinue.asStateFlow()
+
     private val _crossfadeSec = MutableStateFlow(
         prefs.getInt("crossfade_sec", 0).takeIf { it in CROSSFADE_OPTIONS } ?: 0
     )
@@ -236,6 +244,21 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             viewModelScope.launch { dao.savePlaybackPosition(songId, positionMs, durationMs) }
         }
         player.setCrossfadeSeconds(_crossfadeSec.value)
+        player.smartContinueEnabled = _smartContinue.value
+        player.smartContinueProvider = { lastSongId, queueIds ->
+            val byId = _songs.value.associateBy { it.id }
+            val last = lastSongId?.let { byId[it] }
+            val ids = smartContinueIds(
+                library = _songs.value.map {
+                    SmartContinueSong(it.id, it.artist, it.album, it.folder)
+                },
+                last = last?.let {
+                    SmartContinueSong(it.id, it.artist, it.album, it.folder)
+                },
+                queueIds = queueIds
+            )
+            ids.mapNotNull { byId[it] }
+        }
         player.connect()
         // Restore the previous session once the controller is connected and
         // the library is loaded (whichever happens last).
@@ -281,7 +304,8 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         list: List<Song>,
         index: Int,
         shuffle: Boolean,
-        forceResume: Boolean = false
+        forceResume: Boolean = false,
+        source: String? = null
     ) {
         val target = list.getOrNull(index)
         val startPosition = if (!shuffle && target != null &&
@@ -290,7 +314,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             val saved = positionsFlow.value.firstOrNull { it.songId == target.id }
             saved?.let { resumablePosition(it.positionMs, it.durationMs) } ?: 0L
         } else 0L
-        player.playSongs(list, index, shuffle, startPositionMs = startPosition)
+        player.playSongs(list, index, shuffle, startPositionMs = startPosition, source = source)
     }
 
     fun refreshLibrary() {
@@ -561,6 +585,12 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         _crossfadeSec.value = seconds
         prefs.edit().putInt("crossfade_sec", seconds).apply()
         player.setCrossfadeSeconds(seconds)
+    }
+
+    fun setSmartContinue(enabled: Boolean) {
+        _smartContinue.value = enabled
+        prefs.edit().putBoolean("smart_continue", enabled).apply()
+        player.smartContinueEnabled = enabled
     }
 
     fun setSwipeArtwork(enabled: Boolean) {

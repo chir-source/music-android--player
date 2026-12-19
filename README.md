@@ -3,7 +3,7 @@
 A full-featured, completely offline music player for the audio files already
 stored on your phone. No account, no streaming, no internet permission.
 
-**Package:** `com.localwave.player` · **Version:** 1.7.1 (build 34) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
+**Package:** `com.localwave.player` · **Version:** 1.8.0 (build 35) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
 
 ## Features
 
@@ -64,12 +64,25 @@ stored on your phone. No account, no streaming, no internet permission.
   to go back, the right side to jump forward (Off/5/10/15/30 seconds, in Settings)
 - **Home-screen widgets**: large, compact and 2×1 sizes with a transparent
   black background, artwork, song title/artist and playback controls
-  (the large widget also has favourite, shuffle and repeat)
+  (the large widget also has favourite, shuffle and repeat); widget
+  icons follow the player theme / Dynamic cover colour
 - **Shuffle, repeat off / all / one**, next / previous (restart-track behaviour)
-- **Play queue**: Now playing pinned at the top, then Next up
-  (hold-drag to reorder, swipe sideways to remove with Undo,
-  Move up/down and Play next in each song's menu), then
-  Played earlier
+- **Play queue**: "Playing from" shows where the queue came from
+  (playlist, album, artist, folder, Liked/Most/Recent, Songs, Search);
+  Now playing pinned at the top, then Next up (hold-drag to reorder,
+  swipe sideways to remove with Undo, Move up/down and Play next in
+  each song's menu), then Played earlier. **Save as playlist** saves
+  the whole queue in order, **Shuffle next up** shuffles only the
+  upcoming songs, and adding a song already in the queue asks first.
+  Song menu **Play only this song** plays one song alone.
+- **Smart continue** (Settings → Playback, off by default): when the
+  queue ends, continue with songs by the same artist, album or folder
+- Liked / Most played / Recently played and Album / Artist / Folder
+  screens have one compact action line (Play all, Export or Add to
+  playlist, Shuffle)
+- **Dynamic colour theme** follows the current song's cover: progress
+  bar, switches and selected icons use the cover's colour family,
+  lighter/brighter for contrast — not the wallpaper colour
 - **Sleep timer** (5–90 minutes) with live countdown and gentle volume
   fade-out in the last minute
 - **Crossfade** (Settings → Playback, Off/2/4/6 seconds, off by default):
@@ -100,7 +113,7 @@ stored on your phone. No account, no streaming, no internet permission.
 - **Folders**: Play all / Shuffle buttons on every folder
 - **Favourites** with one tap from the player or any song menu
 - Recently played and most played are tracked on-device (SQLite database)
-- Song menu: play, play next, add to queue/playlist, favourite, go to
+- Song menu: play only this song, play next, add to queue/playlist, favourite, go to
   album/artist, share, full song details, delete from device
   (uses Android's system delete confirmation)
 

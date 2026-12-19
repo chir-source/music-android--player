@@ -18,6 +18,7 @@ import com.localwave.player.util.combinedVolumeFactor
 import com.localwave.player.util.crossfadeVolumeFactor
 import com.localwave.player.util.seekTarget
 import com.localwave.player.util.sleepFadeFactor
+import com.localwave.player.util.shuffledNextUpOrder
 import com.localwave.player.widget.LocalWaveWidgets
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -69,7 +70,9 @@ data class PlayerUiState(
     val nextQueueIndex: Int = -1,
     val previousQueueIndex: Int = -1,
     val speed: Float = 1f,
-    val sleepRemainingSec: Long? = null
+    val sleepRemainingSec: Long? = null,
+    // Where this queue came from (1.8.0), e.g. "Playlist \u2022 Hindi Hits".
+    val queueSource: String? = null
 ) {
     val hasTrack: Boolean get() = currentSongId != null || title.isNotEmpty()
 }
@@ -82,7 +85,8 @@ data class SavedSession(
     val positionMs: Long,
     val shuffle: Boolean,
     val repeatMode: Int,
-    val speed: Float
+    val speed: Float,
+    val queueSource: String? = null
 )
 
 /**
@@ -106,6 +110,13 @@ class PlayerController(private val context: Context) {
     @Volatile private var fadeInMs: Long = 0L
     @Volatile private var sleepTotalMs: Long = 0L
     @Volatile private var sleepDeadlineMs: Long = 0L
+    private var queueSource: String? = null
+    // Smart continue (1.8.0, opt-in, default off): when the queue
+    // ends with repeat off, the ViewModel supplies similar songs
+    // (same artist/album/folder) to append and keep playing.
+    @Volatile var smartContinueEnabled: Boolean = false
+    var smartContinueProvider: ((lastSongId: Long?, queueIds: List<Long>) -> List<Song>)? = null
+    private var smartContinuedForEntry: Long = -1L
     private var lastRemovedItem: MediaItem? = null
     private var lastRemovedIndex: Int = -1
 
@@ -132,6 +143,31 @@ class PlayerController(private val context: Context) {
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             refresh(player)
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            val c = controller ?: return
+            if (playbackState != Player.STATE_ENDED) return
+            if (!smartContinueEnabled || c.repeatMode != Player.REPEAT_MODE_OFF) return
+            if (c.mediaItemCount == 0) return
+            val entryId = c.currentMediaItem?.mediaMetadata?.extras
+                ?.getLong("queueEntryId") ?: -1L
+            if (entryId == smartContinuedForEntry) return
+            val queueIds = (0 until c.mediaItemCount).mapNotNull {
+                c.getMediaItemAt(it).mediaId.toLongOrNull()
+            }
+            val more = smartContinueProvider?.invoke(
+                c.currentMediaItem?.mediaId?.toLongOrNull(), queueIds
+            ).orEmpty()
+            if (more.isEmpty()) return
+            smartContinuedForEntry = entryId
+            val firstNew = c.mediaItemCount
+            c.addMediaItems(more.map { it.toMediaItem() })
+            queueSource = "Smart continue"
+            c.seekTo(firstNew, 0L)
+            c.prepare()
+            c.play()
+            refresh(c)
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -284,6 +320,7 @@ class PlayerController(private val context: Context) {
             .putBoolean("shuffle", player.shuffleModeEnabled)
             .putInt("repeat_mode", player.repeatMode)
             .putFloat("speed", player.playbackParameters.speed)
+            .putString("queue_source", queueSource)
             .apply()
     }
 
@@ -299,7 +336,8 @@ class PlayerController(private val context: Context) {
             positionMs = sessionPrefs.getLong("position_ms", 0L),
             shuffle = sessionPrefs.getBoolean("shuffle", false),
             repeatMode = sessionPrefs.getInt("repeat_mode", Player.REPEAT_MODE_OFF),
-            speed = sessionPrefs.getFloat("speed", 1f)
+            speed = sessionPrefs.getFloat("speed", 1f),
+            queueSource = sessionPrefs.getString("queue_source", null)
         )
     }
 
@@ -315,6 +353,7 @@ class PlayerController(private val context: Context) {
             .takeIf { it >= 0 }
             ?: session.queueIndex.coerceIn(songs.indices)
         restoring = true
+        queueSource = session.queueSource
         lastRecordedSongId = songs[index].id
         c.shuffleModeEnabled = session.shuffle
         c.repeatMode = session.repeatMode
@@ -362,7 +401,8 @@ class PlayerController(private val context: Context) {
                 .takeIf { it != player.currentMediaItemIndex } ?: -1,
             previousQueueIndex = player.previousMediaItemIndex
                 .takeIf { it != player.currentMediaItemIndex } ?: -1,
-            speed = player.playbackParameters.speed
+            speed = player.playbackParameters.speed,
+            queueSource = queueSource
         )
         // Keep the home-screen widgets in step, but only redraw them when
         // something they display actually changed.
@@ -441,7 +481,8 @@ class PlayerController(private val context: Context) {
         songs: List<Song>,
         startIndex: Int = 0,
         shuffle: Boolean = false,
-        startPositionMs: Long = 0L
+        startPositionMs: Long = 0L,
+        source: String? = null
     ) {
         val c = controller ?: return
         if (songs.isEmpty()) return
@@ -451,6 +492,8 @@ class PlayerController(private val context: Context) {
         val items = songs.map { it.toMediaItem() }
         val start = if (shuffle) songs.indices.random() else startIndex.coerceIn(songs.indices)
         lastRecordedSongId = null
+        queueSource = source ?: if (songs.size == 1) "Single song" else "Library"
+        smartContinuedForEntry = -1L
         c.shuffleModeEnabled = shuffle
         c.setMediaItems(items, start, if (shuffle) 0L else startPositionMs.coerceAtLeast(0))
         c.prepare()
@@ -558,9 +601,26 @@ class PlayerController(private val context: Context) {
         refresh(c)
     }
 
+    /** Shuffle only Next up (1.8.0); current and earlier stay put. */
+    fun shuffleNextUp() {
+        val c = controller ?: return
+        if (c.mediaItemCount - c.currentMediaItemIndex < 3) return
+        // Physical order becomes the playback order, so the
+        // shuffle-mode random order is switched off; otherwise
+        // Next would not follow the shuffled list shown.
+        c.shuffleModeEnabled = false
+        reorderQueue(
+            shuffledNextUpOrder(
+                c.mediaItemCount, c.currentMediaItemIndex,
+                System.nanoTime()
+            )
+        )
+    }
+
     fun clearQueueKeepingCurrent() {
         val c = controller ?: return
         val current = c.currentMediaItemIndex
+        queueSource = "Single song"
         // Remove everything after, then everything before the current track.
         if (c.mediaItemCount > current + 1) c.removeMediaItems(current + 1, c.mediaItemCount)
         if (current > 0) c.removeMediaItems(0, current)

@@ -1448,3 +1448,113 @@ fun appVersionLabel(versionName: String?, versionCode: Long): String {
     return if (name.isEmpty()) "Music (build $versionCode)"
     else "Music $name (build $versionCode)"
 }
+
+/**
+ * Dynamic accent (1.8.0): the SAME hue family as the current
+ * song's cover, adjusted lighter/brighter in dark appearance
+ * (deeper in light) so progress bars, switches and selected
+ * icons stand out on the vivid cover background. Not the
+ * complementary colour (that clashes) and not the wallpaper
+ * colour (the pre-1.8.0 Dynamic behaviour Sathi reported as
+ * always blueish). Near-grey covers get a neutral accent.
+ */
+fun dynamicAccentArgb(art: Int, darkBackground: Boolean): Int {
+    val (hue, saturation, _) = hslOf(art)
+    if (saturation < 0.12f) {
+        return if (darkBackground) 0xFFF2F2F2.toInt() else 0xFF333333.toInt()
+    }
+    val s = saturation.coerceIn(0.55f, 0.90f)
+    return if (darkBackground) {
+        var lightness = 0.74f
+        var colour = argbOfHsl(hue, s, lightness)
+        // Guarantee clear contrast against the deep background stop.
+        while (contrastRatio(colour, vividArtStop(art, true, 1)) < 4.5 &&
+            lightness < 0.92f
+        ) {
+            lightness += 0.02f
+            colour = argbOfHsl(hue, s, lightness)
+        }
+        colour
+    } else {
+        var lightness = 0.36f
+        var colour = argbOfHsl(hue, s, lightness)
+        while (contrastRatio(colour, vividArtStop(art, false, 1)) < 4.5 &&
+            lightness > 0.12f
+        ) {
+            lightness -= 0.02f
+            colour = argbOfHsl(hue, s, lightness)
+        }
+        colour
+    }
+}
+
+/**
+ * Full queue order after shuffling ONLY the Next-up section
+ * (1.8.0): played-earlier and the current song keep their
+ * places, everything after the current song is shuffled.
+ */
+fun shuffledNextUpOrder(
+    queueSize: Int,
+    currentIndex: Int,
+    seed: Long
+): List<Int> {
+    if (queueSize <= 0 || currentIndex !in 0 until queueSize) {
+        return (0 until queueSize.coerceAtLeast(0)).toList()
+    }
+    val next = queueNextUpIndices(queueSize, currentIndex)
+        .shuffled(kotlin.random.Random(seed))
+    return (0..currentIndex).toList() + next
+}
+
+/** Minimal song facts Smart continue matching needs. */
+data class SmartContinueSong(
+    val id: Long,
+    val artist: String,
+    val album: String,
+    val folder: String
+)
+
+/**
+ * Smart continue candidates (1.8.0, opt-in): when the queue
+ * ends, continue with songs by the same artist first, then
+ * the same album, then the same folder. Songs already in the
+ * queue and the last song itself are excluded; result is
+ * capped so one continuation never appends the whole library.
+ */
+fun smartContinueIds(
+    library: List<SmartContinueSong>,
+    last: SmartContinueSong?,
+    queueIds: Collection<Long>,
+    limit: Int = 20
+): List<Long> {
+    if (last == null || limit <= 0) return emptyList()
+    val excluded = queueIds.toSet() + last.id
+    fun clean(value: String) = value.trim().lowercase()
+    val artist = clean(last.artist)
+    val album = clean(last.album)
+    val folder = clean(last.folder)
+    val pool = library.filter { it.id !in excluded }
+    val ranked = pool.sortedBy { song ->
+        when {
+            artist.isNotEmpty() && clean(song.artist) == artist -> 0
+            album.isNotEmpty() && clean(song.album) == album -> 1
+            folder.isNotEmpty() && clean(song.folder) == folder -> 2
+            else -> 3
+        }
+    }
+    return ranked.filter { song ->
+        (artist.isNotEmpty() && clean(song.artist) == artist) ||
+            (album.isNotEmpty() && clean(song.album) == album) ||
+            (folder.isNotEmpty() && clean(song.folder) == folder)
+    }.map { it.id }.distinct().take(limit)
+}
+
+/** Whether adding [songId] would duplicate a queue entry (1.8.0). */
+fun isAlreadyInQueue(queueIds: Collection<Long>, songId: Long): Boolean =
+    songId in queueIds
+
+/** "Playing from" label for the queue header (1.8.0). */
+fun queueSourceLabel(type: String, name: String? = null): String {
+    val cleanName = name?.trim().orEmpty()
+    return if (cleanName.isEmpty()) type else "$type \u2022 $cleanName"
+}

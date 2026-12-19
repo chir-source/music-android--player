@@ -108,7 +108,7 @@ enum class ArtShape(val label: String) {
     ROUND("Round")
 }
 
-/** Accent colour themes; DYNAMIC follows the wallpaper on Android 12+. */
+/** Accent colour themes; DYNAMIC follows the current song's cover (1.8.0). */
 enum class AccentTheme(val label: String) {
     DYNAMIC("Dynamic"),
     PURPLE("Purple"),

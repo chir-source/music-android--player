@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -62,6 +63,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
@@ -72,6 +74,7 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -1640,8 +1643,25 @@ private fun QueueSectionHeader(title: String, count: Int) {
 fun QueueScreen(
     state: PlayerUiState,
     controller: PlayerController,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    // Save the whole queue as a playlist (1.8.0).
+    onSaveQueueAsPlaylist: (String) -> Unit = {}
 ) {
+    var showSaveQueue by remember { mutableStateOf(false) }
+    if (showSaveQueue) {
+        NameDialog(
+            title = "Save queue as playlist",
+            initial = state.queueSource
+                ?.substringAfter("\u2022 ")?.trim()
+                ?.takeIf { it.isNotBlank() } ?: "My queue",
+            confirmLabel = "Save",
+            onDismiss = { showSaveQueue = false },
+            onConfirm = { name ->
+                showSaveQueue = false
+                onSaveQueueAsPlaylist(name)
+            }
+        )
+    }
     Column(
         Modifier.fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
@@ -1670,6 +1690,16 @@ fun QueueScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (!state.queueSource.isNullOrBlank()) {
+                    Text(
+                        "Playing from: ${state.queueSource}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             if (state.queue.size > 1) {
                 TextButton(
@@ -1729,6 +1759,36 @@ fun QueueScreen(
                         "Playing" else "Paused",
                     tint = MaterialTheme.colorScheme.onPrimaryContainer
                 )
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            OutlinedButton(
+                onClick = { showSaveQueue = true },
+                enabled = state.queue.isNotEmpty(),
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Filled.PlaylistAdd,
+                    contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(3.dp))
+                Text("Save as playlist", maxLines = 1,
+                    style = MaterialTheme.typography.labelMedium)
+            }
+            OutlinedButton(
+                onClick = { controller.shuffleNextUp() },
+                enabled = state.queue.size - state.queueIndex > 2,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+            ) {
+                Icon(Icons.Filled.Shuffle, contentDescription = null,
+                    modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(3.dp))
+                Text("Shuffle next up", maxLines = 1,
+                    style = MaterialTheme.typography.labelMedium)
             }
         }
         Text(

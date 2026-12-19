@@ -54,6 +54,7 @@ object LocalWaveWidgets {
     private const val KEY_LIKED = "liked"
     private const val KEY_SHUFFLE = "shuffle"
     private const val KEY_REPEAT = "repeat_mode"
+    private const val KEY_ACCENT = "accent_argb"
 
     /** Called by the player whenever the track or play state changes. */
     fun update(
@@ -88,6 +89,20 @@ object LocalWaveWidgets {
             .putLong(KEY_POSITION, positionMs)
             .putLong(KEY_DURATION, durationMs)
             .apply()
+        refreshAll(context)
+    }
+
+    /**
+     * Widget icon tint follows the player theme (1.8.0): the
+     * app stores its current accent colour here whenever the
+     * theme or song changes, and every widget redraw uses it.
+     * RemoteViews cannot run Compose theming, so a stored
+     * colour + setColorFilter is the honest mechanism.
+     */
+    fun setAccentColor(context: Context, argb: Int) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.getInt(KEY_ACCENT, 0) == argb) return
+        prefs.edit().putInt(KEY_ACCENT, argb).apply()
         refreshAll(context)
     }
 
@@ -172,11 +187,21 @@ object LocalWaveWidgets {
         views.setProgressBar(R.id.widget_progress, 1000, progress, false)
         views.setTextViewText(R.id.widget_elapsed, formatMs(positionMs))
         views.setTextViewText(R.id.widget_total, formatMs(durationMs))
-        // Shuffle/repeat state must be visible, otherwise the buttons
-        // look dead: green when on, grey when off, badge for repeat-one.
+        // Icon tint follows the player theme/accent (1.8.0);
+        // shuffle/repeat on-state uses the same accent instead
+        // of the old fixed green, grey when off.
+        val accent = prefs.getInt(KEY_ACCENT, 0)
+            .takeIf { it != 0 } ?: 0xFF1DB954.toInt()
+        val grey = 0xFFD1D5DB.toInt()
+        views.setInt(R.id.widget_previous, "setColorFilter", accent)
+        views.setInt(R.id.widget_next, "setColorFilter", accent)
+        views.setInt(
+            R.id.widget_heart, "setColorFilter",
+            if (liked) accent else grey
+        )
         views.setInt(
             R.id.widget_shuffle, "setColorFilter",
-            if (shuffle) 0xFF1DB954.toInt() else 0xFFD1D5DB.toInt()
+            if (shuffle) accent else grey
         )
         views.setImageViewResource(
             R.id.widget_repeat,
@@ -186,8 +211,7 @@ object LocalWaveWidgets {
         )
         views.setInt(
             R.id.widget_repeat, "setColorFilter",
-            if (repeatMode != Player.REPEAT_MODE_OFF)
-                0xFF1DB954.toInt() else 0xFFD1D5DB.toInt()
+            if (repeatMode != Player.REPEAT_MODE_OFF) accent else grey
         )
         views.setImageViewResource(
             R.id.widget_heart,

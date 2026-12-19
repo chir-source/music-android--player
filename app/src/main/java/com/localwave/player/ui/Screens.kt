@@ -562,7 +562,7 @@ fun HomeScreen(
     mostPlayed: List<Song>,
     currentSongId: Long?,
     favoriteIds: Set<Long>,
-    onPlay: (List<Song>, Int, Boolean) -> Unit,
+    onPlay: (List<Song>, Int, Boolean, String) -> Unit,
     onMenu: (Song) -> Unit,
     // Kept for call-site compatibility; the banner no longer shows a
     // Folders button now that Folders has its own bottom tab (1.6.2).
@@ -600,7 +600,7 @@ fun HomeScreen(
                 )
                 Spacer(Modifier.width(10.dp))
                 Button(
-                    onClick = { onPlay(songs, 0, true) },
+                    onClick = { onPlay(songs, 0, true, "All songs") },
                     contentPadding = PaddingValues(
                         horizontal = 16.dp, vertical = 10.dp
                     )
@@ -663,7 +663,7 @@ fun HomeScreen(
                     items(recentlyPlayed.take(15), key = { it.id }) { song ->
                         Column(
                             Modifier.width(128.dp).clickable {
-                                onPlay(recentlyPlayed, recentlyPlayed.indexOf(song), false)
+                                onPlay(recentlyPlayed, recentlyPlayed.indexOf(song), false, "Recently played")
                             }
                         ) {
                             AlbumArt(song.artwork, 128.dp, corner = 14.dp)
@@ -704,7 +704,7 @@ fun HomeScreen(
             items(favorites.take(5), key = { "fav-${it.id}" }) { song ->
                 SongRow(
                     song, song.id == currentSongId, true,
-                    onClick = { onPlay(favorites, favorites.indexOf(song), false) },
+                    onClick = { onPlay(favorites, favorites.indexOf(song), false, "Liked songs") },
                     onMenu = { onMenu(song) }
                 )
             }
@@ -715,7 +715,7 @@ fun HomeScreen(
             itemsIndexed(mostPlayed.take(5), key = { _, s -> "most-${s.id}" }) { index, song ->
                 SongRow(
                     song, song.id == currentSongId, song.id in favoriteIds,
-                    onClick = { onPlay(mostPlayed, index, false) },
+                    onClick = { onPlay(mostPlayed, index, false, "Most played") },
                     onMenu = { onMenu(song) },
                     leadingNumber = index + 1
                 )
@@ -726,7 +726,7 @@ fun HomeScreen(
         items(recentlyAdded, key = { "added-${it.id}" }) { song ->
             SongRow(
                 song, song.id == currentSongId, song.id in favoriteIds,
-                onClick = { onPlay(recentlyAdded, recentlyAdded.indexOf(song), false) },
+                onClick = { onPlay(recentlyAdded, recentlyAdded.indexOf(song), false, "Recently added") },
                 onMenu = { onMenu(song) }
             )
         }
@@ -744,7 +744,7 @@ fun SongsScreen(
     currentSongId: Long?,
     favoriteIds: Set<Long>,
     onSortChange: (SortOrder) -> Unit,
-    onPlay: (List<Song>, Int, Boolean) -> Unit,
+    onPlay: (List<Song>, Int, Boolean, String) -> Unit,
     onMenu: (Song) -> Unit,
     selection: SongSelection? = null
 ) {
@@ -759,7 +759,7 @@ fun SongsScreen(
             Text("${sorted.size} songs", style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold)
             Row {
-                IconButton(onClick = { if (sorted.isNotEmpty()) onPlay(sorted, 0, true) }) {
+                IconButton(onClick = { if (sorted.isNotEmpty()) onPlay(sorted, 0, true, "Songs") }) {
                     Icon(Icons.Filled.Shuffle, contentDescription = "Shuffle all songs")
                 }
                 Box {
@@ -797,7 +797,7 @@ fun SongsScreen(
                         onClick = {
                             if (selection?.active == true) {
                                 selection.onToggle(index, song)
-                            } else onPlay(sorted, index, false)
+                            } else onPlay(sorted, index, false, "Songs")
                         },
                         onMenu = { onMenu(song) },
                         selectionMode = selection?.active == true,
@@ -998,7 +998,7 @@ fun ArtistsScreen(
 fun FoldersScreen(
     folders: List<Folder>,
     onOpen: (Folder) -> Unit,
-    onPlay: (List<Song>, Int, Boolean) -> Unit = { _, _, _ -> },
+    onPlay: (List<Song>, Int, Boolean, String) -> Unit = { _, _, _, _ -> },
     onAddToPlaylist: ((Folder) -> Unit)? = null
 ) {
     if (folders.isEmpty()) {
@@ -1020,13 +1020,13 @@ fun FoldersScreen(
                 trailingContent = {
                     Row {
                         IconButton(onClick = {
-                            if (folder.songs.isNotEmpty()) onPlay(folder.songs, 0, false)
+                            if (folder.songs.isNotEmpty()) onPlay(folder.songs, 0, false, "Folder \u2022 ${folder.name}")
                         }) {
                             Icon(Icons.Filled.PlayArrow,
                                 contentDescription = "Play all in folder")
                         }
                         IconButton(onClick = {
-                            if (folder.songs.isNotEmpty()) onPlay(folder.songs, 0, true)
+                            if (folder.songs.isNotEmpty()) onPlay(folder.songs, 0, true, "Folder \u2022 ${folder.name}")
                         }) {
                             Icon(Icons.Filled.Shuffle,
                                 contentDescription = "Shuffle folder")
@@ -2124,7 +2124,7 @@ fun SongListDetailScreen(
     currentSongId: Long?,
     favoriteIds: Set<Long>,
     onBack: () -> Unit,
-    onPlay: (List<Song>, Int, Boolean) -> Unit,
+    onPlay: (List<Song>, Int, Boolean, String) -> Unit,
     onMenu: (Song) -> Unit,
     onRemoveFromList: ((Song) -> Unit)? = null,
     onMove: ((Int, Int) -> Unit)? = null,
@@ -2141,7 +2141,9 @@ fun SongListDetailScreen(
     // playlist (1.6.5). Null hides the button (playlists, Liked,
     // smart lists are not bulk-added to themselves).
     onAddAllToPlaylist: (() -> Unit)? = null,
-    selection: SongSelection? = null
+    selection: SongSelection? = null,
+    // Queue "Playing from" label (1.8.0); defaults to the title.
+    sourceLabel: String = title
 ) {
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -2161,69 +2163,79 @@ fun SongListDetailScreen(
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+        // One compact action line (1.8.0, Sathi): Play all /
+        // Export / Shuffle for Liked, Most, Recent; Play all /
+        // Shuffle / Add to playlist for Album, Artist, Folder.
+        // Narrower header, more songs visible, more beautiful.
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            Modifier.fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Button(
-                onClick = { if (songs.isNotEmpty()) onPlay(songs, 0, false) },
-                enabled = songs.isNotEmpty(), modifier = Modifier.weight(1f)
+                onClick = {
+                    if (songs.isNotEmpty()) onPlay(songs, 0, false, sourceLabel)
+                },
+                enabled = songs.isNotEmpty(),
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
             ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                Spacer(Modifier.width(6.dp)); Text("Play all")
+                Icon(Icons.Filled.PlayArrow, contentDescription = null,
+                    modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(3.dp))
+                Text("Play all", maxLines = 1,
+                    style = MaterialTheme.typography.labelMedium)
+            }
+            if (onExport != null) {
+                OutlinedButton(
+                    onClick = onExport,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Filled.Share, contentDescription = null,
+                        modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("Export", maxLines = 1,
+                        style = MaterialTheme.typography.labelMedium)
+                }
             }
             OutlinedButton(
-                onClick = { if (songs.isNotEmpty()) onPlay(songs, 0, true) },
-                enabled = songs.isNotEmpty(), modifier = Modifier.weight(1f)
+                onClick = {
+                    if (songs.isNotEmpty()) onPlay(songs, 0, true, sourceLabel)
+                },
+                enabled = songs.isNotEmpty(),
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
             ) {
-                Icon(Icons.Filled.Shuffle, contentDescription = null)
-                Spacer(Modifier.width(6.dp)); Text("Shuffle")
+                Icon(Icons.Filled.Shuffle, contentDescription = null,
+                    modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(3.dp))
+                Text("Shuffle", maxLines = 1,
+                    style = MaterialTheme.typography.labelMedium)
             }
-        }
-        if (onAddAllToPlaylist != null) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
-            ) {
+            if (onAddAllToPlaylist != null) {
                 OutlinedButton(
                     onClick = onAddAllToPlaylist,
                     enabled = songs.isNotEmpty(),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
                 ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.PlaylistAdd,
-                        contentDescription = null
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Add all to playlist", maxLines = 1)
+                    Icon(Icons.AutoMirrored.Filled.PlaylistAdd,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("Add to playlist", maxLines = 1,
+                        style = MaterialTheme.typography.labelMedium)
                 }
             }
-        }
-        // Clearly labelled Import / Export buttons (1.6.2), always
-        // shown when available so they are easy to find; exporting an
-        // empty playlist explains itself instead of hiding the button.
-        if (onExport != null || onImportPlaylist != null) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (onImportPlaylist != null) {
-                    PlaylistImportButton(
-                        librarySongs = librarySongs,
-                        existingPlaylistNames = existingPlaylistNames,
-                        onImportPlaylist = onImportPlaylist,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                if (onExport != null) {
-                    OutlinedButton(
-                        onClick = onExport,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Filled.Share, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Export playlist", maxLines = 1)
-                    }
-                }
+            if (onImportPlaylist != null) {
+                PlaylistImportButton(
+                    librarySongs = librarySongs,
+                    existingPlaylistNames = existingPlaylistNames,
+                    onImportPlaylist = onImportPlaylist,
+                    modifier = Modifier.weight(1f),
+                    compact = true
+                )
             }
         }
         if (selection?.active == true) selection.bar(songs)
@@ -2244,7 +2256,7 @@ fun SongListDetailScreen(
                                 onClick = {
                                     if (selection?.active == true) {
                                         selection.onToggle(index, song)
-                                    } else onPlay(songs, index, false)
+                                    } else onPlay(songs, index, false, sourceLabel)
                                 },
                                 onMenu = { onMenu(song) },
                                 leadingNumber = index + 1,
@@ -2321,7 +2333,7 @@ fun PlaylistDetailScreen(
     currentSongId: Long?,
     favoriteIds: Set<Long>,
     onBack: () -> Unit,
-    onPlay: (List<Song>, Int, Boolean) -> Unit,
+    onPlay: (List<Song>, Int, Boolean, String) -> Unit,
     onMenu: (Song) -> Unit,
     onRemoveAt: (Int, Song) -> Unit,
     onRestoreAt: (Int, Song) -> Unit,
@@ -2450,7 +2462,7 @@ fun PlaylistDetailScreen(
             Button(
                 onClick = {
                     if (orderedSongs.isNotEmpty()) {
-                        onPlay(orderedSongs, 0, false)
+                        onPlay(orderedSongs, 0, false, "Playlist \u2022 ${playlist.name}")
                     }
                 },
                 enabled = songs.isNotEmpty(),
@@ -2472,7 +2484,7 @@ fun PlaylistDetailScreen(
             OutlinedButton(
                 onClick = {
                     if (orderedSongs.isNotEmpty()) {
-                        onPlay(orderedSongs, 0, true)
+                        onPlay(orderedSongs, 0, true, "Playlist \u2022 ${playlist.name}")
                     }
                 },
                 enabled = songs.isNotEmpty(),
@@ -2757,7 +2769,7 @@ fun PlaylistDetailScreen(
                                     .clickable(
                                         enabled = draggingKey == null
                                     ) {
-                                        onPlay(orderedSongs, pos, false)
+                                        onPlay(orderedSongs, pos, false, "Playlist \u2022 ${playlist.name}")
                                     }
                             ) {
                                 Row(
@@ -2974,7 +2986,7 @@ fun SearchScreen(
     results: List<Song>,
     currentSongId: Long?,
     favoriteIds: Set<Long>,
-    onPlay: (List<Song>, Int, Boolean) -> Unit,
+    onPlay: (List<Song>, Int, Boolean, String) -> Unit,
     onMenu: (Song) -> Unit,
     selection: SongSelection? = null
 ) {
@@ -3019,7 +3031,7 @@ fun SearchScreen(
                             onClick = {
                                 if (selection?.active == true) {
                                     selection.onToggle(index, song)
-                                } else onPlay(results, index, false)
+                                } else onPlay(results, index, false, "Search results")
                             },
                             onMenu = { onMenu(song) },
                             selectionMode = selection?.active == true,
@@ -3057,6 +3069,8 @@ fun SettingsScreen(
     onSwipeArtworkChange: (Boolean) -> Unit = {},
     crossfadeSec: Int = 0,
     onCrossfadeChange: (Int) -> Unit = {},
+    smartContinue: Boolean = false,
+    onSmartContinueChange: (Boolean) -> Unit = {},
     onOpenDuplicates: () -> Unit = {},
     songCount: Int,
     onRefresh: () -> Unit
@@ -3125,6 +3139,12 @@ fun SettingsScreen(
             Spacer(Modifier.height(16.dp))
             Text("Colour theme", style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold)
+            Text(
+                "Dynamic follows the current song's cover colour. " +
+                    "Other themes keep their own colour.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Spacer(Modifier.height(8.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(com.localwave.player.data.AccentTheme.entries) { accent ->
@@ -3247,6 +3267,26 @@ fun SettingsScreen(
                     )
                 }
                 Switch(checked = swipeArtwork, onCheckedChange = onSwipeArtworkChange)
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Smart continue")
+                    Text(
+                        "Off by default. When on and the queue ends, " +
+                            "Music continues with songs by the same " +
+                            "artist, album or folder instead of stopping.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = smartContinue,
+                    onCheckedChange = onSmartContinueChange
+                )
             }
             Spacer(Modifier.height(12.dp))
             Text("Crossfade between songs")
@@ -3382,7 +3422,7 @@ fun DuplicatesScreen(
     groups: List<List<Song>>,
     currentSongId: Long?,
     favoriteIds: Set<Long>,
-    onPlay: (List<Song>, Int, Boolean) -> Unit,
+    onPlay: (List<Song>, Int, Boolean, String) -> Unit,
     onMenu: (Song) -> Unit,
     onDelete: (Song) -> Unit
 ) {
@@ -3425,7 +3465,7 @@ fun DuplicatesScreen(
                         SongRow(
                             song, song.id == currentSongId,
                             song.id in favoriteIds,
-                            onClick = { onPlay(group, index, false) },
+                            onClick = { onPlay(group, index, false, "Duplicate songs") },
                             onMenu = { onMenu(song) }
                         )
                     }

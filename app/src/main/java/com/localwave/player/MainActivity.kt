@@ -124,6 +124,16 @@ import com.localwave.player.ui.ArtistsScreen
 import com.localwave.player.ui.FoldersScreen
 import com.localwave.player.ui.HomeScreen
 import com.localwave.player.ui.LocalWaveTheme
+import com.localwave.player.ui.ArtColour
+import com.localwave.player.ui.accentSeedArgb
+import com.localwave.player.data.AccentTheme
+import com.localwave.player.data.ThemeMode
+import com.localwave.player.util.dynamicAccentArgb
+import com.localwave.player.util.isAlreadyInQueue
+import com.localwave.player.widget.LocalWaveWidgets
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import com.localwave.player.ui.MiniPlayer
 import com.localwave.player.ui.MusicViewModel
 import com.localwave.player.ui.NameDialog
@@ -171,8 +181,33 @@ class MainActivity : ComponentActivity() {
             val vm: MusicViewModel = viewModel()
             val themeMode by vm.themeMode.collectAsState()
             val accentTheme by vm.accentTheme.collectAsState()
-            LocalWaveTheme(themeMode, accentTheme) {
-                LocalWaveApp(vm, pendingExternalUri) { pendingExternalUri = null }
+            val playerState by vm.player.state.collectAsState()
+            // Cover colour is extracted ABOVE the theme (1.8.0)
+            // so Dynamic accent can be derived from the current
+            // song's cover, same hue lighter/brighter.
+            val artColour = rememberArtColor(
+                playerState.artwork, Color(0xFF5B3DF0)
+            )
+            val dark = when (themeMode) {
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+            val dynamicArt = if (artColour.hasArt == true)
+                artColour.animated.toArgb() else null
+            // Widget icons follow theme/accent/dynamic cover.
+            val widgetAccent = if (accentTheme == AccentTheme.DYNAMIC &&
+                dynamicArt != null
+            ) dynamicAccentArgb(dynamicArt, dark)
+            else accentSeedArgb(accentTheme)
+            val widgetContext = LocalContext.current
+            LaunchedEffect(widgetAccent) {
+                LocalWaveWidgets.setAccentColor(widgetContext, widgetAccent)
+            }
+            LocalWaveTheme(themeMode, accentTheme, dynamicArt) {
+                LocalWaveApp(vm, pendingExternalUri, artColour) {
+                    pendingExternalUri = null
+                }
             }
         }
     }
@@ -235,16 +270,12 @@ private sealed interface Detail {
 private fun LocalWaveApp(
     vm: MusicViewModel,
     externalUri: Uri?,
+    artColour: ArtColour,
     onExternalConsumed: () -> Unit
 ) {
     val playerState by vm.player.state.collectAsState()
-    // Per-song artwork: embedded cover wins over shared album art, so
-    // the background follows each song even within one album tag.
-    // hasArt is null while the cover loads; keep the previous state
-    // then, so the tint never flashes off between songs.
-    val artColour = rememberArtColor(
-        playerState.artwork, MaterialTheme.colorScheme.primary
-    )
+    // Per-song artwork colour arrives from above the theme
+    // (1.8.0) so Dynamic accent and background share it.
     val artColor = artColour.animated
     val artKnown = artColour.hasArt
     var lastHasArt by remember { mutableStateOf(false) }
@@ -336,6 +367,7 @@ private fun LocalWaveAppContent(
     val nextResume by vm.nextResume.collectAsState()
     val swipeArtwork by vm.swipeArtwork.collectAsState()
     val crossfadeSec by vm.crossfadeSec.collectAsState()
+    val smartContinue by vm.smartContinue.collectAsState()
     val continueListening by vm.continueListening.collectAsState()
     val playerState by vm.player.state.collectAsState()
 
@@ -429,6 +461,11 @@ private fun LocalWaveAppContent(
     }
     var showQueue by remember { mutableStateOf(false) }
     var menuSong by remember { mutableStateOf<Song?>(null) }
+    // Duplicate-in-queue warning (1.8.0): message + action to
+    // run only if the user taps "Add anyway".
+    var pendingDuplicate by remember {
+        mutableStateOf<Pair<String, () -> Unit>?>(null)
+    }
     var addToPlaylistSong by remember { mutableStateOf<Song?>(null) }
     // Songs waiting for a playlist choice (whole folder/album/
     // artist, or a batch selection): heading line, suggested name
@@ -523,14 +560,36 @@ private fun LocalWaveAppContent(
                     exitSelection()
                 },
                 onAddToQueue = {
-                    vm.player.addSongsToQueue(chosen)
-                    toast("Added ${chosen.size} songs to queue")
-                    exitSelection()
+                    val queueIds = playerState.queue.map { it.songId }
+                    val dupes = chosen.count {
+                        isAlreadyInQueue(queueIds, it.id)
+                    }
+                    val action = {
+                        vm.player.addSongsToQueue(chosen)
+                        toast("Added ${chosen.size} songs to queue")
+                        exitSelection()
+                    }
+                    if (dupes > 0 && queueIds.isNotEmpty()) {
+                        pendingDuplicate =
+                            "$dupes of these songs are already in " +
+                                "the queue. Add them again?" to action
+                    } else action()
                 },
                 onPlayNext = {
-                    vm.player.playNextSongs(chosen)
-                    toast("Playing ${chosen.size} songs next")
-                    exitSelection()
+                    val queueIds = playerState.queue.map { it.songId }
+                    val dupes = chosen.count {
+                        isAlreadyInQueue(queueIds, it.id)
+                    }
+                    val action = {
+                        vm.player.playNextSongs(chosen)
+                        toast("Playing ${chosen.size} songs next")
+                        exitSelection()
+                    }
+                    if (dupes > 0 && queueIds.isNotEmpty()) {
+                        pendingDuplicate =
+                            "$dupes of these songs are already in " +
+                                "the queue. Add them again?" to action
+                    } else action()
                 },
                 onFavorite = {
                     vm.addFavorites(chosen)
@@ -623,7 +682,7 @@ private fun LocalWaveAppContent(
         )
         // Give the media controller a moment to connect.
         kotlinx.coroutines.delay(600)
-        vm.player.playSongs(listOf(song))
+        vm.player.playSongs(listOf(song), source = "Opened file")
         openPlayer()
         onExternalConsumed()
     }
@@ -806,9 +865,10 @@ private fun LocalWaveAppContent(
         return
     }
 
-    val play: (List<Song>, Int, Boolean) -> Unit = { list, index, shuffle ->
-        vm.playSongs(list, index, shuffle)
-    }
+    val play: (List<Song>, Int, Boolean, String) -> Unit =
+        { list, index, shuffle, source ->
+            vm.playSongs(list, index, shuffle, source = source)
+        }
 
     // One dynamic gradient behind the whole app: every tab, detail,
     // search, queue and settings screen shows it because the Scaffold
@@ -962,7 +1022,21 @@ private fun LocalWaveAppContent(
                 showQueue -> QueueScreen(
                     state = playerState,
                     controller = vm.player,
-                    onBack = { showQueue = false }
+                    onBack = { showQueue = false },
+                    onSaveQueueAsPlaylist = { name ->
+                        val byId = songs.associateBy { it.id }
+                        val queueSongs = playerState.queue
+                            .mapNotNull { byId[it.songId] }
+                        if (queueSongs.isEmpty()) {
+                            toast("Nothing in the queue to save")
+                        } else {
+                            vm.importPlaylist(name, queueSongs) // whole queue, order + duplicates kept
+                            toast(
+                                "Saved ${queueSongs.size} songs " +
+                                    "to \u201c$name\u201d"
+                            )
+                        }
+                    }
                 )
 
                 detail != null -> when (val d = detail!!) {
@@ -988,7 +1062,8 @@ private fun LocalWaveAppContent(
                                     requestAddAllToPlaylist(
                                         album.name, album.songs
                                     )
-                                }
+                                },
+                                sourceLabel = "Album \u2022 ${album.name}"
                             )
                         }
                     }
@@ -1013,7 +1088,8 @@ private fun LocalWaveAppContent(
                                     requestAddAllToPlaylist(
                                         artist.name, artist.songs
                                     )
-                                }
+                                },
+                                sourceLabel = "Artist \u2022 ${artist.name}"
                             )
                         }
                     }
@@ -1038,7 +1114,8 @@ private fun LocalWaveAppContent(
                                     requestAddAllToPlaylist(
                                         folder.name, folder.songs
                                     )
-                                }
+                                },
+                                sourceLabel = "Folder \u2022 ${folder.name}"
                             )
                         }
                     }
@@ -1186,6 +1263,10 @@ private fun LocalWaveAppContent(
                             onSwipeArtworkChange = { vm.setSwipeArtwork(it) },
                             crossfadeSec = crossfadeSec,
                             onCrossfadeChange = { vm.setCrossfadeSec(it) },
+                            smartContinue = smartContinue,
+                            onSmartContinueChange = {
+                                vm.setSmartContinue(it)
+                            },
                             onOpenDuplicates = { detail = Detail.Duplicates },
                             onHideShortChange = { vm.setHideShort(it) },
                             songCount = songs.size,
@@ -1218,7 +1299,8 @@ private fun LocalWaveAppContent(
                                 list,
                                 list.indexOfFirst { it.id == item.song.id },
                                 false,
-                                forceResume = true
+                                forceResume = true,
+                                source = "Continue listening"
                             )
                         },
                         mostPlayed = mostPlayed,
@@ -1400,6 +1482,28 @@ private fun LocalWaveAppContent(
     }
     }
 
+    pendingDuplicate?.let { (message, action) ->
+        AlertDialog(
+            onDismissRequest = { pendingDuplicate = null },
+            containerColor = dynamicContainerColor(
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            ),
+            title = { Text("Already in queue") },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDuplicate = null
+                    action()
+                }) { Text("Add anyway") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDuplicate = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     // ---- Song options sheet --------------------------------------------------
     menuSong?.let { song ->
         ModalBottomSheet(
@@ -1425,14 +1529,40 @@ private fun LocalWaveAppContent(
                         )
                     }
                 }
-                MenuRow(Icons.Filled.PlayArrow, "Play") {
-                    menuSong = null; play(listOf(song), 0, false); openPlayer()
+                MenuRow(Icons.Filled.PlayArrow, "Play only this song") {
+                    menuSong = null
+                    play(listOf(song), 0, false, "Single song")
+                    openPlayer()
                 }
                 MenuRow(Icons.Filled.SkipNext, "Play next") {
-                    menuSong = null; vm.player.playNext(song); toast("Playing next: ${song.title}")
+                    menuSong = null
+                    val action = {
+                        vm.player.playNext(song)
+                        toast("Playing next: ${song.title}")
+                    }
+                    if (isAlreadyInQueue(
+                            playerState.queue.map { it.songId }, song.id
+                        )
+                    ) {
+                        pendingDuplicate =
+                            "\u201c${song.title}\u201d is already in " +
+                                "the queue. Add it again?" to action
+                    } else action()
                 }
                 MenuRow(Icons.AutoMirrored.Filled.QueueMusic, "Add to queue") {
-                    menuSong = null; vm.player.addToQueue(song); toast("Added to queue")
+                    menuSong = null
+                    val action = {
+                        vm.player.addToQueue(song)
+                        toast("Added to queue")
+                    }
+                    if (isAlreadyInQueue(
+                            playerState.queue.map { it.songId }, song.id
+                        )
+                    ) {
+                        pendingDuplicate =
+                            "\u201c${song.title}\u201d is already in " +
+                                "the queue. Add it again?" to action
+                    } else action()
                 }
                 MenuRow(Icons.AutoMirrored.Filled.PlaylistAdd, "Add to playlist") {
                     menuSong = null; addToPlaylistSong = song
