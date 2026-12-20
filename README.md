@@ -3,7 +3,7 @@
 A full-featured, completely offline music player for the audio files already
 stored on your phone. No account, no streaming, no internet permission.
 
-**Package:** `com.localwave.player` · **Version:** 1.9.0 (build 36) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
+**Package:** `com.localwave.player` · **Version:** 1.9.1 (build 37) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
 
 ## Features
 
@@ -204,6 +204,15 @@ text. The libraries it is built with (AndroidX, Media3, Kotlin,
 kotlinx.coroutines and Guava) are used under the Apache License,
 Version 2.0; their full licence text is in the app under
 Settings → About → Open-source licenses.
+
+### New in 1.9.1
+- Widget colour no longer reverts to the previous song: only the
+  playback service writes widget colours, keyed by song/theme.
+- Tag editor changes appear everywhere immediately (library, queue,
+  player, mini player, notification, widget), no manual refresh.
+- Playlist/backup import use the strongest system-picker MIME
+  filter; some providers may still display unsupported files
+  greyed out, which Android does not let apps hide.
 
 ### New in 1.9.0
 - Paused play icon no longer flashes the pause icon on song change;

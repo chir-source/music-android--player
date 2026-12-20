@@ -88,6 +88,7 @@ class PlayerService : MediaSessionService() {
                 val artwork = item?.let { artworkOf(it) }
                 val playing = player.playWhenReady &&
                     player.playbackState != Player.STATE_ENDED
+                updateWidgetTheme(artwork)
                 val key = "$title|$artist|${artwork?.identityKey}|$playing|" +
                     "${player.shuffleModeEnabled}|${player.repeatMode}"
                 if (key != lastWidgetKey) {
@@ -106,7 +107,6 @@ class PlayerService : MediaSessionService() {
                         repeatMode = player.repeatMode
                     )
                 }
-                updateWidgetTheme(item?.let { artworkOf(it) })
                 scheduleWidgetTicker()
             }
 
@@ -149,6 +149,11 @@ class PlayerService : MediaSessionService() {
      * store and redraw widgets. Previously only MainActivity did
      * this, so widgets kept the last opened song's theme.
      */
+    fun refreshWidgetTheme() {
+        lastWidgetThemeKey = null
+        updateWidgetTheme(player.currentMediaItem?.let { artworkOf(it) })
+    }
+
     private fun updateWidgetTheme(
         artwork: com.localwave.player.data.ArtworkSource?
     ) {
@@ -171,7 +176,7 @@ class PlayerService : MediaSessionService() {
         if (accentTheme != com.localwave.player.data.AccentTheme.DYNAMIC ||
             artwork == null) {
             val seed = com.localwave.player.ui.accentSeedArgb(accentTheme)
-            LocalWaveWidgets.setThemeColors(this, seed, seed)
+            LocalWaveWidgets.setThemeColors(this, seed, seed, key)
             return
         }
         fun applyBitmap(bitmap: android.graphics.Bitmap?) {
@@ -183,13 +188,13 @@ class PlayerService : MediaSessionService() {
             }
             if (art == null) {
                 val seed = com.localwave.player.ui.accentSeedArgb(accentTheme)
-                LocalWaveWidgets.setThemeColors(this, seed, seed)
+                LocalWaveWidgets.setThemeColors(this, seed, seed, key)
             } else {
                 val accent = com.localwave.player.util
                     .dynamicAccentArgb(art, dark)
                 val background = com.localwave.player.util
                     .vividArtStop(art, dark, 1)
-                LocalWaveWidgets.setThemeColors(this, accent, background)
+                LocalWaveWidgets.setThemeColors(this, accent, background, key)
             }
         }
         val cached = com.localwave.player.data.SongArtworkLoader

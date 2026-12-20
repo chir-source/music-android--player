@@ -4,6 +4,9 @@ import com.localwave.player.util.showPauseIcon
 import com.localwave.player.util.isPlaylistFileName
 import com.localwave.player.util.looksLikePlaylistContent
 import com.localwave.player.util.PLAYLIST_IMPORT_MIME_TYPES
+import com.localwave.player.util.BACKUP_IMPORT_MIME_TYPES
+import com.localwave.player.util.widgetThemeWriteAccepted
+import com.localwave.player.util.replaceById
 import com.localwave.player.util.DatedSong
 import com.localwave.player.util.recentlyAddedIds
 import com.localwave.player.util.pinnedPlaylistOrder
@@ -1252,7 +1255,8 @@ class UtilsTest {
         assertTrue(looksLikePlaylistContent("/music/song.flac"))
         assertEquals(false, looksLikePlaylistContent("hello world"))
         assertEquals(
-            listOf("audio/x-mpegurl", "application/vnd.apple.mpegurl"),
+            listOf("audio/x-mpegurl", "application/vnd.apple.mpegurl",
+                "audio/mpegurl", "application/x-mpegurl"),
             PLAYLIST_IMPORT_MIME_TYPES.toList()
         )
     }
@@ -1313,5 +1317,16 @@ class UtilsTest {
         ))
         assertEquals(false, isMusicBackup("{}"))
         assertEquals("a\\\"b", jsonEscape("a\"b"))
+    }
+
+    @Test
+    fun widgetThemeAndTagEditAndPickers191() {
+        assertTrue(widgetThemeWriteAccepted(null, "song:2|DYNAMIC|true"))
+        assertTrue(widgetThemeWriteAccepted("song:2|DYNAMIC|true", "song:2|DYNAMIC|true"))
+        assertEquals(false, widgetThemeWriteAccepted("song:2|DYNAMIC|true", "song:1|DYNAMIC|true"))
+        assertEquals(listOf("a", "B", "c"),
+            replaceById(listOf("a", "b", "c"), 2L, { it[0].code.toLong() - 96 }, "B"))
+        assertTrue(PLAYLIST_IMPORT_MIME_TYPES.contains("audio/mpegurl"))
+        assertEquals(listOf("application/json"), BACKUP_IMPORT_MIME_TYPES.toList())
     }
 }

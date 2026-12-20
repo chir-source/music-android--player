@@ -1569,8 +1569,19 @@ fun showPauseIcon(playWhenReady: Boolean, ended: Boolean): Boolean =
     playWhenReady && !ended
 
 val PLAYLIST_IMPORT_MIME_TYPES = arrayOf(
-    "audio/x-mpegurl", "application/vnd.apple.mpegurl"
+    "audio/x-mpegurl", "application/vnd.apple.mpegurl",
+    "audio/mpegurl", "application/x-mpegurl"
 )
+
+val BACKUP_IMPORT_MIME_TYPES = arrayOf("application/json")
+
+/** Widget theme writes are accepted only for the current song/theme key. */
+fun widgetThemeWriteAccepted(storedKey: String?, incomingKey: String): Boolean =
+    storedKey == null || storedKey == incomingKey
+
+/** Apply a tag edit to a song list immediately (1.9.1). */
+fun <T> replaceById(items: List<T>, id: Long, idOf: (T) -> Long, replacement: T): List<T> =
+    items.map { if (idOf(it) == id) replacement else it }
 
 fun isPlaylistFileName(name: String?): Boolean {
     val lower = name?.trim()?.lowercase(Locale.ROOT).orEmpty()

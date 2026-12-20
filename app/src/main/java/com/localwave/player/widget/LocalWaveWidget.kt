@@ -62,6 +62,7 @@ object LocalWaveWidgets {
     private const val KEY_REPEAT = "repeat_mode"
     private const val KEY_ACCENT = "accent_argb"
     private const val KEY_BACKGROUND = "background_argb"
+    private const val KEY_THEME_KEY = "theme_key"
 
     /** Called by the player whenever the track or play state changes. */
     fun update(
@@ -111,12 +112,22 @@ object LocalWaveWidgets {
     }
 
     /** Accent + colourful semi-transparent background (1.9.0). */
-    fun setThemeColors(context: Context, accentArgb: Int, backgroundArgb: Int) {
+    fun setThemeColors(
+        context: Context, accentArgb: Int, backgroundArgb: Int,
+        themeKey: String? = null
+    ) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // Single source of truth (1.9.1): only the playback service
+        // writes song colours, keyed by song/theme. A stale writer
+        // with no key can no longer overwrite the current colour
+        // and make the widget revert after a few milliseconds.
+        if (themeKey == null && prefs.contains(KEY_THEME_KEY)) return
         if (prefs.getInt(KEY_ACCENT, 0) == accentArgb &&
-            prefs.getInt(KEY_BACKGROUND, 0) == backgroundArgb) return
+            prefs.getInt(KEY_BACKGROUND, 0) == backgroundArgb &&
+            prefs.getString(KEY_THEME_KEY, null) == themeKey) return
         prefs.edit().putInt(KEY_ACCENT, accentArgb)
-            .putInt(KEY_BACKGROUND, backgroundArgb).apply()
+            .putInt(KEY_BACKGROUND, backgroundArgb)
+            .putString(KEY_THEME_KEY, themeKey).apply()
         refreshAll(context)
     }
 

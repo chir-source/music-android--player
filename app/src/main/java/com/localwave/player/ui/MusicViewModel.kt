@@ -318,6 +318,9 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private var sessionRestoreAttempted = false
+    // Tag edits applied immediately and kept over a stale
+    // MediaStore reload until the rescan catches up (1.9.1).
+    private val editedSongs = mutableMapOf<Long, Song>()
 
     init {
         player.onTrackStarted = { songId ->
@@ -412,6 +415,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
                 repository.loadSongs(if (_hideShort.value) 30_000L else 0L)
             }.onSuccess { loaded ->
                 _songs.value = loaded.filter { it.id !in deletedSongIds }
+                    .map { editedSongs[it.id] ?: it }
                 tryRestoreSession()
             }
             _loading.value = false
@@ -436,6 +440,27 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             distinct.forEach { dao.removeSongReferences(it) }
         }
+    }
+
+    fun onTagsSaved(song: Song, title: String, artist: String, album: String) {
+        val updated = song.copy(
+            title = title.trim(), artist = artist.trim(), album = album.trim(),
+            dateModifiedSec = System.currentTimeMillis() / 1000
+        )
+        editedSongs[updated.id] = updated
+        _songs.value = com.localwave.player.util.replaceById(
+            _songs.value, updated.id, { it.id }, updated
+        )
+        com.localwave.player.data.SongArtworkLoader.invalidate(updated.artwork)
+        player.updateSongMetadata(updated)
+        // Rescan just this file, then reload; editedSongs keeps
+        // the new values if MediaStore is still stale.
+        val path = updated.path
+        if (!path.isNullOrBlank()) {
+            android.media.MediaScannerConnection.scanFile(
+                getApplication(), arrayOf(path), null
+            ) { _, _ -> refreshLibrary() }
+        } else refreshLibrary()
     }
 
     fun songById(id: Long?): Song? = id?.let { wanted -> _songs.value.firstOrNull { it.id == wanted } }

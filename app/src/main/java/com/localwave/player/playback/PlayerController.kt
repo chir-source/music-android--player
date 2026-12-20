@@ -564,6 +564,36 @@ class PlayerController(private val context: Context) {
         refresh(c)
     }
 
+    /** Tag edit (1.9.1): update queue/player/notification metadata
+     *  immediately, preserving entry ids and playback position. */
+    fun updateSongMetadata(song: Song) {
+        val c = controller ?: return
+        for (i in 0 until c.mediaItemCount) {
+            val old = c.getMediaItemAt(i)
+            if (old.mediaId.toLongOrNull() != song.id) continue
+            val extras = Bundle(old.mediaMetadata.extras ?: Bundle()).apply {
+                putLong("songSize", song.sizeBytes)
+                putLong("songModified", song.dateModifiedSec)
+            }
+            val updated = old.buildUpon().setMediaMetadata(
+                old.mediaMetadata.buildUpon()
+                    .setTitle(song.title).setArtist(song.artist)
+                    .setAlbumTitle(song.album).setExtras(extras).build()
+            ).build()
+            runCatching { c.replaceMediaItem(i, updated) }
+        }
+        lastWidgetKey = null
+        refresh(c)
+        if (_state.value.currentSongId == song.id) {
+            LocalWaveWidgets.update(
+                context, song.title, song.artist, song.artwork,
+                _state.value.showPauseIcon, songId = song.id
+            )
+            com.localwave.player.playback.PlayerService.instance
+                ?.refreshWidgetTheme()
+        }
+    }
+
     fun playQueueIndex(index: Int) {
         val c = controller ?: return
         if (index in 0 until c.mediaItemCount) {

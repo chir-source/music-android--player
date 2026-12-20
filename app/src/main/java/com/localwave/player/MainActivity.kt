@@ -198,19 +198,16 @@ class MainActivity : ComponentActivity() {
             }
             val dynamicArt = if (artColour.hasArt == true)
                 artColour.animated.toArgb() else null
-            // Widget icons follow theme/accent/dynamic cover.
-            val widgetAccent = if (accentTheme == AccentTheme.DYNAMIC &&
-                dynamicArt != null
-            ) dynamicAccentArgb(dynamicArt, dark)
-            else accentSeedArgb(accentTheme)
-            val widgetContext = LocalContext.current
-            val widgetBackground = if (
-                accentTheme == AccentTheme.DYNAMIC && dynamicArt != null
-            ) vividArtStop(dynamicArt, dark, 1) else widgetAccent
-            LaunchedEffect(widgetAccent, widgetBackground) {
-                LocalWaveWidgets.setThemeColors(
-                    widgetContext, widgetAccent, widgetBackground
-                )
+            // Widget colours are written ONLY by PlayerService,
+            // keyed by song/theme (1.9.1). The activity used to
+            // write its animated intermediate colour on every
+            // frame; when it paused mid-transition it overwrote
+            // the service's new colour and the widget reverted.
+            // Here we only ask the service to re-derive on a
+            // theme setting change.
+            LaunchedEffect(accentTheme, themeMode) {
+                com.localwave.player.playback.PlayerService.instance
+                    ?.refreshWidgetTheme()
             }
             LocalWaveTheme(themeMode, accentTheme, dynamicArt) {
                 LocalWaveApp(vm, pendingExternalUri, artColour) {
@@ -866,7 +863,7 @@ private fun LocalWaveAppContent(
         }
     }
     val backupImportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
+        com.localwave.player.ui.MimeOpenDocument()
     ) { uri ->
         if (uri != null) {
             playerScope.launch {
@@ -1399,7 +1396,7 @@ private fun LocalWaveAppContent(
                             onImportBackup = {
                                 runCatching {
                                     backupImportLauncher.launch(
-                                        arrayOf("application/json")
+                                        com.localwave.player.util.BACKUP_IMPORT_MIME_TYPES
                                     )
                                 }.onFailure {
                                     toast("No file picker app was found")
@@ -1958,9 +1955,9 @@ private fun LocalWaveAppContent(
         TagEditorDialog(
             song = song,
             onDismiss = { tagSong = null },
-            onSaved = {
+            onSaved = { title, artist, album ->
+                vm.onTagsSaved(song, title, artist, album)
                 tagSong = null
-                vm.refreshLibrary()
                 toast("Tags saved")
             },
             onError = { message -> toast(message) }
@@ -2090,7 +2087,7 @@ private fun PermissionScreen(onGrant: () -> Unit) {
 private fun TagEditorDialog(
     song: Song,
     onDismiss: () -> Unit,
-    onSaved: () -> Unit,
+    onSaved: (String, String, String) -> Unit,
     onError: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -2127,7 +2124,7 @@ private fun TagEditorDialog(
                 }
             }
             saving = false
-            if (result.isSuccess) onSaved()
+            if (result.isSuccess) onSaved(title, artist, album)
             else onError(
                 result.exceptionOrNull()?.message
                     ?: "Could not save tags"

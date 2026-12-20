@@ -107,6 +107,15 @@ object SongArtworkLoader {
         return deferred.await()
     }
 
+    /** Drop cached art for a song after a tag/cover edit. */
+    fun invalidate(artwork: ArtworkSource?) {
+        artwork ?: return
+        for (bucket in intArrayOf(256, 512, 1024)) {
+            cache.remove(artwork.cacheKey(bucket))
+        }
+        negative.remove(artwork.identityKey)
+    }
+
     /** Fire-and-forget warm-up (widgets); [onDone] runs on IO. */
     fun loadAsync(
         context: Context,

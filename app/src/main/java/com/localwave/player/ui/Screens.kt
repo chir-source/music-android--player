@@ -1,5 +1,7 @@
 package com.localwave.player.ui
 
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Build
@@ -1052,6 +1054,26 @@ fun FoldersScreen(
     }
 }
 
+/**
+ * System picker with a real primary type (1.9.1). The stock
+ * OpenDocument contract sends wildcard type plus EXTRA_MIME_TYPES;
+ * many providers then DISPLAY every file and only grey out the
+ * unsupported ones. Setting the intent type itself to the first
+ * accepted MIME type is the strongest filter the system picker
+ * accepts. Providers may still show other files greyed; Android
+ * gives apps no way to force hiding them in the system picker.
+ */
+class MimeOpenDocument : ActivityResultContracts.OpenDocument() {
+    override fun createIntent(context: Context, input: Array<String>): Intent =
+        super.createIntent(context, input).apply {
+            if (input.isNotEmpty()) {
+                type = input.first()
+                putExtra(Intent.EXTRA_MIME_TYPES, input)
+            }
+            addCategory(Intent.CATEGORY_OPENABLE)
+        }
+}
+
 // ---------------------------------------------------------------------------
 // Playlist import (.m3u / .m3u8 via SAF, no storage permission)
 // ---------------------------------------------------------------------------
@@ -1095,7 +1117,7 @@ private fun PlaylistImportButton(
     var report by remember { mutableStateOf<PlaylistImportReport?>(null) }
 
     val picker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
+        MimeOpenDocument()
     ) { uri ->
         if (uri != null) {
             importing = true
