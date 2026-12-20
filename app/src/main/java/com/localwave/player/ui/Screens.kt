@@ -74,6 +74,8 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.NewReleases
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
@@ -161,6 +163,12 @@ import com.localwave.player.util.playlistNameFromFileName
 import com.localwave.player.util.PLAYLIST_KEY_LIKED
 import com.localwave.player.util.PLAYLIST_KEY_MOST
 import com.localwave.player.util.PLAYLIST_KEY_RECENT
+import com.localwave.player.util.PLAYLIST_KEY_ADDED
+import com.localwave.player.util.PLAYLIST_IMPORT_MIME_TYPES
+import com.localwave.player.util.isPlaylistFileName
+import com.localwave.player.util.looksLikePlaylistContent
+import com.localwave.player.util.pinnedPlaylistOrder
+import com.localwave.player.util.settingsSectionVisible
 import com.localwave.player.util.movePlaylistEntry
 import com.localwave.player.util.playlistEntryOrder
 import com.localwave.player.util.playlistRowHeightDp
@@ -1118,11 +1126,9 @@ private fun PlaylistImportButton(
 
     OutlinedButton(
         onClick = {
-            // */* on purpose: .m3u files arrive with many different
-            // MIME types (audio/x-mpegurl, text/plain, octet-stream…)
-            // depending on the app they came from, and a narrow filter
-            // greys the file out. The content is validated on import.
-            runCatching { picker.launch(arrayOf("*/*")) }
+            // Only playlist types (1.9.0): Sathi reported the old
+            // wildcard picker listed images/video/audio/PDF.
+            runCatching { picker.launch(PLAYLIST_IMPORT_MIME_TYPES) }
                 .onFailure {
                     report = PlaylistImportReport(
                         "Could not import playlist",
@@ -1218,6 +1224,14 @@ private fun importM3uFile(
         }
     }.getOrNull() ?: uri.lastPathSegment
 
+    if (!isPlaylistFileName(displayName)) {
+        return PlaylistImportOutcome(
+            PlaylistImportReport(
+                "Could not import playlist",
+                "Please choose an .m3u or .m3u8 playlist file."
+            )
+        )
+    }
     val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
         val out = java.io.ByteArrayOutputStream()
         val buffer = ByteArray(64 * 1024)
@@ -1242,7 +1256,16 @@ private fun importM3uFile(
         )
     )
 
-    val entries = parseM3u(decodeM3uBytes(bytes))
+    val decoded = decodeM3uBytes(bytes)
+    if (!looksLikePlaylistContent(decoded)) {
+        return PlaylistImportOutcome(
+            PlaylistImportReport(
+                "Could not import playlist",
+                "That file does not look like an .m3u playlist."
+            )
+        )
+    }
+    val entries = parseM3u(decoded)
     if (entries.isEmpty()) {
         return PlaylistImportOutcome(
             PlaylistImportReport(
@@ -1437,8 +1460,12 @@ fun PlaylistsScreen(
     likedSongs: List<Song> = emptyList(),
     mostPlayedSongs: List<Song> = emptyList(),
     recentlyPlayedSongs: List<Song> = emptyList(),
+    recentlyAddedSongs: List<Song> = emptyList(),
     onOpenMostPlayed: () -> Unit = {},
     onOpenRecentlyPlayed: () -> Unit = {},
+    onOpenRecentlyAdded: () -> Unit = {},
+    pinnedKeys: Set<String> = emptySet(),
+    onTogglePin: (String) -> Unit = {},
     onExport: (PlaylistUi) -> Unit = {},
     librarySongs: List<Song> = emptyList(),
     onImportPlaylist: (String, List<Song>) -> Unit = { _, _ -> },
@@ -1455,6 +1482,7 @@ fun PlaylistsScreen(
     val likedCount = likedSongs.size
     val mostPlayedCount = mostPlayedSongs.size
     val recentlyPlayedCount = recentlyPlayedSongs.size
+    val recentlyAddedCount = recentlyAddedSongs.size
     var showCreate by remember { mutableStateOf(false) }
     var showExportChooser by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<PlaylistUi?>(null) }
@@ -1509,8 +1537,9 @@ fun PlaylistsScreen(
                 start = 16.dp, end = 16.dp, top = 2.dp, bottom = 6.dp
             )
         )
-        val entryKeys = playlistEntryOrder(
-            savedEntryOrder, playlists.map { it.id }
+        val entryKeys = pinnedPlaylistOrder(
+            playlistEntryOrder(savedEntryOrder, playlists.map { it.id }),
+            pinnedKeys
         )
         val orderState = remember(entryKeys) {
             mutableStateListOf<String>().apply { addAll(entryKeys) }
@@ -1644,6 +1673,15 @@ fun PlaylistsScreen(
                             containerColor = MaterialTheme
                                 .colorScheme.surfaceVariant
                             onOpenEntry = onOpenRecentlyPlayed
+                        }
+                        PLAYLIST_KEY_ADDED -> {
+                            title = "Recently added"
+                            subtitle = if (recentlyAddedCount == 0)
+                                "New songs on this phone"
+                            else "$recentlyAddedCount songs (30 days)"
+                            containerColor = MaterialTheme
+                                .colorScheme.surfaceVariant
+                            onOpenEntry = onOpenRecentlyAdded
                         }
                         else -> {
                             title = playlist?.name ?: ""
@@ -1817,6 +1855,17 @@ fun PlaylistsScreen(
                                                 tint = tint, modifier = mod
                                             )
                                         }
+                                    PLAYLIST_KEY_ADDED ->
+                                        SmartPlaylistCover(
+                                            recentlyAddedSongs,
+                                            cellWidthDp
+                                        ) { mod, tint ->
+                                            Icon(
+                                                Icons.Filled.NewReleases,
+                                                contentDescription = null,
+                                                tint = tint, modifier = mod
+                                            )
+                                        }
                                     else -> PlaylistCoverCollage(
                                         playlist?.songs ?: emptyList(),
                                         cellWidthDp
@@ -1848,6 +1897,25 @@ fun PlaylistsScreen(
                                                     .surfaceContainer
                                             )
                                     ) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    if (key in pinnedKeys)
+                                                        "Unpin from top"
+                                                    else "Pin to top"
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Filled.PushPin,
+                                                    null
+                                                )
+                                            },
+                                            onClick = {
+                                                menu = false
+                                                onTogglePin(key)
+                                            }
+                                        )
                                         DropdownMenuItem(
                                             text = { Text("Move up") },
                                             leadingIcon = {
@@ -1958,7 +2026,9 @@ fun PlaylistsScreen(
                                     )
                             ) {
                                 Text(
-                                    title, maxLines = 1,
+                                    if (key in pinnedKeys)
+                                        "\uD83D\uDCCC $title" else title,
+                                    maxLines = 1,
                                     overflow =
                                         TextOverflow.Ellipsis,
                                     style = MaterialTheme
@@ -2988,7 +3058,8 @@ fun SearchScreen(
     favoriteIds: Set<Long>,
     onPlay: (List<Song>, Int, Boolean, String) -> Unit,
     onMenu: (Song) -> Unit,
-    selection: SongSelection? = null
+    selection: SongSelection? = null,
+    lyricSnippets: Map<Long, String> = emptyMap()
 ) {
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -3002,7 +3073,7 @@ fun SearchScreen(
         OutlinedTextField(
             value = query,
             onValueChange = onQueryChange,
-            placeholder = { Text("Search songs, artists, albums…") },
+            placeholder = { Text("Search songs, artists, albums, lyrics…") },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             trailingIcon = {
                 if (query.isNotEmpty()) {
@@ -3026,6 +3097,7 @@ fun SearchScreen(
                 if (selection?.active == true) selection.bar(results)
                 LazyColumn(Modifier.fillMaxSize()) {
                     itemsIndexed(results, key = { _, s -> s.id }) { index, song ->
+                        Column {
                         SongRow(
                             song, song.id == currentSongId, song.id in favoriteIds,
                             onClick = {
@@ -3042,11 +3114,69 @@ fun SearchScreen(
                                 { it.onLongPress(index, song) }
                             }
                         )
+                        lyricSnippets[song.id]?.let { snippet ->
+                            Text(
+                                "\u201C$snippet\u201D",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(
+                                    start = 72.dp, end = 16.dp, bottom = 6.dp
+                                )
+                            )
+                        }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun SettingsCard(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = dynamicContainerColor(
+                MaterialTheme.colorScheme.surfaceContainerLow, 0.35f
+            )
+        )
+    ) {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Text(
+                title, style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(10.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String, description: String,
+    checked: Boolean, onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title)
+            Text(
+                description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+    Spacer(Modifier.height(12.dp))
 }
 
 @Composable
@@ -3071,11 +3201,42 @@ fun SettingsScreen(
     onCrossfadeChange: (Int) -> Unit = {},
     smartContinue: Boolean = false,
     onSmartContinueChange: (Boolean) -> Unit = {},
+    gapless: Boolean = true,
+    onGaplessChange: (Boolean) -> Unit = {},
+    normalization: Boolean = false,
+    onNormalizationChange: (Boolean) -> Unit = {},
+    autoResume: Boolean = false,
+    onAutoResumeChange: (Boolean) -> Unit = {},
+    autoPause: Boolean = false,
+    onAutoPauseChange: (Boolean) -> Unit = {},
+    onExportBackup: () -> Unit = {},
+    onImportBackup: () -> Unit = {},
     onOpenDuplicates: () -> Unit = {},
     songCount: Int,
     onRefresh: () -> Unit
 ) {
     var showLicenses by remember { mutableStateOf(false) }
+    var settingsQuery by remember { mutableStateOf("") }
+    val showAppearance = settingsSectionVisible(
+        settingsQuery,
+        "appearance theme dark light system colour color dynamic purple teal sunset rose ocean forest mono white artwork shape square round widget"
+    )
+    val showPlayback = settingsSectionVisible(
+        settingsQuery,
+        "playback resume position next previous swipe artwork smart continue crossfade double tap seek gapless volume normalisation normalization replaygain loudness bluetooth headphone auto resume pause disconnect sleep"
+    )
+    val showLibrary = settingsSectionVisible(
+        settingsQuery,
+        "library hide short audio rescan duplicate songs scan"
+    )
+    val showBackup = settingsSectionVisible(
+        settingsQuery,
+        "backup restore export import playlists favourites favorites history settings file"
+    )
+    val showAbout = settingsSectionVisible(
+        settingsQuery,
+        "about version licence license copyright open source"
+    )
     // Actual installed version (1.7.1), read from the package at
     // runtime so About never shows a hardcoded stale version.
     val aboutContext = LocalContext.current
@@ -3123,8 +3284,31 @@ fun SettingsScreen(
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
         item {
-            Text("Appearance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = settingsQuery,
+                onValueChange = { settingsQuery = it },
+                placeholder = { Text("Search settings") },
+                leadingIcon = {
+                    Icon(Icons.Filled.Search, contentDescription = null)
+                },
+                trailingIcon = {
+                    if (settingsQuery.isNotEmpty()) {
+                        IconButton(onClick = { settingsQuery = "" }) {
+                            Icon(Icons.Filled.Close, "Clear settings search")
+                        }
+                    }
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)
+            )
+            if (!showAppearance && !showPlayback && !showLibrary &&
+                !showBackup && !showAbout) {
+                EmptyState(
+                    "No settings found",
+                    "Try words like theme, gapless, backup or Bluetooth."
+                )
+            }
+            if (showAppearance) SettingsCard("Appearance") {
             ThemeMode.entries.forEach { mode ->
                 Row(
                     Modifier.fillMaxWidth().clickable { onThemeChange(mode) }
@@ -3218,9 +3402,8 @@ fun SettingsScreen(
                     Text(shape.label)
                 }
             }
-            Spacer(Modifier.height(20.dp))
-            Text("Playback", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
+            }
+            if (showPlayback) SettingsCard("Playback") {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Remember playback position")
@@ -3288,7 +3471,32 @@ fun SettingsScreen(
                     onCheckedChange = onSmartContinueChange
                 )
             }
-            Spacer(Modifier.height(12.dp))
+            SettingsSwitchRow(
+                "Gapless playback",
+                "Songs flow into the next with no silence gap where " +
+                    "the file format allows. Crossfade, when on, " +
+                    "takes precedence.",
+                gapless, onGaplessChange
+            )
+            SettingsSwitchRow(
+                "Volume normalisation",
+                "Quiet and loud songs play at a similar volume. " +
+                    "Uses ReplayGain tags when present; otherwise " +
+                    "an approximate loudness estimate from the song.",
+                normalization, onNormalizationChange
+            )
+            SettingsSwitchRow(
+                "Resume on headphone / Bluetooth connect",
+                "Off by default. When headphones or a Bluetooth " +
+                    "speaker/car connects, resume the paused song.",
+                autoResume, onAutoResumeChange
+            )
+            SettingsSwitchRow(
+                "Pause on headphone / Bluetooth disconnect",
+                "Off by default. Pause when headphones or Bluetooth " +
+                    "audio disconnects.",
+                autoPause, onAutoPauseChange
+            )
             Text("Crossfade between songs")
             Text(
                 "The end of each song fades out and the next song " +
@@ -3341,9 +3549,8 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(Modifier.height(20.dp))
-            Text("Library", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
+            }
+            if (showLibrary) SettingsCard("Library") {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Hide short audio")
@@ -3369,9 +3576,31 @@ fun SettingsScreen(
             OutlinedButton(onClick = onOpenDuplicates) {
                 Text("Find duplicate songs")
             }
-            Spacer(Modifier.height(20.dp))
-            Text("About", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
+            }
+            if (showBackup) SettingsCard("Backup") {
+                Text(
+                    "Save playlists, favourites, play history and " +
+                        "settings to one backup file. Restore merges " +
+                        "them back — songs themselves stay on your phone.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onExportBackup,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Export backup", maxLines = 1) }
+                    OutlinedButton(
+                        onClick = onImportBackup,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Restore backup", maxLines = 1) }
+                }
+            }
+            if (showAbout) SettingsCard("About") {
             Text(
                 "$versionLabel \u2014 a full-featured offline music player.\n" +
                     "$songCount songs in your library.\n" +
@@ -3408,6 +3637,7 @@ fun SettingsScreen(
             Spacer(Modifier.height(16.dp))
             OutlinedButton(onClick = { showLicenses = true }) {
                 Text("Open-source licenses")
+            }
             }
         }
     }

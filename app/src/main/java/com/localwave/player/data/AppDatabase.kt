@@ -537,6 +537,29 @@ class MusicDao(context: Context) {
         }
         refreshAll()
     }
+
+    /** Backup restore: keep the higher of existing/restored counts. */
+    suspend fun restorePlayStat(songId: Long, count: Int) {
+        if (count <= 0) return
+        synchronized(this) {
+            val updated = db.compileStatement(
+                "UPDATE play_stats SET playCount = MAX(playCount, ?) " +
+                    "WHERE songId = ?"
+            ).use { st ->
+                st.bindLong(1, count.toLong()); st.bindLong(2, songId)
+                st.executeUpdateDelete()
+            }
+            if (updated == 0) {
+                db.insertWithOnConflict(
+                    "play_stats", null, ContentValues().apply {
+                        put("songId", songId); put("playCount", count)
+                        put("lastPlayedAt", System.currentTimeMillis())
+                    }, SQLiteDatabase.CONFLICT_IGNORE
+                )
+            }
+        }
+        refreshAll()
+    }
 }
 
 class AppDatabase private constructor(context: Context) {

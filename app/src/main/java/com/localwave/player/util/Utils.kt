@@ -1328,6 +1328,7 @@ fun selectedIndicesInOrder(
 const val PLAYLIST_KEY_LIKED = "liked"
 const val PLAYLIST_KEY_MOST = "most"
 const val PLAYLIST_KEY_RECENT = "recent"
+const val PLAYLIST_KEY_ADDED = "added"
 
 /** Stable key for a user playlist entry. */
 fun userPlaylistKey(id: Long): String = "user:$id"
@@ -1558,3 +1559,110 @@ fun queueSourceLabel(type: String, name: String? = null): String {
     val cleanName = name?.trim().orEmpty()
     return if (cleanName.isEmpty()) type else "$type \u2022 $cleanName"
 }
+
+// ---------------------------------------------------------------------------
+// 1.9.0 logic. Pure functions, unit-tested on the JVM.
+// ---------------------------------------------------------------------------
+
+/** Intended playback icon: pause bars only when user intends play. */
+fun showPauseIcon(playWhenReady: Boolean, ended: Boolean): Boolean =
+    playWhenReady && !ended
+
+val PLAYLIST_IMPORT_MIME_TYPES = arrayOf(
+    "audio/x-mpegurl", "application/vnd.apple.mpegurl"
+)
+
+fun isPlaylistFileName(name: String?): Boolean {
+    val lower = name?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    return lower.endsWith(".m3u") || lower.endsWith(".m3u8")
+}
+
+fun looksLikePlaylistContent(content: String): Boolean {
+    val lines = content.lineSequence().map { it.trim() }
+        .filter { it.isNotEmpty() }.take(20).toList()
+    if (lines.any { it.equals("#EXTM3U", true) || it.startsWith("#EXTINF:", true) }) return true
+    return lines.any { line ->
+        !line.startsWith("#") && (
+            line.contains('/') || line.contains('\\') ||
+            Regex("(?i)\\.(mp3|m4a|aac|flac|ogg|opus|wav|wma)$").containsMatchIn(line)
+        )
+    }
+}
+
+data class DatedSong(val id: Long, val dateAddedSec: Long)
+fun recentlyAddedIds(songs: List<DatedSong>, nowSec: Long, days: Int): List<Long> {
+    if (days <= 0) return emptyList()
+    val cutoff = nowSec - days.toLong() * 86_400L
+    return songs.filter { it.dateAddedSec >= cutoff }
+        .sortedByDescending { it.dateAddedSec }.map { it.id }
+}
+
+/** Pinned entries first (saved order within each group). */
+fun pinnedPlaylistOrder(order: List<String>, pinned: Set<String>): List<String> =
+    order.filter { it in pinned } + order.filter { it !in pinned }
+
+fun parseReplayGainDb(text: String): Float? {
+    val match = Regex(
+        "(?i)replaygain[_ ]track[_ ]gain[^0-9+\\-.]*([+-]?\\d+(?:\\.\\d+)?)\\s*dB"
+    ).find(text) ?: Regex(
+        "(?i)REPLAYGAIN_TRACK_GAIN\\s*=\\s*([+-]?\\d+(?:\\.\\d+)?)"
+    ).find(text) ?: return null
+    return match.groupValues[1].toFloatOrNull()?.coerceIn(-24f, 24f)
+}
+
+/** Volume factor for ReplayGain / approximate loudness gain, capped. */
+fun normalizationFactor(gainDb: Float?): Float {
+    if (gainDb == null) return 1f
+    val capped = gainDb.coerceIn(-15f, 6f)
+    return Math.pow(10.0, capped / 20.0).toFloat().coerceIn(0.18f, 2f)
+}
+
+/** Conservative gain from measured RMS dBFS (approx, not LUFS). */
+fun approxLoudnessGainDb(rmsDbfs: Float, peakDbfs: Float): Float {
+    if (!rmsDbfs.isFinite() || rmsDbfs <= -90f) return 0f
+    var gain = (-18f - rmsDbfs).coerceIn(-12f, 6f)
+    if (peakDbfs.isFinite() && peakDbfs + gain > -1f) {
+        gain = (-1f - peakDbfs).coerceAtLeast(-12f)
+    }
+    return gain
+}
+
+fun abLoopShouldSeek(positionMs: Long, aMs: Long?, bMs: Long?): Boolean =
+    aMs != null && bMs != null && bMs > aMs + 500 && positionMs >= bMs
+
+enum class SleepMode { OFF, MINUTES, END_OF_SONG, END_OF_QUEUE }
+fun sleepShouldPause(
+    mode: SleepMode, isLastInQueue: Boolean, trackEnded: Boolean
+): Boolean = trackEnded && when (mode) {
+    SleepMode.END_OF_SONG -> true
+    SleepMode.END_OF_QUEUE -> isLastInQueue
+    else -> false
+}
+
+fun settingsSectionVisible(query: String, keywords: String): Boolean {
+    val q = query.trim().lowercase(Locale.ROOT)
+    return q.isEmpty() || keywords.lowercase(Locale.ROOT).contains(q) ||
+        q.split(Regex("\\s+")).all { keywords.lowercase(Locale.ROOT).contains(it) }
+}
+
+fun lyricSnippet(lines: List<LyricLine>, query: String): String? {
+    val q = query.trim().lowercase(Locale.ROOT)
+    if (q.length < 2) return null
+    return lines.firstOrNull { it.text.lowercase(Locale.ROOT).contains(q) }?.text
+}
+
+/** Minimal JSON string escape for backup files. */
+fun jsonEscape(text: String): String = buildString {
+    for (ch in text) when (ch) {
+        '"' -> append("\\\"")
+        '\\' -> append("\\\\")
+        '\n' -> append("\\n")
+        '\r' -> append("\\r")
+        '\t' -> append("\\t")
+        else -> if (ch.code < 0x20) append(String.format("\\u%04x", ch.code)) else append(ch)
+    }
+}
+
+fun isMusicBackup(text: String): Boolean =
+    text.contains("\"app\"") && text.contains("com.localwave.player") &&
+        text.contains("\"backupVersion\"")

@@ -4,6 +4,10 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.content.res.Configuration
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Player
@@ -26,6 +30,8 @@ class PlayerService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
     private var lastWidgetKey: String? = null
+    private var lastWidgetThemeKey: String? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
     lateinit var player: ExoPlayer
         private set
 
@@ -44,6 +50,16 @@ class PlayerService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)   // pause when headphones are unplugged
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
+        // Gapless (1.9.0): ExoPlayer plays consecutive items
+        // gaplessly where the format allows; skip-silence trims
+        // encoder/silence gaps. Crossfade setting disables trim
+        // in PlayerController.setGapless.
+        val startPrefs = getSharedPreferences("localwave_settings", MODE_PRIVATE)
+        player.setSkipSilenceEnabled(
+            startPrefs.getBoolean("gapless", true) &&
+                startPrefs.getInt("crossfade_sec", 0) == 0
+        )
+        registerAudioDeviceCallback()
 
         val openApp = PendingIntent.getActivity(
             this,
@@ -90,6 +106,7 @@ class PlayerService : MediaSessionService() {
                         repeatMode = player.repeatMode
                     )
                 }
+                updateWidgetTheme(item?.let { artworkOf(it) })
                 scheduleWidgetTicker()
             }
 
@@ -123,6 +140,106 @@ class PlayerService : MediaSessionService() {
                 setSmallIcon(R.drawable.ic_notification)
             }
         )
+    }
+
+    /**
+     * Widget theme from the SERVICE (1.9.0): on every song change,
+     * even when the app UI is closed, extract the cover colour,
+     * derive Dynamic accent/background (or fixed theme accent),
+     * store and redraw widgets. Previously only MainActivity did
+     * this, so widgets kept the last opened song's theme.
+     */
+    private fun updateWidgetTheme(
+        artwork: com.localwave.player.data.ArtworkSource?
+    ) {
+        val prefs = getSharedPreferences("localwave_settings", MODE_PRIVATE)
+        val accentName = prefs.getString("accent", "DYNAMIC") ?: "DYNAMIC"
+        val themeName = prefs.getString("theme", "SYSTEM") ?: "SYSTEM"
+        val dark = when (themeName) {
+            "DARK" -> true
+            "LIGHT" -> false
+            else -> (resources.configuration.uiMode and
+                Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        }
+        val key = "${artwork?.identityKey}|$accentName|$dark"
+        if (key == lastWidgetThemeKey) return
+        lastWidgetThemeKey = key
+        val accentTheme = runCatching {
+            com.localwave.player.data.AccentTheme.valueOf(accentName)
+        }.getOrDefault(com.localwave.player.data.AccentTheme.DYNAMIC)
+        if (accentTheme != com.localwave.player.data.AccentTheme.DYNAMIC ||
+            artwork == null) {
+            val seed = com.localwave.player.ui.accentSeedArgb(accentTheme)
+            LocalWaveWidgets.setThemeColors(this, seed, seed)
+            return
+        }
+        fun applyBitmap(bitmap: android.graphics.Bitmap?) {
+            if (lastWidgetThemeKey != key) return
+            val art = bitmap?.let {
+                runCatching {
+                    com.localwave.player.ui.extractArtColor(it)
+                }.getOrNull()
+            }
+            if (art == null) {
+                val seed = com.localwave.player.ui.accentSeedArgb(accentTheme)
+                LocalWaveWidgets.setThemeColors(this, seed, seed)
+            } else {
+                val accent = com.localwave.player.util
+                    .dynamicAccentArgb(art, dark)
+                val background = com.localwave.player.util
+                    .vividArtStop(art, dark, 1)
+                LocalWaveWidgets.setThemeColors(this, accent, background)
+            }
+        }
+        val cached = com.localwave.player.data.SongArtworkLoader
+            .peek(artwork, 256)
+        if (cached != null) applyBitmap(cached)
+        else com.localwave.player.data.SongArtworkLoader.loadAsync(
+            this, artwork, 256
+        ) {
+            applyBitmap(
+                com.localwave.player.data.SongArtworkLoader
+                    .peek(artwork, 256)
+            )
+        }
+    }
+
+    /** Optional headphone/Bluetooth auto resume/pause (1.9.0, off default). */
+    private fun registerAudioDeviceCallback() {
+        val audio = getSystemService(AUDIO_SERVICE) as? AudioManager ?: return
+        val callback = object : AudioDeviceCallback() {
+            private fun relevant(device: AudioDeviceInfo): Boolean =
+                device.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                device.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                device.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                device.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                device.type == AudioDeviceInfo.TYPE_HEARING_AID
+            override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) {
+                val prefs = getSharedPreferences(
+                    "localwave_settings", MODE_PRIVATE
+                )
+                if (!prefs.getBoolean("auto_resume_headphones", false)) return
+                if (added.none { relevant(it) }) return
+                if (player.mediaItemCount > 0 && !player.playWhenReady &&
+                    player.playbackState != Player.STATE_ENDED) {
+                    player.play()
+                }
+            }
+            override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
+                val prefs = getSharedPreferences(
+                    "localwave_settings", MODE_PRIVATE
+                )
+                if (!prefs.getBoolean("auto_pause_disconnect", false)) return
+                if (removed.none { relevant(it) }) return
+                if (player.playWhenReady) player.pause()
+            }
+        }
+        audioDeviceCallback = callback
+        runCatching {
+            audio.registerAudioDeviceCallback(callback, widgetHandler)
+        }
     }
 
     /** Per-song artwork identity carried by a media item. */
@@ -189,6 +306,12 @@ class PlayerService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        audioDeviceCallback?.let { callback ->
+            runCatching {
+                (getSystemService(AUDIO_SERVICE) as? AudioManager)
+                    ?.unregisterAudioDeviceCallback(callback)
+            }
+        }
         widgetHandler.removeCallbacksAndMessages(null)
         LocalWaveWidgets.setPlaying(this, false)
         mediaSession?.run {

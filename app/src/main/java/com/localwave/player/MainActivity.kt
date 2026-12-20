@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
@@ -82,6 +83,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -129,6 +131,7 @@ import com.localwave.player.ui.accentSeedArgb
 import com.localwave.player.data.AccentTheme
 import com.localwave.player.data.ThemeMode
 import com.localwave.player.util.dynamicAccentArgb
+import com.localwave.player.util.vividArtStop
 import com.localwave.player.util.isAlreadyInQueue
 import com.localwave.player.widget.LocalWaveWidgets
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -201,8 +204,13 @@ class MainActivity : ComponentActivity() {
             ) dynamicAccentArgb(dynamicArt, dark)
             else accentSeedArgb(accentTheme)
             val widgetContext = LocalContext.current
-            LaunchedEffect(widgetAccent) {
-                LocalWaveWidgets.setAccentColor(widgetContext, widgetAccent)
+            val widgetBackground = if (
+                accentTheme == AccentTheme.DYNAMIC && dynamicArt != null
+            ) vividArtStop(dynamicArt, dark, 1) else widgetAccent
+            LaunchedEffect(widgetAccent, widgetBackground) {
+                LocalWaveWidgets.setThemeColors(
+                    widgetContext, widgetAccent, widgetBackground
+                )
             }
             LocalWaveTheme(themeMode, accentTheme, dynamicArt) {
                 LocalWaveApp(vm, pendingExternalUri, artColour) {
@@ -253,6 +261,7 @@ private sealed interface Detail {
     data object Favorites : Detail
     data object MostPlayed : Detail
     data object RecentlyPlayed : Detail
+    data object RecentlyAdded : Detail
     data object Duplicates : Detail
     data object Search : Detail
     data object Settings : Detail
@@ -368,6 +377,17 @@ private fun LocalWaveAppContent(
     val swipeArtwork by vm.swipeArtwork.collectAsState()
     val crossfadeSec by vm.crossfadeSec.collectAsState()
     val smartContinue by vm.smartContinue.collectAsState()
+    val gapless by vm.gapless.collectAsState()
+    val normalization by vm.normalization.collectAsState()
+    val autoResume by vm.autoResume.collectAsState()
+    val autoPause by vm.autoPause.collectAsState()
+    val pinnedPlaylists by vm.pinnedPlaylists.collectAsState()
+    val lyricSnippets by vm.lyricSnippets.collectAsState()
+    var recentlyAddedDays by remember { mutableStateOf(30) }
+    val recentlyAdded = remember(songs, recentlyAddedDays) {
+        vm.recentlyAdded(recentlyAddedDays)
+    }
+    val recentlyAdded30 = remember(songs) { vm.recentlyAdded(30) }
     val continueListening by vm.continueListening.collectAsState()
     val playerState by vm.player.state.collectAsState()
 
@@ -485,6 +505,7 @@ private fun LocalWaveAppContent(
     }
     var newPlaylistSong by remember { mutableStateOf<Song?>(null) }
     var detailsSong by remember { mutableStateOf<Song?>(null) }
+    var tagSong by remember { mutableStateOf<Song?>(null) }
     var searchQuery by remember { mutableStateOf("") }
 
     fun toast(message: String) =
@@ -827,6 +848,49 @@ private fun LocalWaveAppContent(
                 pendingExport = null
                 toast("No app available to save the file")
             }
+    }
+
+    // ---- Backup / restore (1.9.0, SAF one file) --------------------------
+    var pendingBackup by remember { mutableStateOf<String?>(null) }
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val content = pendingBackup; pendingBackup = null
+        if (uri != null && content != null) {
+            val ok = runCatching {
+                context.contentResolver.openOutputStream(uri)?.use {
+                    it.write(content.toByteArray(Charsets.UTF_8))
+                } ?: error("no stream")
+            }.isSuccess
+            toast(if (ok) "Backup saved" else "Could not save backup")
+        }
+    }
+    val backupImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            playerScope.launch {
+                val result = runCatching {
+                    val text = kotlinx.coroutines.withContext(
+                        kotlinx.coroutines.Dispatchers.IO
+                    ) {
+                        context.contentResolver.openInputStream(uri)?.use {
+                            val bytes = it.readBytes()
+                            require(bytes.size <= 20_000_000) {
+                                "Backup file is too large"
+                            }
+                            String(bytes, Charsets.UTF_8)
+                        } ?: error("Could not open backup")
+                    }
+                    vm.restoreBackupJson(text)
+                }
+                toast(
+                    result.getOrElse {
+                        it.message ?: "Could not restore backup"
+                    }
+                )
+            }
+        }
     }
 
     fun openEqualizer() {
@@ -1219,6 +1283,43 @@ private fun LocalWaveAppContent(
                             exportM3u("Recently played", recentlyPlayed)
                         }
                     )
+                    Detail.RecentlyAdded -> Column(Modifier.fillMaxSize()) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(7, 30).forEach { days ->
+                                if (recentlyAddedDays == days) {
+                                    Button(
+                                        onClick = { recentlyAddedDays = days },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Last $days days", maxLines = 1) }
+                                } else {
+                                    androidx.compose.material3.OutlinedButton(
+                                        onClick = { recentlyAddedDays = days },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Last $days days", maxLines = 1) }
+                                }
+                            }
+                        }
+                        SongListDetailScreen(
+                            title = "Recently added",
+                            subtitle = "${recentlyAdded.size} songs in last $recentlyAddedDays days",
+                            songs = recentlyAdded,
+                            artwork = recentlyAdded.firstOrNull()?.artwork,
+                            currentSongId = playerState.currentSongId,
+                            favoriteIds = favoriteIds,
+                            onBack = { detail = null },
+                            onPlay = play,
+                            onMenu = { menuSong = it },
+                            selection = songSelection,
+                            onExport = {
+                                exportM3u("Recently added", recentlyAdded)
+                            },
+                            sourceLabel = "Recently added"
+                        )
+                    }
                     Detail.Duplicates -> Column(Modifier.fillMaxSize()) {
                         DetailHeader("Duplicate songs") { detail = null }
                         DuplicatesScreen(
@@ -1232,10 +1333,17 @@ private fun LocalWaveAppContent(
                     }
                     Detail.Search -> Column(Modifier.fillMaxSize()) {
                         DetailHeader("Search") { detail = null }
+                        LaunchedEffect(searchQuery) {
+                            kotlinx.coroutines.delay(350)
+                            vm.searchLyrics(searchQuery)
+                        }
                         SearchScreen(
                             query = searchQuery,
                             onQueryChange = { searchQuery = it },
-                            results = remember(songs, searchQuery) { vm.search(searchQuery) },
+                            results = remember(
+                                songs, searchQuery, lyricSnippets
+                            ) { vm.searchWithLyrics(searchQuery) },
+                            lyricSnippets = lyricSnippets,
                             currentSongId = playerState.currentSongId,
                             favoriteIds = favoriteIds,
                             onPlay = play,
@@ -1266,6 +1374,36 @@ private fun LocalWaveAppContent(
                             smartContinue = smartContinue,
                             onSmartContinueChange = {
                                 vm.setSmartContinue(it)
+                            },
+                            gapless = gapless,
+                            onGaplessChange = { vm.setGapless(it) },
+                            normalization = normalization,
+                            onNormalizationChange = {
+                                vm.setNormalization(it)
+                            },
+                            autoResume = autoResume,
+                            onAutoResumeChange = { vm.setAutoResume(it) },
+                            autoPause = autoPause,
+                            onAutoPauseChange = { vm.setAutoPause(it) },
+                            onExportBackup = {
+                                pendingBackup = vm.exportBackupJson()
+                                runCatching {
+                                    backupExportLauncher.launch(
+                                        "music-backup.json"
+                                    )
+                                }.onFailure {
+                                    pendingBackup = null
+                                    toast("No app available to save the file")
+                                }
+                            },
+                            onImportBackup = {
+                                runCatching {
+                                    backupImportLauncher.launch(
+                                        arrayOf("application/json")
+                                    )
+                                }.onFailure {
+                                    toast("No file picker app was found")
+                                }
                             },
                             onOpenDuplicates = { detail = Detail.Duplicates },
                             onHideShortChange = { vm.setHideShort(it) },
@@ -1356,10 +1494,16 @@ private fun LocalWaveAppContent(
                         likedSongs = favorites,
                         mostPlayedSongs = mostPlayed,
                         recentlyPlayedSongs = recentlyPlayed,
+                        recentlyAddedSongs = recentlyAdded30,
                         onOpenMostPlayed = { detail = Detail.MostPlayed },
                         onOpenRecentlyPlayed = {
                             detail = Detail.RecentlyPlayed
                         },
+                        onOpenRecentlyAdded = {
+                            detail = Detail.RecentlyAdded
+                        },
+                        pinnedKeys = pinnedPlaylists,
+                        onTogglePin = { vm.togglePinnedPlaylist(it) },
                         onExport = { playlist ->
                             exportM3u(playlist.name, playlist.songs)
                         },
@@ -1591,6 +1735,9 @@ private fun LocalWaveAppContent(
                 MenuRow(Icons.Filled.Share, "Share") {
                     menuSong = null; shareSong(song)
                 }
+                MenuRow(Icons.Filled.Edit, "Edit tags") {
+                    menuSong = null; tagSong = song
+                }
                 MenuRow(Icons.Filled.Info, "Song details") {
                     menuSong = null; detailsSong = song
                 }
@@ -1806,6 +1953,20 @@ private fun LocalWaveAppContent(
         )
     }
 
+    // ---- Tag editor (1.9.0) ---------------------------------------------------
+    tagSong?.let { song ->
+        TagEditorDialog(
+            song = song,
+            onDismiss = { tagSong = null },
+            onSaved = {
+                tagSong = null
+                vm.refreshLibrary()
+                toast("Tags saved")
+            },
+            onError = { message -> toast(message) }
+        )
+    }
+
     // ---- Song details -----------------------------------------------------------
     detailsSong?.let { song ->
         androidx.compose.material3.AlertDialog(
@@ -1917,4 +2078,174 @@ private fun PermissionScreen(onGrant: () -> Unit) {
             Text("Allow access to my music")
         }
     }
+}
+
+/**
+ * Tag editor (1.9.0): title/artist/album/cover.
+ * MP3 files get real ID3v2 writing; other formats update the
+ * MediaStore display fields only and say so plainly. Android
+ * write consent (API 30+) is requested before touching the file.
+ */
+@Composable
+private fun TagEditorDialog(
+    song: Song,
+    onDismiss: () -> Unit,
+    onSaved: () -> Unit,
+    onError: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var title by remember(song.id) { mutableStateOf(song.title) }
+    var artist by remember(song.id) { mutableStateOf(song.artist) }
+    var album by remember(song.id) { mutableStateOf(song.album) }
+    var cover by remember(song.id) { mutableStateOf<ByteArray?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val isMp3 = com.localwave.player.data.TagEditor.isMp3(song)
+
+    fun doSave() {
+        saving = true
+        scope.launch {
+            val result = runCatching {
+                kotlinx.coroutines.withContext(
+                    kotlinx.coroutines.Dispatchers.IO
+                ) {
+                    if (isMp3) {
+                        com.localwave.player.data.TagEditor.writeMp3Tags(
+                            context, song, title, artist, album, cover
+                        )
+                    }
+                    // Update MediaStore display fields so lists
+                    // refresh even before a rescan.
+                    val values = android.content.ContentValues().apply {
+                        put(MediaStore.Audio.Media.TITLE, title.trim())
+                        put(MediaStore.Audio.Media.ARTIST, artist.trim())
+                        put(MediaStore.Audio.Media.ALBUM, album.trim())
+                    }
+                    runCatching {
+                        context.contentResolver.update(song.uri, values, null, null)
+                    }
+                }
+            }
+            saving = false
+            if (result.isSuccess) onSaved()
+            else onError(
+                result.exceptionOrNull()?.message
+                    ?: "Could not save tags"
+            )
+        }
+    }
+
+    val consentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) doSave()
+        else onError("Permission to edit this file was not given")
+    }
+    val coverLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val bytes = kotlinx.coroutines.withContext(
+                    kotlinx.coroutines.Dispatchers.IO
+                ) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use {
+                            val data = it.readBytes()
+                            require(data.size <= 2_000_000) {
+                                "Cover image is too large (max 2 MB)"
+                            }
+                            data
+                        }
+                    }.getOrNull()
+                }
+                if (bytes != null) cover = bytes
+                else onError("Could not read that cover image")
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = dynamicContainerColor(
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        ),
+        title = { Text("Edit tags") },
+        text = {
+            Column {
+                androidx.compose.material3.OutlinedTextField(
+                    value = title, onValueChange = { title = it },
+                    label = { Text("Title") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                androidx.compose.material3.OutlinedTextField(
+                    value = artist, onValueChange = { artist = it },
+                    label = { Text("Artist") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                androidx.compose.material3.OutlinedTextField(
+                    value = album, onValueChange = { album = it },
+                    label = { Text("Album") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(10.dp))
+                if (isMp3) {
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                coverLauncher.launch(arrayOf("image/*"))
+                            }.onFailure {
+                                onError("No image picker app was found")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            if (cover == null) "Choose cover image"
+                            else "Cover chosen (${cover!!.size / 1024} KB)"
+                        )
+                    }
+                    Text(
+                        "MP3: tags and cover are written into the file. " +
+                            "Android may ask permission first.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text(
+                        "This format: title, artist and album are " +
+                            "updated in the library. Writing tags and " +
+                            "cover into ${song.mimeType ?: "this"} files " +
+                            "is not supported yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !saving && title.isNotBlank(),
+                onClick = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        runCatching {
+                            val pending = MediaStore.createWriteRequest(
+                                context.contentResolver, listOf(song.uri)
+                            )
+                            consentLauncher.launch(
+                                IntentSenderRequest.Builder(
+                                    pending.intentSender
+                                ).build()
+                            )
+                        }.onFailure { doSave() }
+                    } else doSave()
+                }
+            ) { Text(if (saving) "Saving…" else "Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }

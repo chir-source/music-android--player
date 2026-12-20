@@ -282,9 +282,9 @@ fun MiniPlayer(
                 IconButton(onClick = onToggle) {
                     // Buffering must not flip/blank the icon (flicker).
                     Icon(
-                        if (state.isPlaying || state.isBuffering) Icons.Filled.Pause
+                        if (state.showPauseIcon) Icons.Filled.Pause
                         else Icons.Filled.PlayArrow,
-                        contentDescription = if (state.isPlaying) "Pause" else "Play",
+                        contentDescription = if (state.showPauseIcon) "Pause" else "Play",
                         tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(32.dp)
                     )
@@ -1111,9 +1111,9 @@ fun NowPlayingScreen(
                     // every song change. Spinner now rings the icon.
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            if (state.isPlaying || state.isBuffering) Icons.Filled.Pause
+                            if (state.showPauseIcon) Icons.Filled.Pause
                             else Icons.Filled.PlayArrow,
-                            contentDescription = if (state.isPlaying) "Pause" else "Play",
+                            contentDescription = if (state.showPauseIcon) "Pause" else "Play",
                             modifier = Modifier.size(42.dp)
                         )
                         if (state.isBuffering) {
@@ -1164,8 +1164,8 @@ fun NowPlayingScreen(
                 )
                 PlayerTool(
                     icon = { Icon(Icons.Filled.Timer, null) },
-                    label = state.sleepRemainingSec?.let { "${it / 60}:${"%02d".format(it % 60)}" } ?: "Sleep",
-                    active = state.sleepRemainingSec != null,
+                    label = state.sleepRemainingSec?.let { "${it / 60}:${"%02d".format(it % 60)}" } ?: when (state.sleepMode) { com.localwave.player.util.SleepMode.END_OF_SONG -> "Song end"; com.localwave.player.util.SleepMode.END_OF_QUEUE -> "Queue end"; else -> "Sleep" },
+                    active = state.sleepRemainingSec != null || state.sleepMode != com.localwave.player.util.SleepMode.OFF,
                     onClick = { showSleep = true }
                 )
                 PlayerTool(
@@ -1184,6 +1184,17 @@ fun NowPlayingScreen(
                     label = "Share",
                     onClick = onShare
                 )
+                PlayerTool(
+                    icon = { Icon(Icons.Filled.Repeat, null) },
+                    label = when {
+                        state.abStartMs != null && state.abEndMs != null ->
+                            "A-B ${formatDuration(state.abStartMs)}-${formatDuration(state.abEndMs)}"
+                        state.abStartMs != null -> "A ${formatDuration(state.abStartMs)}"
+                        else -> "A-B"
+                    },
+                    active = state.abStartMs != null,
+                    onClick = { controller.cycleAbRepeat() }
+                )
             }
             Spacer(Modifier.height(24.dp))
         }
@@ -1192,8 +1203,10 @@ fun NowPlayingScreen(
     if (showSleep) {
         SleepTimerDialog(
             current = state.sleepRemainingSec,
+            mode = state.sleepMode,
             onDismiss = { showSleep = false },
-            onPick = { minutes -> controller.setSleepTimer(minutes); showSleep = false }
+            onPick = { minutes -> controller.setSleepTimer(minutes); showSleep = false },
+            onPickMode = { mode -> controller.setSleepMode(mode); showSleep = false }
         )
     }
     if (showSpeed) {
@@ -1318,8 +1331,11 @@ private fun VolumeRow() {
 @Composable
 private fun SleepTimerDialog(
     current: Long?,
+    mode: com.localwave.player.util.SleepMode =
+        com.localwave.player.util.SleepMode.OFF,
     onDismiss: () -> Unit,
-    onPick: (Int?) -> Unit
+    onPick: (Int?) -> Unit,
+    onPickMode: (com.localwave.player.util.SleepMode) -> Unit = {}
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1341,12 +1357,22 @@ private fun SleepTimerDialog(
                     Text("Playback will pause in ${current / 60} min ${current % 60} sec.")
                     Spacer(Modifier.height(10.dp))
                 }
+                TextButton(onClick = {
+                    onPickMode(com.localwave.player.util.SleepMode.END_OF_SONG)
+                }, modifier = Modifier.fillMaxWidth()) {
+                    Text("End of this song (with fade)", modifier = Modifier.fillMaxWidth())
+                }
+                TextButton(onClick = {
+                    onPickMode(com.localwave.player.util.SleepMode.END_OF_QUEUE)
+                }, modifier = Modifier.fillMaxWidth()) {
+                    Text("End of queue (with fade)", modifier = Modifier.fillMaxWidth())
+                }
                 listOf(5, 10, 15, 30, 45, 60, 90).forEach { minutes ->
                     TextButton(onClick = { onPick(minutes) }, modifier = Modifier.fillMaxWidth()) {
                         Text("$minutes minutes", modifier = Modifier.fillMaxWidth())
                     }
                 }
-                if (current != null) {
+                if (current != null || mode != com.localwave.player.util.SleepMode.OFF) {
                     TextButton(onClick = { onPick(null) }, modifier = Modifier.fillMaxWidth()) {
                         Text("Turn off timer", modifier = Modifier.fillMaxWidth())
                     }

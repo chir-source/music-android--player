@@ -8,6 +8,12 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.RemoteViews
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
 import androidx.media3.common.Player
 import com.localwave.player.MainActivity
 import com.localwave.player.R
@@ -55,6 +61,7 @@ object LocalWaveWidgets {
     private const val KEY_SHUFFLE = "shuffle"
     private const val KEY_REPEAT = "repeat_mode"
     private const val KEY_ACCENT = "accent_argb"
+    private const val KEY_BACKGROUND = "background_argb"
 
     /** Called by the player whenever the track or play state changes. */
     fun update(
@@ -100,10 +107,42 @@ object LocalWaveWidgets {
      * colour + setColorFilter is the honest mechanism.
      */
     fun setAccentColor(context: Context, argb: Int) {
+        setThemeColors(context, argb, argb)
+    }
+
+    /** Accent + colourful semi-transparent background (1.9.0). */
+    fun setThemeColors(context: Context, accentArgb: Int, backgroundArgb: Int) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (prefs.getInt(KEY_ACCENT, 0) == argb) return
-        prefs.edit().putInt(KEY_ACCENT, argb).apply()
+        if (prefs.getInt(KEY_ACCENT, 0) == accentArgb &&
+            prefs.getInt(KEY_BACKGROUND, 0) == backgroundArgb) return
+        prefs.edit().putInt(KEY_ACCENT, accentArgb)
+            .putInt(KEY_BACKGROUND, backgroundArgb).apply()
         refreshAll(context)
+    }
+
+    private fun widgetBackgroundBitmap(accent: Int, background: Int): Bitmap {
+        val bmp = Bitmap.createBitmap(640, 320, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        fun withAlpha(color: Int, alpha: Int): Int =
+            (alpha shl 24) or (color and 0x00FFFFFF)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, 640f, 320f,
+                intArrayOf(
+                    withAlpha(background, 0xD9),
+                    withAlpha(accent, 0x99),
+                    withAlpha(0xFF000000.toInt(), 0xB3)
+                ),
+                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRoundRect(RectF(0f, 0f, 640f, 320f), 56f, 56f, paint)
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; strokeWidth = 2f
+            color = withAlpha(0xFFFFFFFF.toInt(), 0x33)
+        }
+        canvas.drawRoundRect(RectF(1f, 1f, 639f, 319f), 56f, 56f, stroke)
+        return bmp
     }
 
     fun currentSongId(context: Context): Long =
@@ -192,6 +231,12 @@ object LocalWaveWidgets {
         // of the old fixed green, grey when off.
         val accent = prefs.getInt(KEY_ACCENT, 0)
             .takeIf { it != 0 } ?: 0xFF1DB954.toInt()
+        val background = prefs.getInt(KEY_BACKGROUND, 0)
+            .takeIf { it != 0 } ?: accent
+        views.setImageViewBitmap(
+            R.id.widget_background_image,
+            widgetBackgroundBitmap(accent, background)
+        )
         val grey = 0xFFD1D5DB.toInt()
         views.setInt(R.id.widget_previous, "setColorFilter", accent)
         views.setInt(R.id.widget_next, "setColorFilter", accent)

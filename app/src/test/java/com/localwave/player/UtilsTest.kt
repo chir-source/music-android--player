@@ -1,5 +1,23 @@
 package com.localwave.player
 
+import com.localwave.player.util.showPauseIcon
+import com.localwave.player.util.isPlaylistFileName
+import com.localwave.player.util.looksLikePlaylistContent
+import com.localwave.player.util.PLAYLIST_IMPORT_MIME_TYPES
+import com.localwave.player.util.DatedSong
+import com.localwave.player.util.recentlyAddedIds
+import com.localwave.player.util.pinnedPlaylistOrder
+import com.localwave.player.util.PLAYLIST_KEY_ADDED
+import com.localwave.player.util.parseReplayGainDb
+import com.localwave.player.util.normalizationFactor
+import com.localwave.player.util.approxLoudnessGainDb
+import com.localwave.player.util.abLoopShouldSeek
+import com.localwave.player.util.SleepMode
+import com.localwave.player.util.sleepShouldPause
+import com.localwave.player.util.lyricSnippet
+import com.localwave.player.util.settingsSectionVisible
+import com.localwave.player.util.isMusicBackup
+import com.localwave.player.util.jsonEscape
 import com.localwave.player.util.DuplicateInput
 import com.localwave.player.util.LyricLine
 import com.localwave.player.util.M3uEntry
@@ -1215,5 +1233,85 @@ class UtilsTest {
             queueSourceLabel("Playlist", "Hindi Hits"))
         assertEquals("Songs", queueSourceLabel("Songs"))
         assertEquals("Songs", queueSourceLabel("Songs", "  "))
+    }
+
+    @Test
+    fun pauseIconFollowsIntendedState() {
+        // Paused + buffering during song change: triangle stays.
+        assertEquals(false, showPauseIcon(false, false))
+        assertEquals(true, showPauseIcon(true, false))
+        assertEquals(false, showPauseIcon(true, true))
+    }
+
+    @Test
+    fun playlistImportValidation() {
+        assertTrue(isPlaylistFileName("Hindi.m3u"))
+        assertTrue(isPlaylistFileName("list.M3U8"))
+        assertEquals(false, isPlaylistFileName("photo.jpg"))
+        assertTrue(looksLikePlaylistContent("#EXTM3U\n#EXTINF:10,A - B\n/song.mp3"))
+        assertTrue(looksLikePlaylistContent("/music/song.flac"))
+        assertEquals(false, looksLikePlaylistContent("hello world"))
+        assertEquals(
+            listOf("audio/x-mpegurl", "application/vnd.apple.mpegurl"),
+            PLAYLIST_IMPORT_MIME_TYPES.toList()
+        )
+    }
+
+    @Test
+    fun recentlyAddedAndPinnedOrder() {
+        val now = 100L * 86400
+        val songs = listOf(
+            DatedSong(1, now - 86400), DatedSong(2, now - 40L * 86400),
+            DatedSong(3, now - 3600)
+        )
+        assertEquals(listOf(3L, 1L), recentlyAddedIds(songs, now, 7))
+        assertEquals(listOf(3L, 1L), recentlyAddedIds(songs, now, 30))
+        assertEquals(
+            listOf("b", "a", "c"),
+            pinnedPlaylistOrder(listOf("a", "b", "c"), setOf("b"))
+        )
+        // Recently added is its own card, not a reorderable entry.
+        assertTrue(
+            !playlistEntryOrder(emptyList(), emptyList())
+                .contains(PLAYLIST_KEY_ADDED)
+        )
+    }
+
+    @Test
+    fun replayGainAndNormalization() {
+        assertEquals(-6.5f, parseReplayGainDb(
+            "REPLAYGAIN_TRACK_GAIN = -6.50 dB")!!, 0.01f)
+        assertEquals(3f, parseReplayGainDb(
+            "replaygain_track_gain: +3.00 dB")!!, 0.01f)
+        assertEquals(null, parseReplayGainDb("no gain here"))
+        assertEquals(1f, normalizationFactor(null), 0.001f)
+        assertTrue(normalizationFactor(-6f) in 0.45f..0.55f)
+        assertTrue(normalizationFactor(20f) <= 2f)
+        // Quiet song gains, loud song reduced, peak protected.
+        assertTrue(approxLoudnessGainDb(-30f, -10f) > 0f)
+        assertTrue(approxLoudnessGainDb(-10f, -1f) < 0f)
+    }
+
+    @Test
+    fun abSleepLyricsSettingsBackup() {
+        assertTrue(abLoopShouldSeek(5000, 1000, 5000))
+        assertEquals(false, abLoopShouldSeek(4000, 1000, 5000))
+        assertTrue(sleepShouldPause(SleepMode.END_OF_SONG, false, true))
+        assertEquals(false,
+            sleepShouldPause(SleepMode.END_OF_QUEUE, false, true))
+        assertTrue(sleepShouldPause(SleepMode.END_OF_QUEUE, true, true))
+        assertEquals(
+            "bandhu chol",
+            lyricSnippet(listOf(LyricLine(0, "Bandhu Chol")), "bandhu")
+                ?.lowercase()
+        )
+        assertTrue(settingsSectionVisible("gapless", "playback gapless"))
+        assertEquals(false, settingsSectionVisible("xyz", "playback"))
+        assertTrue(settingsSectionVisible("", "anything"))
+        assertTrue(isMusicBackup(
+            "{\"app\":\"com.localwave.player\",\"backupVersion\":1}"
+        ))
+        assertEquals(false, isMusicBackup("{}"))
+        assertEquals("a\\\"b", jsonEscape("a\"b"))
     }
 }

@@ -31,6 +31,17 @@ import com.localwave.player.util.parsePlaylistEntryOrder
 import com.localwave.player.util.serializePlaylistEntryOrder
 import com.localwave.player.util.SmartContinueSong
 import com.localwave.player.util.smartContinueIds
+import com.localwave.player.util.DatedSong
+import com.localwave.player.util.recentlyAddedIds
+import com.localwave.player.util.jsonEscape
+import com.localwave.player.util.isMusicBackup
+import com.localwave.player.util.loadSidecarLyrics
+import com.localwave.player.util.lyricSnippet
+import com.localwave.player.data.Loudness
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -134,6 +145,70 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     val playlistEntryOrder: StateFlow<List<String>> =
         _playlistEntryOrder.asStateFlow()
 
+    private val _pinnedPlaylists = MutableStateFlow(
+        prefs.getStringSet("pinned_playlists", emptySet())?.toSet()
+            ?: emptySet()
+    )
+    val pinnedPlaylists: StateFlow<Set<String>> =
+        _pinnedPlaylists.asStateFlow()
+    fun togglePinnedPlaylist(key: String) {
+        val next = if (key in _pinnedPlaylists.value)
+            _pinnedPlaylists.value - key else _pinnedPlaylists.value + key
+        _pinnedPlaylists.value = next
+        prefs.edit().putStringSet("pinned_playlists", next).apply()
+    }
+
+    private fun boolFlow(key: String, default: Boolean) =
+        MutableStateFlow(prefs.getBoolean(key, default))
+    private val _gapless = boolFlow("gapless", true)
+    val gapless: StateFlow<Boolean> = _gapless.asStateFlow()
+    private val _normalization = boolFlow("normalization", false)
+    val normalization: StateFlow<Boolean> = _normalization.asStateFlow()
+    private val _autoResume = boolFlow("auto_resume_headphones", false)
+    val autoResume: StateFlow<Boolean> = _autoResume.asStateFlow()
+    private val _autoPause = boolFlow("auto_pause_disconnect", false)
+    val autoPause: StateFlow<Boolean> = _autoPause.asStateFlow()
+    fun setGapless(v: Boolean) {
+        _gapless.value = v; prefs.edit().putBoolean("gapless", v).apply()
+        player.setGapless(v)
+    }
+    fun setNormalization(v: Boolean) {
+        _normalization.value = v
+        prefs.edit().putBoolean("normalization", v).apply()
+        player.setNormalization(v)
+        if (v) prepareNormalization(player.state.value.currentSongId)
+    }
+    fun setAutoResume(v: Boolean) {
+        _autoResume.value = v
+        prefs.edit().putBoolean("auto_resume_headphones", v).apply()
+    }
+    fun setAutoPause(v: Boolean) {
+        _autoPause.value = v
+        prefs.edit().putBoolean("auto_pause_disconnect", v).apply()
+    }
+    private val loudnessCache = mutableMapOf<Long, Float?>()
+    fun prepareNormalization(songId: Long?) {
+        if (!_normalization.value || songId == null) return
+        if (loudnessCache.containsKey(songId)) {
+            player.refreshNormalization(); return
+        }
+        val song = songById(songId) ?: return
+        viewModelScope.launch {
+            val gain = withContext(Dispatchers.IO) {
+                val key = "loudness_${song.id}_${song.sizeBytes}"
+                if (prefs.contains(key)) {
+                    prefs.getFloat(key, 0f).takeIf { it != 999f }
+                } else {
+                    val computed = Loudness.gainDb(getApplication(), song)
+                    prefs.edit().putFloat(key, computed ?: 999f).apply()
+                    computed
+                }
+            }
+            loudnessCache[songId] = gain
+            player.refreshNormalization()
+        }
+    }
+
     fun savePlaylistEntryOrder(order: List<String>) {
         _playlistEntryOrder.value = order
         prefs.edit()
@@ -212,6 +287,14 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             ).mapNotNull { byId[it] }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    fun recentlyAdded(days: Int): List<Song> {
+        val byId = _songs.value.associateBy { it.id }
+        return recentlyAddedIds(
+            _songs.value.map { DatedSong(it.id, it.dateAddedSec) },
+            System.currentTimeMillis() / 1000, days
+        ).mapNotNull { byId[it] }
+    }
+
     val playCounts: StateFlow<Map<Long, Int>> = statsFlow
         .combine(_songs) { stats, _ -> stats.associate { it.songId to it.playCount } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
@@ -239,12 +322,16 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     init {
         player.onTrackStarted = { songId ->
             viewModelScope.launch { dao.recordPlay(songId) }
+            prepareNormalization(songId)
         }
         player.onPositionChanged = { songId, positionMs, durationMs ->
             viewModelScope.launch { dao.savePlaybackPosition(songId, positionMs, durationMs) }
         }
         player.setCrossfadeSeconds(_crossfadeSec.value)
         player.smartContinueEnabled = _smartContinue.value
+        player.normalizationProvider = { id -> id?.let { loudnessCache[it] } }
+        player.normalizationEnabled = _normalization.value
+        player.gaplessEnabled = _gapless.value
         player.smartContinueProvider = { lastSongId, queueIds ->
             val byId = _songs.value.associateBy { it.id }
             val last = lastSongId?.let { byId[it] }
@@ -546,6 +633,207 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
                 reorderedIds.mapIndexed { index, entryId -> entryId to index }
             )
         }
+    }
+
+    // ---- Lyrics search (1.9.0) ---------------------------------------------
+    private val lyricsCache = mutableMapOf<Long, List<com.localwave.player.util.LyricLine>>()
+    private val _lyricSnippets =
+        MutableStateFlow<Map<Long, String>>(emptyMap())
+    val lyricSnippets: StateFlow<Map<Long, String>> =
+        _lyricSnippets.asStateFlow()
+    fun searchLyrics(query: String) {
+        if (query.trim().length < 2) {
+            _lyricSnippets.value = emptyMap(); return
+        }
+        viewModelScope.launch {
+            val songs = _songs.value
+            val found = withContext(Dispatchers.IO) {
+                val out = mutableMapOf<Long, String>()
+                for (song in songs) {
+                    val lines = lyricsCache.getOrPut(song.id) {
+                        loadSidecarLyrics(song.path)
+                    }
+                    lyricSnippet(lines, query)?.let { out[song.id] = it }
+                    if (out.size >= 100) break
+                }
+                out
+            }
+            _lyricSnippets.value = found
+        }
+    }
+    fun searchWithLyrics(query: String): List<Song> {
+        val base = search(query)
+        val lyricIds = _lyricSnippets.value.keys
+        val extra = _songs.value.filter {
+            it.id in lyricIds && base.none { b -> b.id == it.id }
+        }
+        return base + extra
+    }
+
+    // ---- Backup / restore (1.9.0) -------------------------------------------
+    fun exportBackupJson(): String {
+        val root = JSONObject()
+        root.put("app", "com.localwave.player")
+        root.put("backupVersion", 1)
+        root.put("exportedAt", System.currentTimeMillis())
+        val lists = JSONArray()
+        for (playlist in playlists.value) {
+            val obj = JSONObject()
+            obj.put("name", playlist.name)
+            val arr = JSONArray()
+            for (song in playlist.songs) {
+                arr.put(JSONObject().apply {
+                    put("id", song.id); put("title", song.title)
+                    put("artist", song.artist); put("path", song.path ?: "")
+                })
+            }
+            obj.put("songs", arr); lists.put(obj)
+        }
+        root.put("playlists", lists)
+        root.put("favourites", JSONArray(favoriteIds.value.toList()))
+        val stats = JSONArray()
+        for ((id, count) in playCounts.value) {
+            stats.put(JSONObject().apply {
+                put("id", id); put("count", count)
+            })
+        }
+        root.put("playCounts", stats)
+        val settings = JSONObject()
+        for ((key, value) in prefs.all) {
+            if (key.startsWith("loudness_")) continue
+            when (value) {
+                is String -> settings.put(key, value)
+                is Boolean -> settings.put(key, value)
+                is Int -> settings.put(key, value)
+                is Long -> settings.put(key, value)
+                is Float -> settings.put(key, value.toDouble())
+                is Set<*> -> settings.put(
+                    key, JSONArray(value.map { it.toString() })
+                )
+            }
+        }
+        root.put("settings", settings)
+        return root.toString(2)
+    }
+
+    /** Restore by merging; returns a plain report. Validates first. */
+    suspend fun restoreBackupJson(text: String): String {
+        require(text.length <= 20_000_000) { "Backup file is too large" }
+        require(isMusicBackup(text)) { "Not a Music backup file" }
+        val root = JSONObject(text)
+        require(root.optInt("backupVersion", -1) == 1) {
+            "Unsupported backup version"
+        }
+        val byId = _songs.value.associateBy { it.id }
+        val byPath = _songs.value.mapNotNull { s ->
+            s.path?.let { it to s }
+        }.toMap()
+        val byTitleArtist = _songs.value.associateBy {
+            it.title.lowercase() + "|" + it.artist.lowercase()
+        }
+        fun match(obj: JSONObject): Song? =
+            byId[obj.optLong("id", -1)] ?:
+            byPath[obj.optString("path")] ?:
+            byTitleArtist[
+                obj.optString("title").lowercase() + "|" +
+                    obj.optString("artist").lowercase()
+            ]
+        var playlistCount = 0
+        var songCount = 0
+        val lists = root.optJSONArray("playlists") ?: JSONArray()
+        val existingNames = playlists.value.map { it.name }.toMutableList()
+        for (i in 0 until lists.length()) {
+            val obj = lists.optJSONObject(i) ?: continue
+            val arr = obj.optJSONArray("songs") ?: JSONArray()
+            val matched = (0 until arr.length()).mapNotNull { j ->
+                arr.optJSONObject(j)?.let { match(it) }
+            }
+            if (matched.isEmpty()) continue
+            val name = com.localwave.player.util.uniquePlaylistName(
+                obj.optString("name", "Restored playlist"), existingNames
+            )
+            existingNames += name
+            dao.insertPlaylistWithSongs(name, matched.map { it.id })
+            playlistCount++; songCount += matched.size
+        }
+        var favCount = 0
+        val favs = root.optJSONArray("favourites") ?: JSONArray()
+        for (i in 0 until favs.length()) {
+            val id = favs.optLong(i, -1)
+            if (id in byId) {
+                dao.addFavorite(FavoriteEntity(id)); favCount++
+            }
+        }
+        var historyCount = 0
+        val counts = root.optJSONArray("playCounts") ?: JSONArray()
+        for (i in 0 until counts.length()) {
+            val obj = counts.optJSONObject(i) ?: continue
+            val id = obj.optLong("id", -1)
+            val count = obj.optInt("count", 0)
+            if (id in byId && count > 0) {
+                dao.restorePlayStat(id, count); historyCount++
+            }
+        }
+        val settings = root.optJSONObject("settings")
+        if (settings != null) {
+            val editor = prefs.edit()
+            val keys = settings.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                when (val value = settings.get(key)) {
+                    is String -> editor.putString(key, value)
+                    is Boolean -> editor.putBoolean(key, value)
+                    is Int -> editor.putInt(key, value)
+                    is Long -> editor.putLong(key, value)
+                    is Double -> editor.putFloat(key, value.toFloat())
+                    is JSONArray -> editor.putStringSet(
+                        key,
+                        (0 until value.length()).map {
+                            value.optString(it)
+                        }.toSet()
+                    )
+                }
+            }
+            editor.apply()
+            reloadSettingsFromPrefs()
+        }
+        return "Restored $playlistCount playlists ($songCount songs) " +
+            "and $favCount favourites, $historyCount history entries. " +
+            "Settings applied."
+    }
+
+    private fun reloadSettingsFromPrefs() {
+        _themeMode.value = runCatching {
+            ThemeMode.valueOf(prefs.getString("theme", "SYSTEM")!!)
+        }.getOrDefault(ThemeMode.SYSTEM)
+        _accentTheme.value = runCatching {
+            AccentTheme.valueOf(prefs.getString("accent", "DYNAMIC")!!)
+        }.getOrDefault(AccentTheme.DYNAMIC)
+        _artShape.value = runCatching {
+            ArtShape.valueOf(prefs.getString("art_shape", "SQUARE")!!)
+        }.getOrDefault(ArtShape.SQUARE)
+        _hideShort.value = prefs.getBoolean("hide_short", true)
+        _resumePosition.value = prefs.getBoolean("resume_position", true)
+        _nextResume.value = prefs.getBoolean("next_resume", true)
+        _swipeArtwork.value = prefs.getBoolean("swipe_artwork", true)
+        _smartContinue.value = prefs.getBoolean("smart_continue", false)
+        player.smartContinueEnabled = _smartContinue.value
+        _crossfadeSec.value = prefs.getInt("crossfade_sec", 0)
+        player.setCrossfadeSeconds(_crossfadeSec.value)
+        _gapless.value = prefs.getBoolean("gapless", true)
+        player.setGapless(_gapless.value)
+        _normalization.value = prefs.getBoolean("normalization", false)
+        player.setNormalization(_normalization.value)
+        _autoResume.value =
+            prefs.getBoolean("auto_resume_headphones", false)
+        _autoPause.value =
+            prefs.getBoolean("auto_pause_disconnect", false)
+        _pinnedPlaylists.value =
+            prefs.getStringSet("pinned_playlists", emptySet())?.toSet()
+                ?: emptySet()
+        _playlistEntryOrder.value = parsePlaylistEntryOrder(
+            prefs.getString("playlist_entry_order", null)
+        )
     }
 
     // ---- Settings -----------------------------------------------------------

@@ -19,6 +19,11 @@ import com.localwave.player.util.crossfadeVolumeFactor
 import com.localwave.player.util.seekTarget
 import com.localwave.player.util.sleepFadeFactor
 import com.localwave.player.util.shuffledNextUpOrder
+import com.localwave.player.util.SleepMode
+import com.localwave.player.util.abLoopShouldSeek
+import com.localwave.player.util.normalizationFactor
+import com.localwave.player.util.showPauseIcon
+import com.localwave.player.util.sleepShouldPause
 import com.localwave.player.widget.LocalWaveWidgets
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -71,6 +76,10 @@ data class PlayerUiState(
     val previousQueueIndex: Int = -1,
     val speed: Float = 1f,
     val sleepRemainingSec: Long? = null,
+    val sleepMode: SleepMode = SleepMode.OFF,
+    val showPauseIcon: Boolean = false,
+    val abStartMs: Long? = null,
+    val abEndMs: Long? = null,
     // Where this queue came from (1.8.0), e.g. "Playlist \u2022 Hindi Hits".
     val queueSource: String? = null
 ) {
@@ -111,6 +120,14 @@ class PlayerController(private val context: Context) {
     @Volatile private var sleepTotalMs: Long = 0L
     @Volatile private var sleepDeadlineMs: Long = 0L
     private var queueSource: String? = null
+    @Volatile var normalizationEnabled: Boolean = false
+    @Volatile private var normalizationGainDb: Float? = null
+    var normalizationProvider: ((Long?) -> Float?)? = null
+    @Volatile var gaplessEnabled: Boolean = true
+    private var sleepMode: SleepMode = SleepMode.OFF
+    private var abStartMs: Long? = null
+    private var abEndMs: Long? = null
+    private var abSongId: Long? = null
     // Smart continue (1.8.0, opt-in, default off): when the queue
     // ends with repeat off, the ViewModel supplies similar songs
     // (same artist/album/folder) to append and keep playing.
@@ -181,6 +198,19 @@ class PlayerController(private val context: Context) {
                 else -> 0L
             }
             val id = mediaItem?.mediaId?.toLongOrNull()
+            // Sleep end-of-song/queue and A-B are per-track.
+            val c = controller
+            if (c != null && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                val wasLast = c.currentMediaItemIndex >= c.mediaItemCount - 1
+                if (sleepShouldPause(sleepMode, wasLast, true) &&
+                    sleepMode == SleepMode.END_OF_SONG) {
+                    // Auto-advance already happened; pause on new track start
+                    // is wrong, so END_OF_SONG is handled in ticker before end.
+                }
+            }
+            if (id != abSongId) { abStartMs = null; abEndMs = null; abSongId = id }
+            normalizationGainDb = if (normalizationEnabled)
+                normalizationProvider?.invoke(id) else null
             if (restoring) {
                 // Restoring the previous session is not a new play.
                 lastRecordedSongId = id
@@ -263,7 +293,20 @@ class PlayerController(private val context: Context) {
                 fadeInMs
             )
         } else 1f
-        val target = combinedVolumeFactor(crossFactor, sleepFactor)
+        var endFactor = 1f
+        if ((sleepMode == SleepMode.END_OF_SONG ||
+                (sleepMode == SleepMode.END_OF_QUEUE &&
+                    c.currentMediaItemIndex >= c.mediaItemCount - 1)) &&
+            c.duration > 0 && c.playWhenReady) {
+            endFactor = sleepFadeFactor(
+                (c.duration - c.currentPosition).coerceAtLeast(0L),
+                minOf(c.duration, 600_000L)
+            )
+        }
+        val normFactor = if (normalizationEnabled)
+            normalizationFactor(normalizationGainDb) else 1f
+        val target = (combinedVolumeFactor(crossFactor, sleepFactor) *
+            endFactor * normFactor).coerceIn(0f, 1f)
         if (kotlin.math.abs(c.volume - target) > 0.005f) {
             c.volume = target
         }
@@ -277,6 +320,17 @@ class PlayerController(private val context: Context) {
                 ticks++
                 controller?.let { c ->
                     if (c.isPlaying) {
+                        if (abLoopShouldSeek(c.currentPosition, abStartMs, abEndMs)) {
+                            c.seekTo(abStartMs ?: 0L)
+                        }
+                        // Pause just before auto-advance for sleep modes.
+                        if (c.duration > 0 && c.duration - c.currentPosition in 1..600 &&
+                            c.repeatMode == Player.REPEAT_MODE_OFF) {
+                            val last = c.currentMediaItemIndex >= c.mediaItemCount - 1
+                            if (sleepShouldPause(sleepMode, last, true)) {
+                                c.pause(); clearSleepMode()
+                            }
+                        }
                         _state.value = _state.value.copy(
                             positionMs = c.currentPosition.coerceAtLeast(0),
                             durationMs = c.duration.takeIf { it > 0 } ?: _state.value.durationMs
@@ -390,6 +444,13 @@ class PlayerController(private val context: Context) {
             album = meta?.albumTitle?.toString() ?: "",
             artwork = item?.let { artworkOf(it) },
             isPlaying = player.isPlaying,
+            showPauseIcon = showPauseIcon(
+                player.playWhenReady,
+                player.playbackState == Player.STATE_ENDED
+            ),
+            sleepMode = sleepMode,
+            abStartMs = abStartMs,
+            abEndMs = abEndMs,
             isBuffering = player.playbackState == Player.STATE_BUFFERING,
             positionMs = player.currentPosition.coerceAtLeast(0),
             durationMs = player.duration.takeIf { it > 0 } ?: 0L,
@@ -412,8 +473,10 @@ class PlayerController(private val context: Context) {
         // playWhenReady, not isPlaying: during buffering isPlaying is false
         // even though the user pressed play, which made the widget icon lag
         // or show the wrong sign.
-        val playing = player.playWhenReady &&
-            player.playbackState != Player.STATE_ENDED
+        val playing = showPauseIcon(
+            player.playWhenReady,
+            player.playbackState == Player.STATE_ENDED
+        )
         val key = "$title|$artist|${artwork?.identityKey}|$playing"
         if (key != lastWidgetKey) {
             lastWidgetKey = key
@@ -629,7 +692,8 @@ class PlayerController(private val context: Context) {
 
     fun togglePlayPause() {
         val c = controller ?: return
-        if (c.isPlaying) c.pause() else {
+        if (showPauseIcon(c.playWhenReady,
+                c.playbackState == Player.STATE_ENDED)) c.pause() else {
             if (c.playbackState == Player.STATE_ENDED) c.seekTo(0L)
             c.play()
         }
@@ -735,6 +799,7 @@ class PlayerController(private val context: Context) {
      * through the shared volume owner; cancelling restores it.
      */
     fun setSleepTimer(minutes: Int?) {
+        sleepMode = if (minutes == null) SleepMode.OFF else SleepMode.MINUTES
         sleepJob?.cancel()
         sleepJob = null
         sleepDeadlineMs = 0L
@@ -756,10 +821,69 @@ class PlayerController(private val context: Context) {
                 _state.value = _state.value.copy(sleepRemainingSec = remaining)
             }
             controller?.pause()
+            sleepMode = SleepMode.OFF
             sleepDeadlineMs = 0L
             sleepTotalMs = 0L
             _state.value = _state.value.copy(sleepRemainingSec = null)
             applyVolume()
+        }
+    }
+
+    fun setSleepMode(mode: SleepMode) {
+        if (mode == SleepMode.MINUTES) return
+        sleepJob?.cancel(); sleepJob = null
+        sleepDeadlineMs = 0L; sleepTotalMs = 0L
+        sleepMode = mode
+        _state.value = _state.value.copy(
+            sleepRemainingSec = null, sleepMode = mode
+        )
+        applyVolume()
+    }
+    private fun clearSleepMode() {
+        sleepMode = SleepMode.OFF
+        _state.value = _state.value.copy(sleepMode = SleepMode.OFF)
+        applyVolume()
+    }
+    /** Cycle A-B: set A, set B, clear. Returns label state. */
+    fun cycleAbRepeat() {
+        val c = controller ?: return
+        when {
+            abStartMs == null -> {
+                abStartMs = c.currentPosition.coerceAtLeast(0)
+                abEndMs = null; abSongId = c.currentMediaItem?.mediaId?.toLongOrNull()
+            }
+            abEndMs == null -> {
+                val pos = c.currentPosition.coerceAtLeast(0)
+                if (pos > (abStartMs ?: 0L) + 500) abEndMs = pos
+                else { abStartMs = pos }
+            }
+            else -> { abStartMs = null; abEndMs = null }
+        }
+        refresh(c)
+    }
+    fun setNormalization(enabled: Boolean) {
+        normalizationEnabled = enabled
+        normalizationGainDb = if (enabled) normalizationProvider?.invoke(
+            controller?.currentMediaItem?.mediaId?.toLongOrNull()
+        ) else null
+        applyVolume()
+    }
+    fun refreshNormalization() {
+        if (normalizationEnabled) {
+            normalizationGainDb = normalizationProvider?.invoke(
+                controller?.currentMediaItem?.mediaId?.toLongOrNull()
+            )
+            applyVolume()
+        }
+    }
+    fun setGapless(enabled: Boolean) {
+        gaplessEnabled = enabled
+        // Same-process service player: skip-silence trims encoder/
+        // silence gaps. Crossfade, when on, takes precedence in UI copy.
+        runCatching {
+            PlayerService.instance?.player?.setSkipSilenceEnabled(
+                enabled && crossfadeMs == 0L
+            )
         }
     }
 }
