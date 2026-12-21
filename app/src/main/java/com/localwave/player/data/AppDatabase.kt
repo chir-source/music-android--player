@@ -51,7 +51,7 @@ data class PlayStatEntity(
  */
 class MusicDao(context: Context) {
 
-    private val helper = object : SQLiteOpenHelper(context, "localwave.db", null, 3) {
+    private val helper = object : SQLiteOpenHelper(context, "localwave.db", null, 4) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL(
                 "CREATE TABLE playlists (" +
@@ -85,6 +85,15 @@ class MusicDao(context: Context) {
             // v3: playlist_songs gains a row id and loses its
             // (playlistId, songId) primary key so duplicate songs in
             // one playlist are possible. Rows are copied in order.
+            // v4: backfill play counts left at 0 by older builds
+            // while lastPlayedAt was recorded, which left Most
+            // played empty while Recently played filled (1.9.2).
+            if (oldVersion < 4) {
+                db.execSQL(
+                    "UPDATE play_stats SET playCount = 1 " +
+                        "WHERE playCount <= 0 AND lastPlayedAt > 0"
+                )
+            }
             if (oldVersion < 3) {
                 db.execSQL(
                     "CREATE TABLE playlist_songs_new (" +
@@ -120,6 +129,14 @@ class MusicDao(context: Context) {
     private val positionsFlow = MutableStateFlow<List<PlaybackPositionEntity>>(emptyList())
 
     init {
+        // Defensive backfill (1.9.2): any played row must count at
+        // least once, whatever build wrote it.
+        runCatching {
+            db.execSQL(
+                "UPDATE play_stats SET playCount = 1 " +
+                    "WHERE playCount <= 0 AND lastPlayedAt > 0"
+            )
+        }
         refreshAll()
     }
 
@@ -511,31 +528,34 @@ class MusicDao(context: Context) {
 
     suspend fun recordPlay(songId: Long, now: Long = System.currentTimeMillis()) {
         synchronized(this) {
-            // Not an INSERT ... ON CONFLICT upsert: that syntax needs
-            // SQLite 3.24, which Android only bundles from API 30, while
-            // LocalWave supports API 26+. On Android 8-10 the upsert is a
-            // syntax error, and because this runs when a track starts, it
-            // would crash the app on first play. Update-then-insert works
-            // on every supported version.
-            val updated = db.compileStatement(
-                "UPDATE play_stats SET playCount = playCount + 1, " +
-                    "lastPlayedAt = ? WHERE songId = ?"
-            ).use { statement ->
-                statement.bindLong(1, now)
-                statement.bindLong(2, songId)
-                statement.executeUpdateDelete()
-            }
-            if (updated == 0) {
+            // Insert-or-ignore then increment, in one transaction,
+            // and refresh the flows before releasing the lock so
+            // Most/Recently can never observe a half-written row
+            // (lastPlayedAt set, playCount still 0). No upsert
+            // syntax: that needs SQLite 3.24 / API 30, min is 26.
+            db.beginTransaction()
+            try {
                 db.insertWithOnConflict(
                     "play_stats", null, ContentValues().apply {
                         put("songId", songId)
-                        put("playCount", 1)
+                        put("playCount", 0)
                         put("lastPlayedAt", now)
                     }, SQLiteDatabase.CONFLICT_IGNORE
                 )
+                db.compileStatement(
+                    "UPDATE play_stats SET playCount = playCount + 1, " +
+                        "lastPlayedAt = ? WHERE songId = ?"
+                ).use { statement ->
+                    statement.bindLong(1, now)
+                    statement.bindLong(2, songId)
+                    statement.executeUpdateDelete()
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
             }
+            refreshAll()
         }
-        refreshAll()
     }
 
     /** Backup restore: keep the higher of existing/restored counts. */

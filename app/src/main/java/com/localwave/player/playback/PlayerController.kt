@@ -24,6 +24,7 @@ import com.localwave.player.util.abLoopShouldSeek
 import com.localwave.player.util.normalizationFactor
 import com.localwave.player.util.showPauseIcon
 import com.localwave.player.util.sleepShouldPause
+import com.localwave.player.util.shouldRecordPlay
 import com.localwave.player.widget.LocalWaveWidgets
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -217,9 +218,11 @@ class PlayerController(private val context: Context) {
                 restoring = false
                 return
             }
-            if (id != null && id != lastRecordedSongId) {
+            // Repeat-one replays count too (1.9.2); the old
+            // same-id guard swallowed every repeat.
+            if (shouldRecordPlay(lastRecordedSongId, id, reason)) {
                 lastRecordedSongId = id
-                onTrackStarted?.invoke(id)
+                onTrackStarted?.invoke(id!!)
             }
         }
     }
@@ -597,6 +600,8 @@ class PlayerController(private val context: Context) {
     fun playQueueIndex(index: Int) {
         val c = controller ?: return
         if (index in 0 until c.mediaItemCount) {
+            // Replaying the current queue entry is a new play.
+            if (index == c.currentMediaItemIndex) lastRecordedSongId = null
             c.seekTo(index, 0L)
             c.play()
         }

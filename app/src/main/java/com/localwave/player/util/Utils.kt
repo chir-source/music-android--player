@@ -752,12 +752,30 @@ fun combinedVolumeFactor(crossfade: Float, sleep: Float): Float =
 
 data class PlayStatInput(val songId: Long, val playCount: Int, val lastPlayedAt: Long)
 
+/**
+ * Effective play count. A row with a last-played time was played at
+ * least once even if an older build left playCount at 0 (the
+ * 1.9.1 Most-played-empty bug: Recently showed the songs, Most
+ * filtered them all out).
+ */
+fun effectivePlayCount(stat: PlayStatInput): Int =
+    if (stat.lastPlayedAt > 0) maxOf(1, stat.playCount) else stat.playCount
+
 /** Most-played song ids: play count, then most recent, top [limit]. */
 fun mostPlayedIds(stats: List<PlayStatInput>, limit: Int = 50): List<Long> =
-    stats.filter { it.playCount > 0 }
-        .sortedWith(compareByDescending<PlayStatInput> { it.playCount }
+    stats.filter { effectivePlayCount(it) > 0 }
+        .sortedWith(compareByDescending<PlayStatInput> { effectivePlayCount(it) }
             .thenByDescending { it.lastPlayedAt })
         .take(limit.coerceAtLeast(0)).map { it.songId }
+
+/**
+ * Whether a track transition is a new play to count. A different
+ * song always counts; the same song counts again on repeat-one
+ * (reason 2 = MEDIA_ITEM_TRANSITION_REASON_REPEAT) instead of
+ * being swallowed by the duplicate guard.
+ */
+fun shouldRecordPlay(lastRecordedId: Long?, newId: Long?, reason: Int): Boolean =
+    newId != null && (newId != lastRecordedId || reason == 2)
 
 /** Recently-played song ids: last played first, top [limit]. */
 fun recentlyPlayedIds(stats: List<PlayStatInput>, limit: Int = 50): List<Long> =

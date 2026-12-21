@@ -77,6 +77,8 @@ import com.localwave.player.util.currentLyricIndex
 import com.localwave.player.util.duplicateGroups
 import com.localwave.player.util.lyricsAreSynced
 import com.localwave.player.util.mostPlayedIds
+import com.localwave.player.util.effectivePlayCount
+import com.localwave.player.util.shouldRecordPlay
 import com.localwave.player.util.movedOrder
 import com.localwave.player.util.normalizeForDuplicate
 import com.localwave.player.util.pagerCoverLeftPx
@@ -689,7 +691,15 @@ class UtilsTest {
             PlayStatInput(3, 9, 200), PlayStatInput(4, 0, 300),
             PlayStatInput(5, 1, 0)
         )
-        assertEquals(listOf(3L, 2L, 1L, 5L), mostPlayedIds(stats))
+        // id 4 was played (lastPlayedAt set) with count left at 0 by
+        // an older build: it must appear in Most played (1.9.2).
+        assertEquals(listOf(3L, 2L, 1L, 4L, 5L), mostPlayedIds(stats))
+        assertEquals(1, effectivePlayCount(PlayStatInput(4, 0, 300)))
+        assertEquals(0, effectivePlayCount(PlayStatInput(6, 0, 0)))
+        assertTrue(shouldRecordPlay(7L, 7L, 2))
+        assertTrue(shouldRecordPlay(7L, 8L, 0))
+        assertFalse(shouldRecordPlay(7L, 7L, 1))
+        assertFalse(shouldRecordPlay(null, null, 2))
         assertEquals(listOf(4L, 3L, 1L, 2L), recentlyPlayedIds(stats))
         assertEquals(listOf(3L, 2L), mostPlayedIds(stats, limit = 2))
         assertTrue(mostPlayedIds(emptyList()).isEmpty())

@@ -3,7 +3,7 @@
 A full-featured, completely offline music player for the audio files already
 stored on your phone. No account, no streaming, no internet permission.
 
-**Package:** `com.localwave.player` · **Version:** 1.9.1 (build 37) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
+**Package:** `com.localwave.player` · **Version:** 1.9.2 (build 38) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
 
 ## Features
 
@@ -204,6 +204,13 @@ text. The libraries it is built with (AndroidX, Media3, Kotlin,
 kotlinx.coroutines and Guava) are used under the Apache License,
 Version 2.0; their full licence text is in the app under
 Settings → About → Open-source licenses.
+
+### New in 1.9.2
+- Most played no longer stays empty while Recently played fills:
+  songs played under older builds (last-played time recorded,
+  play count left at 0) are backfilled to at least one play, Most
+  played counts them, and repeat-one / replaying the same song
+  counts each play.
 
 ### New in 1.9.1
 - Widget colour no longer reverts to the previous song: only the
