@@ -5,6 +5,16 @@ stored on your phone. No account, no streaming, no internet permission.
 
 **Package:** `com.localwave.player` · **Version:** 1.9.2 (build 38) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
 
+## Screenshots
+
+| Now Playing | Home | Playlists |
+|---|---|---|
+| ![Now Playing screen with dynamic cover-art colour](docs/screenshots/now-playing.jpg) | ![Home screen with Continue listening, Recently played and Liked songs](docs/screenshots/home.jpg) | ![Playlists grid with Liked, Most played and Recently played collages](docs/screenshots/playlists.jpg) |
+| **Queue** | **Settings** | **Widgets** |
+| ![Play queue showing Playing from, Now playing and Next up](docs/screenshots/queue.jpg) | ![Organised Settings with Dynamic colour theme](docs/screenshots/settings.jpg) | ![Colourful semi-transparent home-screen widgets](docs/screenshots/widgets.jpg) |
+
+*Screenshots use fictional test songs and original artwork.*
+
 ## Features
 
 ### Library
