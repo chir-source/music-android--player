@@ -7,6 +7,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
+import android.view.View
+import android.content.res.Configuration
 import android.widget.RemoteViews
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -20,6 +23,10 @@ import com.localwave.player.R
 import com.localwave.player.data.ArtworkSource
 import com.localwave.player.data.SongArtworkLoader
 import com.localwave.player.playback.PlayerService
+import com.localwave.player.util.WidgetKind
+import com.localwave.player.util.WidgetVariant
+import com.localwave.player.util.widgetBoundsDp
+import com.localwave.player.util.widgetPlan
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -177,15 +184,44 @@ object LocalWaveWidgets {
 
     fun refreshAll(context: Context) {
         val manager = AppWidgetManager.getInstance(context)
-        for ((provider, layout) in PROVIDERS) {
+        for ((provider, kind) in PROVIDERS) {
             val ids = manager.getAppWidgetIds(ComponentName(context, provider))
             for (id in ids) {
-                manager.updateAppWidget(id, buildViews(context, layout))
+                // Each placed widget gets the variant that fits the
+                // bounds its own launcher reports (1.9.3): a narrower
+                // grid no longer clips shuffle/repeat or squeezes
+                // the compact previous button.
+                manager.updateAppWidget(
+                    id, buildViews(context, kind, manager.getAppWidgetOptions(id))
+                )
             }
         }
     }
 
-    fun buildViews(context: Context, layoutId: Int): RemoteViews {
+    private fun layoutFor(variant: WidgetVariant): Int = when (variant) {
+        WidgetVariant.LARGE_FULL -> R.layout.widget_localwave
+        WidgetVariant.LARGE_MEDIUM -> R.layout.widget_localwave_medium
+        WidgetVariant.LARGE_NARROW -> R.layout.widget_localwave_narrow
+        WidgetVariant.COMPACT_FULL -> R.layout.widget_localwave_compact
+        WidgetVariant.COMPACT_MEDIUM -> R.layout.widget_localwave_compact_medium
+        WidgetVariant.COMPACT_NARROW -> R.layout.widget_localwave_compact_narrow
+        WidgetVariant.TWO_BY_ONE -> R.layout.widget_localwave_2x1
+    }
+
+    fun buildViews(
+        context: Context, kind: WidgetKind, options: Bundle? = null
+    ): RemoteViews {
+        val landscape = context.resources.configuration.orientation ==
+            Configuration.ORIENTATION_LANDSCAPE
+        val (widthDp, heightDp) = widgetBoundsDp(
+            options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0) ?: 0,
+            options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 0) ?: 0,
+            options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0) ?: 0,
+            options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0) ?: 0,
+            landscape
+        )
+        val plan = widgetPlan(kind, widthDp, heightDp)
+        val layoutId = layoutFor(plan.variant)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val title = prefs.getString(KEY_TITLE, "").orEmpty()
         val artist = prefs.getString(KEY_ARTIST, "").orEmpty()
@@ -208,6 +244,21 @@ object LocalWaveWidgets {
         val repeatMode = prefs.getInt(KEY_REPEAT, 0)
 
         val views = RemoteViews(context.packageName, layoutId)
+        // Narrow variants hide secondary controls entirely (GONE,
+        // so they take no width) instead of clipping them; the
+        // primary previous/play/next row always fits.
+        views.setViewVisibility(
+            R.id.widget_heart,
+            if (plan.showHeart) View.VISIBLE else View.GONE
+        )
+        views.setViewVisibility(
+            R.id.widget_shuffle,
+            if (plan.showShuffleRepeat) View.VISIBLE else View.GONE
+        )
+        views.setViewVisibility(
+            R.id.widget_repeat,
+            if (plan.showShuffleRepeat) View.VISIBLE else View.GONE
+        )
         views.setTextViewText(
             R.id.widget_title,
             title.ifBlank { "Music" }
@@ -340,16 +391,17 @@ object LocalWaveWidgets {
         )
     }
 
-    private val PROVIDERS: List<Pair<Class<out AppWidgetProvider>, Int>> = listOf(
-        LocalWaveWidgetProvider::class.java to R.layout.widget_localwave,
-        LocalWaveCompactWidgetProvider::class.java to R.layout.widget_localwave_compact,
-        LocalWaveTwoByOneWidgetProvider::class.java to R.layout.widget_localwave_2x1
+    private val PROVIDERS:
+        List<Pair<Class<out AppWidgetProvider>, WidgetKind>> = listOf(
+        LocalWaveWidgetProvider::class.java to WidgetKind.LARGE,
+        LocalWaveCompactWidgetProvider::class.java to WidgetKind.COMPACT,
+        LocalWaveTwoByOneWidgetProvider::class.java to WidgetKind.TWO_BY_ONE
     )
 }
 
 /** Shared behaviour for both widget sizes. */
 abstract class BaseLocalWaveWidgetProvider(
-    private val layoutId: Int
+    private val kind: WidgetKind
 ) : AppWidgetProvider() {
 
     override fun onUpdate(
@@ -358,8 +410,27 @@ abstract class BaseLocalWaveWidgetProvider(
         appWidgetIds: IntArray
     ) {
         for (id in appWidgetIds) {
-            appWidgetManager.updateAppWidget(id, LocalWaveWidgets.buildViews(context, layoutId))
+            appWidgetManager.updateAppWidget(
+                id,
+                LocalWaveWidgets.buildViews(
+                    context, kind, appWidgetManager.getAppWidgetOptions(id)
+                )
+            )
         }
+    }
+
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle
+    ) {
+        // Resized or moved to a different grid: re-pick the variant
+        // for the new bounds immediately.
+        appWidgetManager.updateAppWidget(
+            appWidgetId,
+            LocalWaveWidgets.buildViews(context, kind, newOptions)
+        )
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -473,12 +544,12 @@ abstract class BaseLocalWaveWidgetProvider(
 
 /** Large player card widget (about 4×2 cells). */
 class LocalWaveWidgetProvider :
-    BaseLocalWaveWidgetProvider(R.layout.widget_localwave)
+    BaseLocalWaveWidgetProvider(WidgetKind.LARGE)
 
 /** Compact player bar widget (about 4×1 cells). */
 class LocalWaveCompactWidgetProvider :
-    BaseLocalWaveWidgetProvider(R.layout.widget_localwave_compact)
+    BaseLocalWaveWidgetProvider(WidgetKind.COMPACT)
 
 /** Small widget (2×1 cells): art, title and controls in a row. */
 class LocalWaveTwoByOneWidgetProvider :
-    BaseLocalWaveWidgetProvider(R.layout.widget_localwave_2x1)
+    BaseLocalWaveWidgetProvider(WidgetKind.TWO_BY_ONE)

@@ -6,6 +6,10 @@ import com.localwave.player.util.looksLikePlaylistContent
 import com.localwave.player.util.PLAYLIST_IMPORT_MIME_TYPES
 import com.localwave.player.util.BACKUP_IMPORT_MIME_TYPES
 import com.localwave.player.util.widgetThemeWriteAccepted
+import com.localwave.player.util.WidgetKind
+import com.localwave.player.util.WidgetVariant
+import com.localwave.player.util.widgetBoundsDp
+import com.localwave.player.util.widgetPlan
 import com.localwave.player.util.replaceById
 import com.localwave.player.util.DatedSong
 import com.localwave.player.util.recentlyAddedIds
@@ -1338,5 +1342,64 @@ class UtilsTest {
             replaceById(listOf("a", "b", "c"), 2L, { it[0].code.toLong() - 96 }, "B"))
         assertTrue(PLAYLIST_IMPORT_MIME_TYPES.contains("audio/mpegurl"))
         assertEquals(listOf("application/json"), BACKUP_IMPORT_MIME_TYPES.toList())
+    }
+
+    @Test
+    fun widgetResponsiveVariants193() {
+        // Other-phone screenshot: large shuffle/repeat clipped,
+        // compact previous squeezed. Narrow bounds must hide the
+        // secondary controls and always fit prev/play/next.
+        val largeNarrow = widgetPlan(WidgetKind.LARGE, 260, 110)
+        assertEquals(WidgetVariant.LARGE_NARROW, largeNarrow.variant)
+        assertEquals(false, largeNarrow.showHeart)
+        assertEquals(false, largeNarrow.showShuffleRepeat)
+        assertTrue(largeNarrow.requiredWidthDp <= 260)
+        val largeMedium = widgetPlan(WidgetKind.LARGE, 320, 120)
+        assertEquals(WidgetVariant.LARGE_MEDIUM, largeMedium.variant)
+        assertTrue(largeMedium.showHeart)
+        assertEquals(false, largeMedium.showShuffleRepeat)
+        assertTrue(largeMedium.requiredWidthDp <= 320)
+        val largeFull = widgetPlan(WidgetKind.LARGE, 380, 140)
+        assertEquals(WidgetVariant.LARGE_FULL, largeFull.variant)
+        assertTrue(largeFull.showHeart && largeFull.showShuffleRepeat)
+        assertTrue(largeFull.requiredWidthDp <= 380)
+        // Wide but short large widget still drops to narrow.
+        assertEquals(
+            WidgetVariant.LARGE_NARROW,
+            widgetPlan(WidgetKind.LARGE, 380, 80).variant
+        )
+        // Unknown bounds (launcher reports none) never clip.
+        assertEquals(
+            WidgetVariant.LARGE_NARROW,
+            widgetPlan(WidgetKind.LARGE, 0, 0).variant
+        )
+        assertEquals(
+            WidgetVariant.COMPACT_NARROW,
+            widgetPlan(WidgetKind.COMPACT, 0, 0).variant
+        )
+        val compactNarrow = widgetPlan(WidgetKind.COMPACT, 240, 60)
+        assertEquals(WidgetVariant.COMPACT_NARROW, compactNarrow.variant)
+        assertEquals(false, compactNarrow.showHeart)
+        assertTrue(compactNarrow.requiredWidthDp <= 240)
+        val compactMedium = widgetPlan(WidgetKind.COMPACT, 300, 60)
+        assertEquals(WidgetVariant.COMPACT_MEDIUM, compactMedium.variant)
+        assertEquals(false, compactMedium.showHeart)
+        assertTrue(compactMedium.requiredWidthDp <= 300)
+        val compactFull = widgetPlan(WidgetKind.COMPACT, 360, 60)
+        assertEquals(WidgetVariant.COMPACT_FULL, compactFull.variant)
+        assertTrue(compactFull.showHeart)
+        assertTrue(compactFull.requiredWidthDp <= 360)
+        // Every variant fits at the smallest width that selects it.
+        for (w in listOf(216, 260, 290, 320, 349, 350, 400)) {
+            assertTrue(widgetPlan(WidgetKind.LARGE, w, 140)
+                .requiredWidthDp <= w)
+        }
+        for (w in listOf(184, 240, 265, 300, 329, 330, 400)) {
+            assertTrue(widgetPlan(WidgetKind.COMPACT, w, 60)
+                .requiredWidthDp <= w)
+        }
+        // Bounds orientation mapping.
+        assertEquals(300 to 120, widgetBoundsDp(300, 500, 60, 120, false))
+        assertEquals(500 to 60, widgetBoundsDp(300, 500, 60, 120, true))
     }
 }

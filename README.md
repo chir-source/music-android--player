@@ -3,7 +3,7 @@
 A full-featured, completely offline music player for the audio files already
 stored on your phone. No account, no streaming, no internet permission.
 
-**Package:** `com.localwave.player` · **Version:** 1.9.2 (build 38) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
+**Package:** `com.localwave.player` · **Version:** 1.9.3 (build 39) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
 
 ## Screenshots
 
@@ -72,9 +72,11 @@ stored on your phone. No account, no streaming, no internet permission.
 - Deleting a song from the device removes it from every list at once
 - **Double-tap seek** like YouTube: double-tap the left side of the artwork
   to go back, the right side to jump forward (Off/5/10/15/30 seconds, in Settings)
-- **Home-screen widgets**: large, compact and 2×1 sizes with a transparent
-  black background, artwork, song title/artist and playback controls
-  (the large widget also has favourite, shuffle and repeat); widget
+- **Home-screen widgets**: large, compact and 2×1 sizes with a colourful
+  semi-transparent background, artwork, song title/artist and playback
+  controls (the large widget also has favourite, shuffle and repeat
+  when it is wide enough); widgets adapt to the size each launcher
+  gives them, so controls never clip on narrower grids, and widget
   icons follow the player theme / Dynamic cover colour
 - **Shuffle, repeat off / all / one**, next / previous (restart-track behaviour)
 - **Play queue**: "Playing from" shows where the queue came from
@@ -214,6 +216,16 @@ text. The libraries it is built with (AndroidX, Media3, Kotlin,
 kotlinx.coroutines and Guava) are used under the Apache License,
 Version 2.0; their full licence text is in the app under
 Settings → About → Open-source licenses.
+
+### New in 1.9.3
+- Widgets fit narrower launchers: each placed widget now picks a
+  layout variant from the size its launcher reports. On a narrow
+  grid the large widget hides shuffle/repeat (and the heart when
+  very narrow) instead of clipping them at the edges, and the
+  compact widget hides the heart so previous/play/next are never
+  squeezed or obscured. Wide widgets keep every control. If an
+  already-placed widget still looks clipped after updating, remove
+  and re-add it once so the launcher picks up the new layout.
 
 ### New in 1.9.2
 - Most played no longer stays empty while Recently played fills:
