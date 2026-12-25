@@ -131,7 +131,12 @@ import com.localwave.player.util.dynamicGradientStops
 import com.localwave.player.util.formatDuration
 import com.localwave.player.util.formatSize
 import com.localwave.player.util.parseLrc
+import com.localwave.player.util.originalArtBoxFractions
+import com.localwave.player.util.resumeStartPosition
 import com.localwave.player.util.resumablePosition
+import com.localwave.player.util.seekFeedbackTotalSec
+import com.localwave.player.util.volumeFraction
+import com.localwave.player.util.volumeStep
 import com.localwave.player.util.seekTarget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -167,6 +172,53 @@ class UtilsTest {
         assertNull(resumablePosition(3_000, 180_000))              // barely started
         assertNull(resumablePosition(175_000, 180_000))            // effectively finished
         assertEquals(60_000L, resumablePosition(60_000, 0))        // unknown duration
+    }
+
+    @Test
+    fun resumeStartsTwentySecondsEarlyWithoutDrift() {
+        assertEquals(40_000L, resumeStartPosition(60_000, 180_000))
+        assertEquals(0L, resumeStartPosition(15_000, 180_000))
+        assertEquals(0L, resumeStartPosition(3_000, 180_000))
+        assertEquals(0L, resumeStartPosition(175_000, 180_000))
+        // Stored position stays true: resumable unchanged, so a save
+        // after resume cannot drift another 20s earlier.
+        assertEquals(60_000L, resumablePosition(60_000, 180_000))
+    }
+
+    @Test
+    fun doubleTapSeekTotalAccumulatesAndNets() {
+        var total = 0
+        repeat(3) { total = seekFeedbackTotalSec(total, 10) }
+        assertEquals(30, total)
+        assertEquals(20, seekFeedbackTotalSec(total, -10))
+        assertEquals(-20, seekFeedbackTotalSec(0, -20))
+    }
+
+    @Test
+    fun widgetHoursFormat() {
+        assertEquals("1:05:20", formatDuration(3_920_000))
+        assertEquals("3:07", formatDuration(187_000))
+    }
+
+    @Test
+    fun volumeMappingBothWays() {
+        assertEquals(0.5f, volumeFraction(8, 16), 0.001f)
+        assertEquals(1f, volumeFraction(99, 16), 0.001f)
+        assertEquals(8, volumeStep(0.5f, 16))
+        assertEquals(9, volumeStep(0.56f, 16)) // rounds, not truncates
+        assertEquals(0, volumeStep(-1f, 16))
+        assertEquals(16, volumeStep(2f, 16))
+    }
+
+    @Test
+    fun originalArtFit() {
+        assertEquals(1f to 1f, originalArtBoxFractions(500, 500))
+        assertEquals(1f to 0.5f, originalArtBoxFractions(1000, 500))
+        assertEquals(0.5f to 1f, originalArtBoxFractions(500, 1000))
+        // Extreme ratios clamped to 2:1 / 1:2 box.
+        assertEquals(1f to 0.5f, originalArtBoxFractions(4000, 500))
+        assertEquals(0.5f to 1f, originalArtBoxFractions(500, 4000))
+        assertEquals(1f to 1f, originalArtBoxFractions(0, 0))
     }
 
     @Test

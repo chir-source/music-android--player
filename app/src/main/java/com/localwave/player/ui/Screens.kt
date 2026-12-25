@@ -3398,7 +3398,9 @@ fun SettingsScreen(
             Text("Player artwork shape", style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold)
             Text(
-                "Shape of the album cover on the player screen and mini player.",
+                "Shape of the album cover on the player screen and mini player. " +
+                    "Original fits the whole cover at its own size in the " +
+                    "player with no crop; mini player and lists stay square.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -3414,11 +3416,20 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     Box(
-                        Modifier.size(28.dp).background(
-                            MaterialTheme.colorScheme.primaryContainer,
-                            if (shape == com.localwave.player.data.ArtShape.ROUND)
-                                CircleShape else RoundedCornerShape(6.dp)
-                        )
+                        Modifier
+                            .size(
+                                if (shape == com.localwave.player.data
+                                        .ArtShape.ORIGINAL
+                                ) 36.dp else 28.dp,
+                                if (shape == com.localwave.player.data
+                                        .ArtShape.ORIGINAL
+                                ) 24.dp else 28.dp
+                            )
+                            .background(
+                                MaterialTheme.colorScheme.primaryContainer,
+                                if (shape == com.localwave.player.data.ArtShape.ROUND)
+                                    CircleShape else RoundedCornerShape(6.dp)
+                            )
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(shape.label)

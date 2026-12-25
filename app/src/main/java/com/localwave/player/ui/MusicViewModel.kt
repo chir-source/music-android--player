@@ -23,7 +23,7 @@ import com.localwave.player.util.PlayStatInput
 import com.localwave.player.util.duplicateGroups
 import com.localwave.player.util.mostPlayedIds
 import com.localwave.player.util.recentlyPlayedIds
-import com.localwave.player.util.resumablePosition
+import com.localwave.player.util.resumeStartPosition
 import com.localwave.player.util.BulkPlaylistAdd
 import com.localwave.player.util.planBulkPlaylistAdd
 import com.localwave.player.util.withoutSong
@@ -402,7 +402,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             (forceResume || _resumePosition.value)
         ) {
             val saved = positionsFlow.value.firstOrNull { it.songId == target.id }
-            saved?.let { resumablePosition(it.positionMs, it.durationMs) } ?: 0L
+            saved?.let { resumeStartPosition(it.positionMs, it.durationMs) } ?: 0L
         } else 0L
         player.playSongs(list, index, shuffle, startPositionMs = startPosition, source = source)
     }

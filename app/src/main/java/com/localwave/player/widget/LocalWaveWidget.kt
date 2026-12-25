@@ -376,10 +376,10 @@ object LocalWaveWidgets {
         return views
     }
 
-    private fun formatMs(ms: Long): String {
-        val totalSec = (ms / 1000L).coerceAtLeast(0L)
-        return "%d:%02d".format(totalSec / 60, totalSec % 60)
-    }
+    // Same hours format as the main app (1.9.4): a 65-minute song
+    // shows 1:05:20, not 65:20.
+    private fun formatMs(ms: Long): String =
+        com.localwave.player.util.formatDuration(ms)
 
     private fun actionIntent(context: Context, action: String, requestCode: Int): PendingIntent {
         val intent = Intent(context, LocalWaveWidgetProvider::class.java).apply {

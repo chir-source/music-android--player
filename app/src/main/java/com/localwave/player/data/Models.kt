@@ -102,10 +102,13 @@ enum class ThemeMode(val label: String) {
     DARK("Dark")
 }
 
-/** Album-art shape in the player: rounded square (default) or round. */
+/** Album-art shape in the player. ORIGINAL (1.9.4) fits the whole
+ * cover at its own aspect ratio in the full player, no crop; the
+ * mini player and lists stay square so rows stay uniform. */
 enum class ArtShape(val label: String) {
     SQUARE("Square"),
-    ROUND("Round")
+    ROUND("Round"),
+    ORIGINAL("Original")
 }
 
 /** Accent colour themes; DYNAMIC follows the current song's cover (1.8.0). */

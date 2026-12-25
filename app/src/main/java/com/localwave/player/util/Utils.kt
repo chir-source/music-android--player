@@ -98,6 +98,44 @@ fun resumablePosition(positionMs: Long, durationMs: Long): Long? =
     }
 
 /**
+ * Playback-start position for a resumed song (1.9.4): 20 seconds
+ * before where it was paused, clamped at the beginning, so the
+ * listener re-hears the lead-in. Applied ONLY when playback starts;
+ * the stored position stays true (savePlaybackPosition stores
+ * [resumablePosition] unchanged), otherwise every save would drift
+ * the resume point another 20 seconds earlier.
+ */
+fun resumeStartPosition(positionMs: Long, durationMs: Long): Long =
+    (resumablePosition(positionMs, durationMs)?.minus(20_000L) ?: 0L)
+        .coerceAtLeast(0L)
+
+/** Running double-tap seek total shown in the bubble (1.9.4). */
+fun seekFeedbackTotalSec(currentTotalSec: Int, deltaSec: Int): Int =
+    currentTotalSec + deltaSec
+
+/** System volume step -> slider fraction (1.9.4). */
+fun volumeFraction(step: Int, maxStep: Int): Float =
+    if (maxStep <= 0) 0f else step.coerceIn(0, maxStep).toFloat() / maxStep
+
+/** Slider fraction -> nearest system volume step (1.9.4). */
+fun volumeStep(fraction: Float, maxStep: Int): Int =
+    if (maxStep <= 0) 0
+    else kotlin.math.round(fraction.coerceIn(0f, 1f) * maxStep).toInt()
+        .coerceIn(0, maxStep)
+
+/**
+ * Box fractions (width, height) fitting a cover of [bitmapWidth] x
+ * [bitmapHeight] whole inside a square player slot at its own aspect
+ * ratio, no crop (1.9.4 Original). Extreme ratios are clamped to
+ * 1:2..2:1 for the box; the image itself is fit inside, never cut.
+ */
+fun originalArtBoxFractions(bitmapWidth: Int, bitmapHeight: Int): Pair<Float, Float> {
+    if (bitmapWidth <= 0 || bitmapHeight <= 0) return 1f to 1f
+    val ratio = (bitmapWidth.toFloat() / bitmapHeight).coerceIn(0.5f, 2f)
+    return if (ratio >= 1f) 1f to (1f / ratio) else ratio to 1f
+}
+
+/**
  * Which colour the dynamic player background should target.
  *
  * Once a cover colour has been extracted it must stick for the whole

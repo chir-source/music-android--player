@@ -342,10 +342,14 @@ fun NowPlayingScreen(
     // when seekForward is cleared to null.
     var lastSeekForward by remember { mutableStateOf(true) }
     var seekTapCount by remember { mutableIntStateOf(0) }
+    // Running signed total for the bubble (1.9.4): 3 taps of +10s
+    // show +30s; opposite tap nets off; resets when bubble fades.
+    var seekTotalSec by remember { mutableIntStateOf(0) }
     LaunchedEffect(seekTapCount) {
         if (seekTapCount > 0) {
             delay(650)
             seekForward = null
+            seekTotalSec = 0
         }
     }
 
@@ -700,6 +704,13 @@ fun NowPlayingScreen(
                                         )
                                         lastSeekForward = forward
                                         seekForward = forward
+                                        seekTotalSec =
+                                            com.localwave.player.util
+                                                .seekFeedbackTotalSec(
+                                                    seekTotalSec,
+                                                    (if (forward) 1 else -1) *
+                                                        doubleTapSeekSec
+                                                )
                                         seekTapCount++
                                     }
                                 )
@@ -950,7 +961,10 @@ fun NowPlayingScreen(
                                         size = coverDp - 4.dp,
                                         round = artShape ==
                                             com.localwave.player.data
-                                                .ArtShape.ROUND
+                                                .ArtShape.ROUND,
+                                        original = artShape ==
+                                            com.localwave.player.data
+                                                .ArtShape.ORIGINAL
                                     )
                                 }
                             }
@@ -985,8 +999,8 @@ fun NowPlayingScreen(
                                 modifier = Modifier.size(34.dp)
                             )
                             Text(
-                                (if (lastSeekForward) "+" else "-") +
-                                    doubleTapSeekSec + "s",
+                                (if (seekTotalSec >= 0) "+" else "") +
+                                    seekTotalSec + "s",
                                 color = Color.White,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold
@@ -1308,7 +1322,25 @@ private fun VolumeRow() {
     val audio = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val max = remember { audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
     var volume by remember {
-        mutableFloatStateOf(audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max)
+        mutableFloatStateOf(
+            com.localwave.player.util.volumeFraction(
+                audio.getStreamVolume(AudioManager.STREAM_MUSIC), max
+            )
+        )
+    }
+    var dragging by remember { mutableStateOf(false) }
+    // Follow hardware volume buttons while player is open (1.9.4):
+    // re-read system volume; never fight the finger while dragging.
+    LaunchedEffect(Unit) {
+        while (true) {
+            if (!dragging) {
+                val system = com.localwave.player.util.volumeFraction(
+                    audio.getStreamVolume(AudioManager.STREAM_MUSIC), max
+                )
+                if (system != volume) volume = system
+            }
+            delay(250)
+        }
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null,
@@ -1316,11 +1348,18 @@ private fun VolumeRow() {
         ThinSlider(
             value = volume,
             onValueChange = {
+                dragging = true
                 volume = it
                 audio.setStreamVolume(
                     AudioManager.STREAM_MUSIC,
-                    (it * max).toInt().coerceIn(0, max),
+                    com.localwave.player.util.volumeStep(it, max),
                     0
+                )
+            },
+            onValueChangeFinished = {
+                dragging = false
+                volume = com.localwave.player.util.volumeFraction(
+                    audio.getStreamVolume(AudioManager.STREAM_MUSIC), max
                 )
             },
             modifier = Modifier.weight(1f)
@@ -1502,14 +1541,25 @@ private fun LyricsContent(song: Song?, positionMs: Long, onSeek: (Long) -> Unit 
 private fun PagerArtwork(
     artwork: com.localwave.player.data.ArtworkSource?,
     size: Dp,
-    round: Boolean
+    round: Boolean,
+    original: Boolean = false
 ) {
     val shape = if (round) CircleShape else RoundedCornerShape(32.dp)
     val placeholder = dynamicContainerColor(
         MaterialTheme.colorScheme.surfaceVariant, 0.35f
     )
+    val load = rememberSongArtKeyed(artwork, artTargetPx(size))
+    val bitmap = load.bitmap
+        ?.takeIf { load.key == artwork?.identityKey }
+    // Original (1.9.4): whole cover at its own aspect ratio inside
+    // the same square slot, no crop. Slot/pager pitch unchanged.
+    val (wFrac, hFrac) = if (original && bitmap != null) {
+        com.localwave.player.util.originalArtBoxFractions(
+            bitmap.width, bitmap.height
+        )
+    } else 1f to 1f
     Box(
-        Modifier.size(size)
+        Modifier.size(size * wFrac, size * hFrac)
             .graphicsLayer {
                 this.shape = shape
                 clip = true
@@ -1525,14 +1575,12 @@ private fun PagerArtwork(
                 .copy(alpha = 0.55f),
             modifier = Modifier.size(size * 0.45f)
         )
-        val load = rememberSongArtKeyed(artwork, artTargetPx(size))
-        val bitmap = load.bitmap
-            ?.takeIf { load.key == artwork?.identityKey }
         if (bitmap != null) {
             Image(
                 bitmap = bitmap.asImageBitmap(),
                 contentDescription = null,
-                contentScale = ContentScale.Crop,
+                contentScale = if (original) ContentScale.Fit
+                    else ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
         }

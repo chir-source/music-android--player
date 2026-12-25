@@ -126,9 +126,15 @@ class PlayerService : MediaSessionService() {
                     .get(this@PlayerService).musicDao()
                     .observePlaybackPositions().value
                     .firstOrNull { it.songId == songId } ?: return
-                val target = com.localwave.player.util.resumablePosition(
+                // 1.9.4: start 20s before the paused position,
+                // same as tapping the song; stored position true.
+                if (com.localwave.player.util.resumablePosition(
+                        saved.positionMs, saved.durationMs
+                    ) == null
+                ) return
+                val target = com.localwave.player.util.resumeStartPosition(
                     saved.positionMs, saved.durationMs
-                ) ?: return
+                )
                 if (target > 0 && player.currentPosition < target - 2_000) {
                     player.seekTo(target)
                 }
