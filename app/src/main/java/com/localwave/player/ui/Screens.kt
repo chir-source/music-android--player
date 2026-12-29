@@ -12,6 +12,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.produceState
@@ -1722,18 +1727,30 @@ fun PlaylistsScreen(
                             }
                         }
                     }
+                    val lift by animateFloatAsState(
+                        if (isDragging) 1f else 0f,
+                        spring(stiffness = Spring.StiffnessMedium),
+                        label = "playlistLift"
+                    )
                     Card(
                         modifier = Modifier.fillMaxWidth()
                             .then(
-                                if (isDragging) {
+                                if (isDragging || lift > 0.01f) {
                                     Modifier.zIndex(1f)
                                         .graphicsLayer {
                                             translationX = dragOffsetX
                                             translationY = dragOffsetY
-                                            shadowElevation = 12f
+                                            val scale = 1f + 0.03f * lift
+                                            scaleX = scale; scaleY = scale
+                                            shadowElevation = 12f * lift
                                         }
                                 } else {
-                                    Modifier.animateItem()
+                                    Modifier.animateItem(
+                                        placementSpec = spring(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMediumLow
+                                        )
+                                    )
                                 }
                             )
                             .pointerInput(key, columns) {
@@ -1790,17 +1807,20 @@ fun PlaylistsScreen(
                                         val finalOrder =
                                             orderState.toList()
                                         dragScope.launch {
-                                            animate(
-                                                initialValue =
-                                                    dragOffsetY,
-                                                targetValue = 0f,
-                                                animationSpec = tween(
-                                                    150,
-                                                    easing =
-                                                        FastOutSlowInEasing
-                                                )
-                                            ) { value, _ ->
-                                                dragOffsetY = value
+                                            // 1.9.5: settle BOTH axes
+                                            // together (X used to snap).
+                                            coroutineScope {
+                                                val settleX = async {
+                                                    animate(initialValue = dragOffsetX, targetValue = 0f, animationSpec =
+                                                        spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+                                                    ) { v, _ -> dragOffsetX = v }
+                                                }
+                                                val settleY = async {
+                                                    animate(initialValue = dragOffsetY, targetValue = 0f, animationSpec =
+                                                        spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+                                                    ) { v, _ -> dragOffsetY = v }
+                                                }
+                                                settleX.await(); settleY.await()
                                             }
                                             if (finalOrder !=
                                                 startOrder

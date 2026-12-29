@@ -23,6 +23,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1767,6 +1770,7 @@ private fun LocalWaveAppContent(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
                 playlists.forEach { playlist: PlaylistUi ->
                     ListItem(
                         headlineContent = { Text(playlist.name) },
@@ -1782,6 +1786,7 @@ private fun LocalWaveAppContent(
                                 addToPlaylistSong = null
                             }
                     )
+                }
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
                     Button(
@@ -1873,6 +1878,7 @@ private fun LocalWaveAppContent(
                 }
                 // User playlists only: Liked songs and the smart
                 // lists (Most/Recently played) are never targets.
+                Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
                 playlists.forEach { playlist: PlaylistUi ->
                     ListItem(
                         headlineContent = { Text(playlist.name) },
@@ -1897,6 +1903,7 @@ private fun LocalWaveAppContent(
                                 }
                             }
                     )
+                }
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
                     Button(

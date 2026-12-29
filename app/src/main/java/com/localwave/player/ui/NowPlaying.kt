@@ -129,6 +129,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -206,29 +207,6 @@ fun MiniPlayer(
         shadowElevation = 8.dp,
         color = dynamicContainerColor(MaterialTheme.colorScheme.surface, 0.45f),
         modifier = Modifier.fillMaxWidth()
-            .clickable { currentOnOpen() }
-            // Swipe up on the mini player also expands it (tap still
-            // works: a drag consumes the moves, cancelling the click).
-            .pointerInput(Unit) {
-                val thresholdPx = with(miniDensity) { 36.dp.toPx() }
-                var totalDy = 0f
-                val tracker = VelocityTracker()
-                detectVerticalDragGestures(
-                    onDragStart = { totalDy = 0f; tracker.resetTracking() },
-                    onVerticalDrag = { change, dragAmount ->
-                        change.consume()
-                        totalDy += dragAmount
-                        tracker.addPosition(change.uptimeMillis, change.position)
-                    },
-                    onDragEnd = {
-                        val velocityY = tracker.calculateVelocity().y
-                        if (miniSwipeUpOpens(totalDy, velocityY, thresholdPx)) {
-                            currentOnOpen()
-                        }
-                    },
-                    onDragCancel = { totalDy = 0f }
-                )
-            }
     ) {
         Column {
             val progress = if (state.durationMs > 0) {
@@ -261,6 +239,40 @@ fun MiniPlayer(
                     },
                     label = "miniPlayerSong",
                     modifier = Modifier.weight(1f)
+                        // 1.9.5: ONE gesture decides tap vs swipe-up.
+                        // Clickable + vertical-drag detectors competed
+                        // and taps were lost on some phones.
+                        .pointerInput(Unit) {
+                            val slop = viewConfiguration.touchSlop
+                            val thresholdPx = with(miniDensity) { 36.dp.toPx() }
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val down = awaitPointerEvent().changes
+                                        .firstOrNull { it.changedToDown() } ?: continue
+                                    val tracker = VelocityTracker()
+                                    tracker.addPosition(down.uptimeMillis, down.position)
+                                    var total = androidx.compose.ui.geometry.Offset.Zero
+                                    var up = false
+                                    while (!up) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes
+                                            .firstOrNull { it.id == down.id } ?: break
+                                        tracker.addPosition(change.uptimeMillis, change.position)
+                                        total = change.position - down.position
+                                        if (kotlin.math.abs(total.x) > slop ||
+                                            kotlin.math.abs(total.y) > slop) change.consume()
+                                        if (!change.pressed) {
+                                            up = true
+                                            if (
+                                                com.localwave.player.util.miniReleaseOpens(
+                                                    total.x, total.y,
+                                                    tracker.calculateVelocity().y,
+                                                    slop, thresholdPx)) currentOnOpen()
+                                        }
+                                    }
+                                }
+                            }
+                        }
                 ) { slide ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         AlbumArt(

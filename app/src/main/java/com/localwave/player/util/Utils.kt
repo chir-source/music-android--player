@@ -305,16 +305,18 @@ const val BACKGROUND_TRANSITION_MS = 1000
 fun vividArtStop(art: Int, darkBackground: Boolean, stop: Int): Int {
     val (hue, saturation, _) = hslOf(art)
     return if (darkBackground) {
-        val s = maxOf(saturation, 0.75f)
+        // 1.9.5 YouTube-Music style: dark, MUTED cover colour,
+        // clearly tinted at top, near-black at bottom (white text).
+        val s = saturation.coerceIn(0.18f, 0.45f)
         var lightness = when (stop) {
-            0 -> 0.34f
-            1 -> 0.20f
-            else -> 0.09f
+            0 -> 0.17f
+            1 -> 0.09f
+            else -> 0.04f
         }
         val maxLuminance = when (stop) {
-            0 -> 0.10
-            1 -> 0.045
-            else -> 0.02
+            0 -> 0.035
+            1 -> 0.018
+            else -> 0.008
         }
         var colour = argbOfHsl(hue, s, lightness)
         while (relativeLuminance(colour) > maxLuminance && lightness > 0.04f) {
@@ -323,11 +325,11 @@ fun vividArtStop(art: Int, darkBackground: Boolean, stop: Int): Int {
         }
         colour
     } else {
-        val s = maxOf(saturation, 0.70f)
+        val s = saturation.coerceIn(0.15f, 0.40f)
         var lightness = when (stop) {
-            0 -> 0.68f
-            1 -> 0.84f
-            else -> 0.94f
+            0 -> 0.78f
+            1 -> 0.88f
+            else -> 0.95f
         }
         val minLuminance = when (stop) {
             0 -> 0.38
@@ -407,6 +409,12 @@ fun pullTravelFraction(pullPx: Float, screenHeightPx: Float): Float =
 fun miniSwipeUpOpens(totalDyPx: Float, velocityYPxPerSec: Float, thresholdPx: Float): Boolean =
     totalDyPx <= -thresholdPx ||
         (totalDyPx <= -thresholdPx * 0.3f && velocityYPxPerSec <= -700f)
+
+/** Mini-player release (1.9.5): a small movement is a tap and opens;
+ *  an upward swipe opens too. One decision, no competing detectors. */
+fun miniReleaseOpens(totalDxPx: Float, totalDyPx: Float, velocityYPxPerSec: Float, slopPx: Float, swipeThresholdPx: Float): Boolean =
+    (kotlin.math.abs(totalDxPx) <= slopPx && kotlin.math.abs(totalDyPx) <= slopPx) ||
+        miniSwipeUpOpens(totalDyPx, velocityYPxPerSec, swipeThresholdPx)
 
 /** Where a song's cover should come from, in priority order. */
 enum class ArtworkSourceKind { EMBEDDED, ALBUM, NONE }

@@ -103,6 +103,7 @@ import com.localwave.player.util.GestureAxis
 import com.localwave.player.util.SwipeArtAction
 import com.localwave.player.util.gestureAxis
 import com.localwave.player.util.miniSwipeUpOpens
+import com.localwave.player.util.miniReleaseOpens
 import com.localwave.player.util.pullTravelFraction
 import com.localwave.player.util.shouldMinimisePull
 import com.localwave.player.util.swipeArtAction
@@ -276,13 +277,12 @@ class UtilsTest {
         // Clearly red: red channel dominates, and far from near-black.
         val topRed = (dark[0] ushr 16) and 0xFF
         val topGreen = (dark[0] ushr 8) and 0xFF
-        assertTrue("dark top stop should be clearly red", topRed > 110 && topRed > topGreen * 3)
+        assertTrue("dark muted top tinted red, darker bottom", topRed > topGreen && topRed < 110 && ((dark[2] ushr 16) and 0xFF) < topRed)
         // Light appearance: bright saturated pink/red, not pale mauve.
         val light = dynamicGradientStops(lightBase, art, darkBackground = false)
         val lightRed = (light[0] ushr 16) and 0xFF
         val lightGreen = (light[0] ushr 8) and 0xFF
-        assertTrue("light top stop should be clearly coloured",
-            lightRed > 210 && lightRed - lightGreen > 50)
+        assertTrue("light top muted tint", lightRed > 210 && lightRed > lightGreen)
         // Half strength fades halfway toward the theme base (no-art fade).
         assertEquals(blendArgb(darkBase, vividArtStop(art, true, 0), 0.5f),
             dynamicGradientStops(darkBase, art, true, strength = 0.5f)[0])
@@ -707,6 +707,11 @@ class UtilsTest {
         assertFalse(miniSwipeUpOpens(-15f, -200f, threshold))
         assertFalse(miniSwipeUpOpens(50f, -2000f, threshold))
         assertFalse(miniSwipeUpOpens(0f, 0f, threshold))
+        // 1.9.5 tap opens, swipe up opens, sideways/down do not.
+        assertTrue(miniReleaseOpens(2f, -3f, 0f, 18f, threshold))
+        assertTrue(miniReleaseOpens(0f, -80f, 0f, 18f, threshold))
+        assertFalse(miniReleaseOpens(80f, 0f, 0f, 18f, threshold))
+        assertFalse(miniReleaseOpens(0f, 80f, 0f, 18f, threshold))
         // Sheet follows the finger: half the full travel = 0.5.
         assertEquals(0f, pullTravelFraction(0f, 2000f), 0.001f)
         assertEquals(0.5f, pullTravelFraction(940f, 2000f), 0.001f)
@@ -988,8 +993,9 @@ class UtilsTest {
         // gets saturation boosted to at least 0.75 (dark) /
         // 0.70 (light), never capped at 1.6.3's 0.60/0.50.
         val muted = 0xFF808080.toInt()
-        assertTrue(hslOf(vividArtStop(muted, true, 0))[1] >= 0.74f)
-        assertTrue(hslOf(vividArtStop(muted, false, 0))[1] >= 0.69f)
+        // 1.9.5 muted: saturation capped, lightness dark top->bottom.
+        assertTrue(hslOf(vividArtStop(muted, true, 0))[1] <= 0.46f)
+        assertTrue(hslOf(vividArtStop(muted, true, 0))[2] > hslOf(vividArtStop(muted, true, 2))[2])
         // Queue sections: now playing pinned, next up after it,
         // played earlier before it.
         assertEquals(listOf(3, 4, 5), queueNextUpIndices(6, 2))
