@@ -716,17 +716,32 @@ fun artTransitionDirection(
  * animation or an over-long pull can never produce a wild transform.
  */
 
+/** At/above this progress the sheet is settled: no transform at all. */
+const val PLAYER_SETTLED_PROGRESS = 0.98f
+
 /** Fraction of the screen height the full player is shifted down. */
 fun playerTranslationFraction(progress: Float): Float =
-    (1f - progress.coerceIn(0f, 1f)) * 0.94f
+    if (progress >= PLAYER_SETTLED_PROGRESS) 0f
+    else (1f - progress.coerceIn(0f, 1f)) * 0.94f
 
 /** Full-player scale: slightly shrunk while it is still travelling. */
 fun playerScale(progress: Float): Float =
-    0.92f + 0.08f * progress.coerceIn(0f, 1f)
+    if (progress >= PLAYER_SETTLED_PROGRESS) 1f
+    else 0.92f + 0.08f * progress.coerceIn(0f, 1f)
 
-/** Full-player opacity: fades in over the first part of the travel. */
-fun playerAlpha(progress: Float): Float =
-    (progress.coerceIn(0f, 1f) / 0.55f).coerceIn(0f, 1f)
+/**
+ * Full-player opacity. 1.9.6: once the sheet exists it is never
+ * near-transparent. On Sathi's other phone the open animation could
+ * leave progress low while the screen was composed and tappable:
+ * pause/next/lyrics worked "by imagination" on an invisible player.
+ * A visible travelling sheet plus the root watchdog (snap to fully
+ * open) makes that state impossible to sit in.
+ */
+fun playerAlpha(progress: Float): Float = when {
+    progress <= 0f -> 0f
+    progress >= PLAYER_SETTLED_PROGRESS -> 1f
+    else -> (0.55f + progress.coerceIn(0f, 1f) * 0.45f).coerceIn(0f, 1f)
+}
 
 /** Mini player / bars opacity: the mirror of the player opening. */
 fun miniPlayerAlpha(progress: Float): Float =
@@ -742,7 +757,8 @@ fun artScaleForExpand(progress: Float): Float =
 
 /** Top corner radius (dp) of the player sheet while it travels. */
 fun playerCornerDp(progress: Float): Float =
-    (1f - progress.coerceIn(0f, 1f)) * 28f
+    if (progress >= PLAYER_SETTLED_PROGRESS) 0f
+    else (1f - progress.coerceIn(0f, 1f)) * 28f
 
 // ---------------------------------------------------------------------------
 // 1.6.0 feature logic. Pure functions, unit-tested on the JVM.

@@ -157,6 +157,13 @@ import com.localwave.player.data.Artist
 import com.localwave.player.data.Folder
 import com.localwave.player.data.Song
 import com.localwave.player.data.SortOrder
+import com.localwave.player.data.sortedFolders
+import com.localwave.player.data.sortedArtists
+import com.localwave.player.data.sortedAlbums
+import com.localwave.player.data.PlaylistSortOrder
+import com.localwave.player.data.FolderSortOrder
+import com.localwave.player.data.ArtistSortOrder
+import com.localwave.player.data.AlbumSortOrder
 import com.localwave.player.data.ThemeMode
 import com.localwave.player.data.sortedBy
 import com.localwave.player.util.M3uLibrarySong
@@ -753,6 +760,33 @@ fun HomeScreen(
 // ---------------------------------------------------------------------------
 
 @Composable
+private fun <T> SortMenu(
+    options: List<T>, selected: T, label: (T) -> String,
+    contentDescription: String, onSelect: (T) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }) {
+            Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = contentDescription)
+        }
+        DropdownMenu(
+            expanded = expanded, onDismissRequest = { expanded = false },
+            containerColor = dynamicContainerColor(MaterialTheme.colorScheme.surfaceContainer)
+        ) {
+            Text("Sort by", style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+            options.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(label(option)) },
+                    leadingIcon = { if (option == selected) Icon(Icons.Filled.Check, null) },
+                    onClick = { onSelect(option); expanded = false }
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun SongsScreen(
     songs: List<Song>,
     sortOrder: SortOrder,
@@ -788,6 +822,8 @@ fun SongsScreen(
                                     MaterialTheme.colorScheme.surfaceContainer
                                 )
                             ) {
+                        Text("Sort by", style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                         SortOrder.entries.forEach { order ->
                             DropdownMenuItem(
                                 text = { Text(order.label) },
@@ -901,6 +937,8 @@ fun AlbumsScreen(
     // True grid by default (1.6.8): fixed 2 columns portrait,
     // 3 on wide/landscape, square thumbnails; toggle for list.
     var gridView by rememberSaveable { mutableStateOf(true) }
+    var sortOrder by rememberSaveable { mutableStateOf(AlbumSortOrder.NAME) }
+    val sortedAlbums = remember(albums, sortOrder) { albums.sortedAlbums(sortOrder) }
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
@@ -910,12 +948,15 @@ fun AlbumsScreen(
             Text("${albums.size} albums",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold)
+            Row {
+            SortMenu(AlbumSortOrder.entries, sortOrder, { it.label }, "Sort albums") { sortOrder = it }
             IconButton(onClick = { gridView = !gridView }) {
                 Icon(
                     if (gridView) Icons.AutoMirrored.Filled.ViewList
                     else Icons.Filled.GridView,
                     contentDescription = if (gridView) "List view" else "Grid view"
                 )
+            }
             }
         }
         if (gridView) {
@@ -927,7 +968,7 @@ fun AlbumsScreen(
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(albums, key = { "${it.id}-${it.name}" }) { album ->
+                    items(sortedAlbums, key = { "${it.id}-${it.name}" }) { album ->
                         Column(Modifier.clickable { onOpen(album) }) {
                             Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
                                 AlbumArt(album.artwork, 400.dp, corner = 14.dp, fill = true)
@@ -954,7 +995,7 @@ fun AlbumsScreen(
             }
         } else {
             LazyColumn(Modifier.fillMaxSize()) {
-                items(albums, key = { "${it.id}-${it.name}" }) { album ->
+                items(sortedAlbums, key = { "${it.id}-${it.name}" }) { album ->
                     ListItem(
                         modifier = Modifier.clickable { onOpen(album) },
                         headlineContent = { Text(album.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -985,8 +1026,18 @@ fun ArtistsScreen(
         EmptyState("No artists", "Artists from your music files will appear here.")
         return
     }
+    var sortOrder by rememberSaveable { mutableStateOf(ArtistSortOrder.NAME) }
+    val sortedArtists = remember(artists, sortOrder) { artists.sortedArtists(sortOrder) }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("${artists.size} artists", style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold)
+            SortMenu(ArtistSortOrder.entries, sortOrder, { it.label }, "Sort artists") { sortOrder = it }
+        }
     LazyColumn(Modifier.fillMaxSize()) {
-        items(artists, key = { it.name }) { artist ->
+        items(sortedArtists, key = { it.name }) { artist ->
             ListItem(
                 modifier = Modifier.clickable { onOpen(artist) },
                 headlineContent = { Text(artist.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -1007,6 +1058,7 @@ fun ArtistsScreen(
             )
         }
     }
+    }
 }
 
 @Composable
@@ -1020,8 +1072,18 @@ fun FoldersScreen(
         EmptyState("No folders", "Folders containing music will appear here.")
         return
     }
+    var sortOrder by rememberSaveable { mutableStateOf(FolderSortOrder.NAME) }
+    val sortedFolders = remember(folders, sortOrder) { folders.sortedFolders(sortOrder) }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("${folders.size} folders", style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold)
+            SortMenu(FolderSortOrder.entries, sortOrder, { it.label }, "Sort folders") { sortOrder = it }
+        }
     LazyColumn(Modifier.fillMaxSize()) {
-        items(folders, key = { it.name }) { folder ->
+        items(sortedFolders, key = { it.name }) { folder ->
             ListItem(
                 modifier = Modifier.clickable { onOpen(folder) },
                 headlineContent = { Text(folder.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -1056,6 +1118,7 @@ fun FoldersScreen(
                 }
             )
         }
+    }
     }
 }
 
@@ -1514,6 +1577,7 @@ fun PlaylistsScreen(
     var showExportChooser by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<PlaylistUi?>(null) }
     var deleteTarget by remember { mutableStateOf<PlaylistUi?>(null) }
+    var playlistSort by rememberSaveable { mutableStateOf(PlaylistSortOrder.CUSTOM) }
 
     Column(Modifier.fillMaxSize()) {
         // Narrow header (1.6.8): New / Import / Export one compact
@@ -1548,6 +1612,9 @@ fun PlaylistsScreen(
                 Spacer(Modifier.width(3.dp))
                 Text("Export", maxLines = 1, style = MaterialTheme.typography.labelMedium)
             }
+            SortMenu(PlaylistSortOrder.entries, playlistSort, { it.label }, "Sort playlists") {
+                playlistSort = it
+            }
         }
         // Unified, reorderable list (1.6.6): Liked / Most played /
         // Recently played are no longer pinned above user
@@ -1557,7 +1624,9 @@ fun PlaylistsScreen(
         // the dragged row renders once, in place, opaque and
         // elevated, others slide aside (the proven queue model).
         Text(
-            "${playlists.size} playlists \u2022 Hold and drag to rearrange",
+            if (playlistSort == PlaylistSortOrder.CUSTOM)
+                "${playlists.size} playlists \u2022 Hold and drag to rearrange"
+            else "${playlists.size} playlists \u2022 Sorted by ${playlistSort.label.lowercase()}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(
@@ -1570,6 +1639,32 @@ fun PlaylistsScreen(
         )
         val orderState = remember(entryKeys) {
             mutableStateListOf<String>().apply { addAll(entryKeys) }
+        }
+        fun playlistEntryName(key: String): String = when (key) {
+            PLAYLIST_KEY_LIKED -> "Liked songs"
+            PLAYLIST_KEY_MOST -> "Most played"
+            PLAYLIST_KEY_RECENT -> "Recently played"
+            PLAYLIST_KEY_ADDED -> "Recently added"
+            else -> playlists.firstOrNull { it.id == userPlaylistIdFromKey(key) }?.name ?: ""
+        }
+        fun playlistEntrySongs(key: String): List<Song> = when (key) {
+            PLAYLIST_KEY_LIKED -> likedSongs
+            PLAYLIST_KEY_MOST -> mostPlayedSongs
+            PLAYLIST_KEY_RECENT -> recentlyPlayedSongs
+            PLAYLIST_KEY_ADDED -> recentlyAddedSongs
+            else -> playlists.firstOrNull { it.id == userPlaylistIdFromKey(key) }?.songs ?: emptyList()
+        }
+        val displayOrder = remember(orderState.toList(), playlistSort, playlists, likedSongs, mostPlayedSongs, recentlyPlayedSongs, recentlyAddedSongs) {
+            when (playlistSort) {
+                PlaylistSortOrder.CUSTOM -> orderState.toList()
+                PlaylistSortOrder.NAME -> orderState.sortedBy { playlistEntryName(it).lowercase() }
+                PlaylistSortOrder.SONGS -> orderState.sortedWith(
+                    compareByDescending<String> { playlistEntrySongs(it).size }
+                        .thenBy { playlistEntryName(it).lowercase() })
+                PlaylistSortOrder.DURATION -> orderState.sortedWith(
+                    compareByDescending<String> { playlistEntrySongs(it).sumOf { song -> song.durationMs } }
+                        .thenBy { playlistEntryName(it).lowercase() })
+            }
         }
         var draggingKey by remember { mutableStateOf<String?>(null) }
         var dragOffsetX by remember { mutableFloatStateOf(0f) }
@@ -1659,10 +1754,10 @@ fun PlaylistsScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(
-                    orderState,
+                    displayOrder,
                     key = { key -> "playlist-entry-$key" }
                 ) { key ->
-                    val pos = orderState.indexOf(key)
+                    val pos = displayOrder.indexOf(key)
                     val isDragging = draggingKey == key
                     val userId = userPlaylistIdFromKey(key)
                     val playlist = userId?.let { id ->
@@ -1760,7 +1855,8 @@ fun PlaylistsScreen(
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = { offset ->
                                         if (settling ||
-                                            draggingKey != null
+                                            draggingKey != null ||
+                                            playlistSort != PlaylistSortOrder.CUSTOM
                                         ) {
                                             ownsDrag = false
                                             return@detectDragGesturesAfterLongPress

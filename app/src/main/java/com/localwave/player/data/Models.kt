@@ -124,6 +124,40 @@ enum class AccentTheme(val label: String) {
     WHITE("White")
 }
 
+enum class AlbumSortOrder(val label: String) {
+    NAME("Album A–Z"), ARTIST("Artist A–Z"),
+    YEAR("Year (newest)"), SONGS("Most songs"),
+    RECENT("Recently added")
+}
+enum class ArtistSortOrder(val label: String) {
+    NAME("Artist A–Z"), SONGS("Most songs"), ALBUMS("Most albums")
+}
+enum class FolderSortOrder(val label: String) {
+    NAME("Folder A–Z"), SONGS("Most songs"), DURATION("Longest first")
+}
+enum class PlaylistSortOrder(val label: String) {
+    CUSTOM("Custom order"), NAME("Name A–Z"),
+    SONGS("Most songs"), DURATION("Longest first")
+}
+
+fun List<Album>.sortedAlbums(order: AlbumSortOrder): List<Album> = when (order) {
+    AlbumSortOrder.NAME -> sortedBy { it.name.lowercase() }
+    AlbumSortOrder.ARTIST -> sortedWith(compareBy({ it.artist.lowercase() }, { it.name.lowercase() }))
+    AlbumSortOrder.YEAR -> sortedWith(compareByDescending<Album> { it.songs.maxOfOrNull { s -> s.year } ?: 0 }.thenBy { it.name.lowercase() })
+    AlbumSortOrder.SONGS -> sortedWith(compareByDescending<Album> { it.songs.size }.thenBy { it.name.lowercase() })
+    AlbumSortOrder.RECENT -> sortedWith(compareByDescending<Album> { it.songs.maxOfOrNull { s -> s.dateAddedSec } ?: 0L }.thenBy { it.name.lowercase() })
+}
+fun List<Artist>.sortedArtists(order: ArtistSortOrder): List<Artist> = when (order) {
+    ArtistSortOrder.NAME -> sortedBy { it.name.lowercase() }
+    ArtistSortOrder.SONGS -> sortedWith(compareByDescending<Artist> { it.songs.size }.thenBy { it.name.lowercase() })
+    ArtistSortOrder.ALBUMS -> sortedWith(compareByDescending<Artist> { it.albumCount }.thenBy { it.name.lowercase() })
+}
+fun List<Folder>.sortedFolders(order: FolderSortOrder): List<Folder> = when (order) {
+    FolderSortOrder.NAME -> sortedBy { it.name.lowercase() }
+    FolderSortOrder.SONGS -> sortedWith(compareByDescending<Folder> { it.songs.size }.thenBy { it.name.lowercase() })
+    FolderSortOrder.DURATION -> sortedWith(compareByDescending<Folder> { it.songs.sumOf { s -> s.durationMs } }.thenBy { it.name.lowercase() })
+}
+
 fun List<Song>.sortedBy(order: SortOrder): List<Song> = when (order) {
     SortOrder.TITLE -> sortedBy { it.title.lowercase() }
     SortOrder.ARTIST -> sortedWith(compareBy({ it.artist.lowercase() }, { it.album.lowercase() }, { it.track }, { it.title.lowercase() }))

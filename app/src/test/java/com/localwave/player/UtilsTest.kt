@@ -647,6 +647,13 @@ class UtilsTest {
         close(0.92f, playerScale(0f))
         close(1f, playerScale(1f))
         close(0f, playerAlpha(0f))
+        // 1.9.6: composed sheet is never near-invisible, and the
+        // settled state has exactly no transform.
+        assertTrue(playerAlpha(0.01f) >= 0.55f)
+        close(0f, playerTranslationFraction(0.98f))
+        close(1f, playerScale(0.98f))
+        close(1f, playerAlpha(0.98f))
+        close(0f, playerCornerDp(0.98f))
         close(1f, playerAlpha(1f))
         close(1f, miniPlayerAlpha(0f))
         close(0f, miniPlayerAlpha(1f))

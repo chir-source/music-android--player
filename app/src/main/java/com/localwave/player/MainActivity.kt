@@ -169,6 +169,7 @@ import com.localwave.player.util.playerCornerDp
 import com.localwave.player.util.playerScale
 import com.localwave.player.util.playerTranslationFraction
 import com.localwave.player.util.tabPagerScrollEnabled
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -429,30 +430,64 @@ private fun LocalWaveAppContent(
     // screen is never recreated mid-gesture by recomposition (the
     // playback position tick recomposes this root twice a second).
     var playerJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    // Generation guards the watchdog below: only the latest
+    // open/close/pull may settle the sheet.
+    var playerGeneration by remember { mutableIntStateOf(0) }
     val openPlayer: () -> Unit = remember {
         {
+            val generation = ++playerGeneration
             playerJob?.cancel()
             showNowPlaying = true
             playerJob = playerScope.launch {
                 playerProgress.animateTo(
                     1f, tween(durationMillis = 340, easing = FastOutSlowInEasing)
                 )
+                if (generation == playerGeneration && showNowPlaying) {
+                    playerProgress.snapTo(1f)
+                }
+            }
+            // Watchdog (1.9.6): if the morph animation is cancelled
+            // or stalls on some phone, never leave a composed,
+            // tappable but invisible player. Snap fully open.
+            playerScope.launch {
+                delay(700)
+                if (generation == playerGeneration && showNowPlaying &&
+                    playerProgress.value < 0.999f
+                ) {
+                    playerJob?.cancel()
+                    playerProgress.snapTo(1f)
+                }
             }
         }
     }
     val closePlayer: () -> Unit = remember {
         {
+            val generation = ++playerGeneration
             playerJob?.cancel()
             playerJob = playerScope.launch {
                 playerProgress.animateTo(
                     0f, tween(durationMillis = 300, easing = FastOutSlowInEasing)
                 )
-                showNowPlaying = false
+                if (generation == playerGeneration) {
+                    playerProgress.snapTo(0f)
+                    showNowPlaying = false
+                }
+            }
+            playerScope.launch {
+                delay(650)
+                if (generation == playerGeneration && showNowPlaying &&
+                    playerProgress.value > 0.001f
+                ) {
+                    playerJob?.cancel()
+                    playerProgress.snapTo(0f)
+                    showNowPlaying = false
+                }
             }
         }
     }
     val onPlayerPullDrag: (Float) -> Unit = remember {
         { fraction ->
+            playerGeneration++
             playerJob?.cancel()
             playerScope.launch {
                 playerProgress.snapTo((1f - fraction).coerceIn(0f, 1f))
@@ -461,15 +496,22 @@ private fun LocalWaveAppContent(
     }
     val onPlayerPullRelease: suspend (Boolean) -> Unit = remember {
         { minimise ->
+            val generation = ++playerGeneration
             if (minimise) {
                 playerProgress.animateTo(
                     0f, tween(300, easing = FastOutSlowInEasing)
                 )
-                showNowPlaying = false
+                if (generation == playerGeneration) {
+                    playerProgress.snapTo(0f)
+                    showNowPlaying = false
+                }
             } else {
                 playerProgress.animateTo(
                     1f, tween(220, easing = FastOutSlowInEasing)
                 )
+                if (generation == playerGeneration && showNowPlaying) {
+                    playerProgress.snapTo(1f)
+                }
             }
         }
     }
@@ -1557,6 +1599,7 @@ private fun LocalWaveAppContent(
             val heightPx = with(LocalDensity.current) { maxHeight.toPx() }
             Box(
                 Modifier.fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
                     .graphicsLayer {
                         // Read in the layer phase, not composition, so
                         // the morph does not recompose the player screen
@@ -1568,11 +1611,15 @@ private fun LocalWaveAppContent(
                         scaleX = scale
                         scaleY = scale
                         alpha = playerAlpha(progress)
+                        val corner = playerCornerDp(progress)
                         shape = RoundedCornerShape(
-                            topStart = playerCornerDp(progress).dp,
-                            topEnd = playerCornerDp(progress).dp
+                            topStart = corner.dp,
+                            topEnd = corner.dp
                         )
-                        clip = true
+                        // No clipping layer once settled (1.9.6):
+                        // the resting player is a plain opaque
+                        // screen on every phone.
+                        clip = corner > 0f
                     }
                     // Swallow leftover taps ONLY while the sheet is
                     // morphing, so nothing underneath (mini player,
