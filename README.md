@@ -3,7 +3,7 @@
 A full-featured, completely offline music player for the audio files already
 stored on your phone. No account, no streaming, no internet permission.
 
-**Package:** `com.localwave.player` · **Version:** 2.0.1 (build 47) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
+**Package:** `com.localwave.player` · **Version:** 2.0.2 (build 48) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
 
 ## Screenshots
 
@@ -216,6 +216,14 @@ text. The libraries it is built with (AndroidX, Media3, Kotlin,
 kotlinx.coroutines and Guava) are used under the Apache License,
 Version 2.0; their full licence text is in the app under
 Settings → About → Open-source licenses.
+
+### New in 2.0.2
+
+- Android 11 player: the separate player window never presented
+  on Poco M2 Pro (even the 2.0.1 teal diagnostic stayed black),
+  so the plain native player now lives inside the main window
+  that demonstrably draws. No second window, no Compose player
+  tree, same small memory. Android 12+ unchanged.
 
 ### New in 2.0.1
 

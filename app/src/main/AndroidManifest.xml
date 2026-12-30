@@ -54,19 +54,6 @@
             </intent-filter>
         </activity>
 
-        <!-- Separate player window for Android 11 and older.
-             2.0.0: plain native Views, bright diagnostic first frame,
-             solid opaque window background,
-             no Compose: the Poco M2 Pro painted every Compose
-             version of this screen black. -->
-        <activity
-            android:name=".PlayerActivity"
-            android:theme="@style/Theme.LocalWave.Player"
-            android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
-            android:excludeFromRecents="true"
-            android:exported="false"
-            android:launchMode="singleTop"
-            android:windowSoftInputMode="adjustResize" />
 
         <service
             android:name=".playback.PlayerService"

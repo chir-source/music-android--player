@@ -107,6 +107,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.localwave.player.data.Album
@@ -449,16 +450,16 @@ private fun LocalWaveAppContent(
     val openPlayer: () -> Unit = remember {
         {
           if (plainPlayer) {
-            // 1.9.9: Android 11 and older open the player in its
-            // OWN activity/window. In the library window the Poco
-            // M2 Pro painted black every mini-player tap until
-            // minimise/reopen recreated the surface; a separate
-            // activity gets a fresh surface every open, exactly
-            // like that minimise/reopen, and composes none of the
-            // library (smaller memory too).
-            context.startActivity(
-                Intent(context, PlayerActivity::class.java)
-            )
+            // 2.0.2: Android 11 and older show the native player
+            // INSIDE this window (AndroidView). The separate
+            // PlayerActivity window (1.9.9-2.0.1) never presented
+            // on the Poco M2 Pro at all - even 2.0.1's teal
+            // diagnostic first frame stayed black. This window
+            // demonstrably draws, so the player lives in it.
+            playerGeneration++
+            playerJob?.cancel()
+            showNowPlaying = true
+            playerJob = playerScope.launch { playerProgress.snapTo(1f) }
           } else {
             val generation = ++playerGeneration
             playerJob?.cancel()
@@ -1641,7 +1642,16 @@ private fun LocalWaveAppContent(
     // the mini player (travel + scale + fade + rounded top corners,
     // artwork growing from thumbnail size) and sinks back the same
     // way, following the finger during a pull-down.
-    if (showNowPlaying && !showQueue) {
+    if (showNowPlaying && !showQueue && plainPlayer) {
+        // Native player embedded in MainActivity's window (2.0.2).
+        AndroidView(
+            factory = { ctx ->
+                NativePlayerView(ctx, vm.player, closePlayer)
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+    if (showNowPlaying && !showQueue && !plainPlayer) {
         val current = vm.songById(playerState.currentSongId)
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val heightPx = with(LocalDensity.current) { maxHeight.toPx() }

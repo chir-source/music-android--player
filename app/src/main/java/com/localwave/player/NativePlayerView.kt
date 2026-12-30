@@ -1,20 +1,17 @@
 package com.localwave.player
 
-import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.media.audiofx.AudioEffect
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import android.provider.MediaStore
 import android.util.Log
 import android.view.Gravity
-import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
-import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -41,42 +38,38 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Full player for Android 11 and older (2.0.0): a plain native
- * Android View screen, NO Compose at all.
+ * Full player for Android 11 and older (2.0.2): plain native
+ * Views embedded INSIDE MainActivity's window via AndroidView.
  *
- * Why, after three failed rounds: on Sathi's Poco M2 Pro
- * (Android 11 / MIUI) every Compose version of this screen
- * painted black on mini-player tap while its controls kept
- * working — morph sheet (1.9.6), plain opaque Compose in the
- * library window (1.9.7/1.9.8), and Compose in its own fresh
- * activity window (1.9.9). Minimise/reopen or lock/unlock
- * forced a redraw and the player appeared. The library (also
- * Compose) draws fine on the same phone, so something about
- * this screen's Compose tree + that phone's HWUI path never
- * presents its first frame.
+ * Why not a separate activity any more: on Sathi's Poco M2 Pro
+ * (Android 11 / MIUI) the separate PlayerActivity window never
+ * presented at all — in 2.0.1 even its bright teal diagnostic
+ * first frame and teal window background never appeared, only
+ * black, while Back still returned to the library. Manifest
+ * audit: both activities were singleTop, same default
+ * taskAffinity, no intent flags; PlayerActivity differed only
+ * by excludeFromRecents, its theme, and plain Activity vs
+ * ComponentActivity. Whatever MIUI does with that second
+ * window, it does not present it.
  *
- * This activity removes every suspect at once:
- *  - 2.0.1: hardware acceleration back ON (native Views,
- *    like the library that draws fine) and no software
- *    layers: 2.0.0's software-rendered window still
- *    presented black on the Poco;
- *  - classic Views (LinearLayout/TextView/ImageView/SeekBar/
- *    Button) built in code — no Compose, no graphics layers,
- *    no clipping, no animations, no window transition;
- *  - a solid opaque window background in its own theme, so
- *    even the first frame before layout is the player colour,
- *    never black;
- *  - one 384px RGB_565 cover, no pager, no gradient, no
- *    library composed: the smallest memory of any version.
+ * MainActivity's window demonstrably draws (the library), so
+ * the player now lives in that same window as a native View
+ * tree — no Compose player tree (which painted black in
+ * 1.9.7/1.9.8), no second window, no dialog/bottom-sheet
+ * window, no layers/clipping/animation. The library Scaffold
+ * is not composed underneath while it shows.
  *
  * Playback state comes from the process-shared
  * [PlayerController]; favourites from the database flow.
- * Android 12+ keep the Compose morph player in MainActivity.
+ * Android 12+ keep the Compose morph player.
  */
-class PlayerActivity : Activity() {
+class NativePlayerView(
+    context: Context,
+    private val controller: PlayerController,
+    private val onClose: () -> Unit
+) : ScrollView(context) {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private lateinit var controller: PlayerController
+    private var scope: CoroutineScope? = null
     private var stateJob: Job? = null
     private var favJob: Job? = null
     private var favoriteIds: Set<Long> = emptySet()
@@ -100,7 +93,7 @@ class PlayerActivity : Activity() {
         (v * resources.displayMetrics.density).toInt()
 
     private fun text(sizeSp: Float, color: Int, bold: Boolean = false) =
-        TextView(this).apply {
+        TextView(context).apply {
             textSize = sizeSp
             setTextColor(color)
             gravity = Gravity.CENTER
@@ -108,7 +101,7 @@ class PlayerActivity : Activity() {
         }
 
     private fun button(label: String, onClick: () -> Unit) =
-        Button(this).apply {
+        Button(context).apply {
             text = label
             isAllCaps = false
             setTextColor(Color.WHITE)
@@ -116,42 +109,51 @@ class PlayerActivity : Activity() {
             setOnClickListener { onClick() }
         }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        // 2.0.1: FIRST FRAME FIRST. 2.0.0 did controller/DB
-        // init and built the whole view tree before
-        // setContentView, with a near-black window background,
-        // preview disabled and zero transitions: on the Poco
-        // that presented as a plain black window, no footer.
-        // Now a bright diagnostic screen is the content view
-        // immediately, and everything else is built after it
-        // has had a chance to draw.
-        val diagnostic = FrameLayout(this).apply {
-            setBackgroundColor(DIAG_BG)
-            addView(
-                text(22f, Color.WHITE, bold = true).apply {
-                    text = "Music ${appVersion()} player\n" +
-                        "Android ${Build.VERSION.RELEASE} · opening…"
-                },
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.CENTER
+    init {
+        setBackgroundColor(BG)
+        buildPlayer()
+        viewTreeObserver.addOnDrawListener {
+            if (!firstFrameLogged) {
+                firstFrameLogged = true
+                Log.i(
+                    TAG,
+                    "native embedded player first frame drawn, sdk=" +
+                        "${Build.VERSION.SDK_INT} hwAccel=" +
+                        "$isHardwareAccelerated"
                 )
-            )
-        }
-        setContentView(diagnostic)
-        diagnostic.post {
-            if (!isFinishing && !isDestroyed) buildPlayer()
+            }
         }
     }
 
-    private fun buildPlayer() {
-        controller = PlayerController.shared(this)
-        controller.connect()
-        val dao = AppDatabase.get(this).musicDao()
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        val s = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        scope = s
+        val dao = AppDatabase.get(context).musicDao()
+        favJob = s.launch {
+            dao.observeFavorites()
+                .map { favs -> favs.map { it.songId }.toSet() }
+                .collect { ids ->
+                    favoriteIds = ids
+                    renderFav(controller.state.value)
+                }
+        }
+        stateJob = s.launch {
+            controller.state.collect { render(it) }
+        }
+    }
 
-        val root = LinearLayout(this).apply {
+    override fun onDetachedFromWindow() {
+        stateJob?.cancel()
+        favJob?.cancel()
+        scope?.cancel()
+        scope = null
+        super.onDetachedFromWindow()
+    }
+
+    private fun buildPlayer() {
+        val dao = AppDatabase.get(context).musicDao()
+        val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setBackgroundColor(BG)
@@ -171,11 +173,11 @@ class PlayerActivity : Activity() {
             ).apply { bottomMargin = dp(12) }
         )
 
-        val header = LinearLayout(this).apply {
+        val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        header.addView(button("Close") { close() })
+        header.addView(button("Close") { onClose() })
         header.addView(
             text(14f, MUTED, bold = true).apply { text = "NOW PLAYING" },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -189,7 +191,7 @@ class PlayerActivity : Activity() {
             )
         )
 
-        artView = ImageView(this).apply {
+        artView = ImageView(context).apply {
             setBackgroundColor(0xFF2A2A2A.toInt())
             scaleType = ImageView.ScaleType.CENTER_CROP
             contentDescription = "Album cover"
@@ -224,7 +226,7 @@ class PlayerActivity : Activity() {
             ).apply { topMargin = dp(4) }
         )
 
-        seekBar = SeekBar(this).apply {
+        seekBar = SeekBar(context).apply {
             max = 1000
             setOnSeekBarChangeListener(object :
                 SeekBar.OnSeekBarChangeListener {
@@ -257,7 +259,7 @@ class PlayerActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(16) }
         )
-        val times = LinearLayout(this).apply {
+        val times = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
         }
         posView = text(13f, MUTED).apply {
@@ -284,7 +286,7 @@ class PlayerActivity : Activity() {
             )
         )
 
-        val controls = LinearLayout(this).apply {
+        val controls = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
@@ -309,14 +311,14 @@ class PlayerActivity : Activity() {
             ).apply { topMargin = dp(12) }
         )
 
-        val extras = LinearLayout(this).apply {
+        val extras = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
         favBtn = button("Like") {
             val id = controller.state.value.currentSongId ?: return@button
             val wasLiked = id in favoriteIds
-            scope.launch {
+            scope?.launch {
                 if (wasLiked) dao.removeFavorite(id)
                 else dao.addFavorite(FavoriteEntity(id))
             }
@@ -335,8 +337,6 @@ class PlayerActivity : Activity() {
             ).apply { topMargin = dp(8) }
         )
 
-        // Diagnostics footer: proves at a glance which renderer
-        // and version is on screen if the fault ever returns.
         root.addView(
             text(11f, MUTED).apply {
                 text = "Music ${appVersion()} · Android " +
@@ -348,35 +348,14 @@ class PlayerActivity : Activity() {
             ).apply { topMargin = dp(16) }
         )
 
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(BG)
-            addView(root)
-        }
-        setContentView(scroll)
-        // Diagnostics: confirm the first frame really drew.
-        scroll.viewTreeObserver.addOnDrawListener {
-            if (!firstFrameLogged) {
-                firstFrameLogged = true
-                Log.i(
-                    TAG,
-                    "native player first frame drawn, sdk=" +
-                        "${Build.VERSION.SDK_INT} hwAccel=" +
-                        "${scroll.isHardwareAccelerated}"
-                )
-            }
-        }
-
-        favJob = scope.launch {
-            dao.observeFavorites()
-                .map { favs -> favs.map { it.songId }.toSet() }
-                .collect { ids ->
-                    favoriteIds = ids
-                    renderFav(controller.state.value)
-                }
-        }
-        stateJob = scope.launch {
-            controller.state.collect { render(it) }
-        }
+        addView(
+            root,
+            LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        render(controller.state.value)
     }
 
     private fun weightParams() = LinearLayout.LayoutParams(
@@ -384,27 +363,12 @@ class PlayerActivity : Activity() {
     ).apply { marginStart = dp(3); marginEnd = dp(3) }
 
     private fun appVersion(): String = runCatching {
-        packageManager.getPackageInfo(packageName, 0).versionName
+        context.packageManager
+            .getPackageInfo(context.packageName, 0).versionName
     }.getOrNull() ?: "?"
 
     private fun toast(msg: String) =
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-
-    private fun close() {
-        finish()
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        close()
-    }
-
-    override fun onDestroy() {
-        stateJob?.cancel()
-        favJob?.cancel()
-        scope.cancel()
-        super.onDestroy()
-    }
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
 
     private fun render(state: PlayerUiState) {
         titleView.text = state.title.ifBlank { "Nothing playing" }
@@ -431,18 +395,21 @@ class PlayerActivity : Activity() {
             artView.setImageBitmap(null)
             val artwork = state.artwork
             val id = state.currentSongId
-            scope.launch {
+            scope?.launch {
                 currentSong = if (id == null) null else withContext(
                     Dispatchers.IO
                 ) { lookupSong(id) }
                 // 384px is plenty for the cover slot and keeps
-                // this window's bitmap memory tiny.
-                val bmp = SongArtworkLoader.load(
-                    this@PlayerActivity, artwork, 384
-                )
+                // bitmap memory tiny.
+                val bmp = SongArtworkLoader.load(context, artwork, 384)
                 if (shownSongId == id && bmp != null) {
                     artView.setImageBitmap(bmp)
                 }
+            } ?: run {
+                // Not attached yet (initial render from init):
+                // onAttachedToWindow's state collection re-renders
+                // and loads artwork then; reset so it retries.
+                shownSongId = null
             }
         }
     }
@@ -463,7 +430,7 @@ class PlayerActivity : Activity() {
             val mark = if (i == state.queueIndex) "▶ " else ""
             "$mark${item.title} — ${item.artist}"
         }.toTypedArray()
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(context)
             .setTitle("Play queue")
             .setItems(labels) { _, which ->
                 controller.playQueueIndex(which)
@@ -474,7 +441,7 @@ class PlayerActivity : Activity() {
 
     private fun showLyrics() {
         val song = currentSong
-        scope.launch {
+        scope?.launch {
             val lines = withContext(Dispatchers.IO) {
                 loadSidecarLyrics(song?.path)
             }
@@ -483,7 +450,7 @@ class PlayerActivity : Activity() {
             } else {
                 lines.joinToString("\n") { it.text }
             }
-            AlertDialog.Builder(this@PlayerActivity)
+            AlertDialog.Builder(context)
                 .setTitle("Lyrics")
                 .setMessage(body)
                 .setPositiveButton("Close", null)
@@ -504,7 +471,7 @@ class PlayerActivity : Activity() {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching {
-            startActivity(Intent.createChooser(intent, "Share song"))
+            context.startActivity(Intent.createChooser(intent, "Share song"))
         }.onFailure { toast("No app available to share with") }
     }
 
@@ -514,13 +481,13 @@ class PlayerActivity : Activity() {
             AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL
         ).apply {
             putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionId)
-            putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
+            putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
             putExtra(
                 AudioEffect.EXTRA_CONTENT_TYPE,
                 AudioEffect.CONTENT_TYPE_MUSIC
             )
         }
-        runCatching { startActivity(intent) }
+        runCatching { context.startActivity(intent) }
             .onFailure { toast("No equalizer app found on this phone") }
     }
 
@@ -541,7 +508,7 @@ class PlayerActivity : Activity() {
             MediaStore.Audio.Media.DATE_MODIFIED
         )
         return runCatching {
-            contentResolver.query(uri, projection, null, null, null)
+            context.contentResolver.query(uri, projection, null, null, null)
                 ?.use { cursor ->
                     if (!cursor.moveToFirst()) return@use null
                     fun str(col: String): String? {

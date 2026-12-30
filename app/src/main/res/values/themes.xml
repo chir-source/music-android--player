@@ -4,15 +4,4 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
-    <!-- Player window (Android 11 and older): solid opaque
-         background from the first frame, never black, no
-         preview flash, no window animation. -->
-    <style name="Theme.LocalWave.Player" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#00695C</item>
-        <item name="android:statusBarColor">#00695C</item>
-        <item name="android:navigationBarColor">#00695C</item>
-        <item name="android:windowIsTranslucent">false</item>
-        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
-        <item name="android:textColorPrimary">#FFFFFF</item>
-    </style>
 </resources>
