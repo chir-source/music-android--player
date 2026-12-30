@@ -5,7 +5,6 @@ import android.media.AudioManager
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -153,6 +152,8 @@ import com.localwave.player.util.SwipeArtAction
 import com.localwave.player.util.gestureAxis
 import com.localwave.player.util.miniSwipeUpOpens
 import com.localwave.player.util.pullTravelFraction
+import com.localwave.player.util.rootFingerDelta
+import com.localwave.player.util.sheetTravelPx
 import com.localwave.player.util.artScaleForExpand
 import com.localwave.player.util.artTransitionDirection
 import com.localwave.player.util.shouldMinimisePull
@@ -341,7 +342,7 @@ fun NowPlayingScreen(
     expandProgress: () -> Float = { 1f },
     // Android 11 and older: no artwork expand scale layer either.
     plainPlayerTransition: Boolean = false,
-    onPullDrag: (Float) -> Unit = {},
+    onPullDrag: (Float, Float) -> Unit = { _, _ -> },
     onPullRelease: suspend (Boolean) -> Unit = {}
 ) {
     // No held previous bitmap in the pager (1.6.0): adjacent
@@ -402,8 +403,18 @@ fun NowPlayingScreen(
     val pullThresholdPx = with(density) { 72.dp.toPx() }
     val artSwipeThresholdPx = with(density) { 56.dp.toPx() }
     // Raw finger travel of the current pull, in px (undamped).
-    val pullOffset = remember { Animatable(0f) }
+    // Synchronous snapshot state (2.0.17), like pagerOffsetPx:
+    // launching a coroutine per move to snapTo() queued stale
+    // pull values and blinked during a slow pull.
+    val pullOffset = remember { mutableFloatStateOf(0f) }
     val pullScope = rememberCoroutineScope()
+    suspend fun animatePullOffsetTo(target: Float, durationMillis: Int) {
+        animate(
+            initialValue = pullOffset.value,
+            targetValue = target,
+            animationSpec = tween(durationMillis)
+        ) { value, _ -> pullOffset.value = value }
+    }
     // Artwork pager (1.5.8, YouTube-Music style): the covers form a
     // horizontal strip — previous, current, next, with a small gap —
     // and the strip offset follows the finger 1:1, so the neighbour
@@ -590,18 +601,12 @@ fun NowPlayingScreen(
     val screenHeightDp =
         androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
     val screenHeightPx = with(density) { screenHeightDp.dp.toPx() }
-    // Fully open again (snap-back finished, or a cancelled minimise):
-    // the pull accumulator must not leak into the next pull.
-    LaunchedEffect(Unit) {
-        androidx.compose.runtime.snapshotFlow { currentExpandProgress() }
-            .collect { progress ->
-                if (progress >= 0.999f && pullOffset.value > 0f &&
-                    !artGestureActive
-                ) {
-                    pullOffset.snapTo(0f)
-                }
-            }
-    }
+    // Pull accumulator is reset only by explicit release/open
+    // transitions below. (2.0.18: a snapshotFlow reset at
+    // progress>=0.999 wiped slow nested pulls mid-gesture, because
+    // a small pull keeps progress above 0.999 while artGestureActive
+    // is false outside the artwork.)
+    var nestedPullBase by remember { mutableFloatStateOf(1f) }
     val pullConnection = remember(scrollState, pullThresholdPx, screenHeightPx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -611,11 +616,15 @@ fun NowPlayingScreen(
                     (scrollState.value == 0 || pullOffset.value > 0f)
                 val pushingBack = available.y < 0f && pullOffset.value > 0f
                 if (!pullingDown && !pushingBack) return Offset.Zero
+                if (pullOffset.value <= 0f) {
+                    nestedPullBase = currentExpandProgress()
+                }
                 val next = (pullOffset.value + available.y).coerceAtLeast(0f)
-                pullScope.launch { pullOffset.snapTo(next) }
-                // The app root morphs the player with the finger:
-                // progress drops as the pull grows.
-                currentOnPullDrag(pullTravelFraction(next, screenHeightPx))
+                pullOffset.value = next
+                currentOnPullDrag(
+                    nestedPullBase,
+                    pullTravelFraction(next, screenHeightPx)
+                )
                 return Offset(0f, available.y)
             }
 
@@ -624,12 +633,11 @@ fun NowPlayingScreen(
                     return Velocity.Zero
                 }
                 if (shouldMinimisePull(pullOffset.value, available.y, pullThresholdPx)) {
-                    // Animate the rest of the way down to the mini
-                    // player from wherever the finger left it.
+                    pullOffset.value = 0f
                     currentOnPullRelease(true)
                 } else {
                     pullScope.launch {
-                        pullOffset.animateTo(0f, tween(durationMillis = 220))
+                        animatePullOffsetTo(0f, 220)
                     }
                     currentOnPullRelease(false)
                 }
@@ -766,18 +774,20 @@ fun NowPlayingScreen(
                             pullThresholdPx, screenHeightPx
                         ) {
                             var axis = GestureAxis.NONE
-                            var start = Offset.Zero
                             var totalDx = 0f
                             var totalDy = 0f
                             var baseOffset = 0f
+                            var baseProgress = 1f
+                            var lastProgress = 1f
                             val tracker = VelocityTracker()
                             detectDragGestures(
                                 onDragStart = { offset ->
                                     axis = GestureAxis.NONE
-                                    start = offset
                                     totalDx = 0f
                                     totalDy = 0f
                                     tracker.resetTracking()
+                                    baseProgress = currentExpandProgress()
+                                    lastProgress = baseProgress
                                     artGestureActive = true
                                     // Interrupt any settle/slide
                                     // animation and continue from
@@ -786,12 +796,37 @@ fun NowPlayingScreen(
                                     pagerJob?.cancel()
                                     baseOffset = pagerOffsetPx
                                 },
-                                onDrag = { change, _ ->
+                                onDrag = { change, dragAmount ->
                                     change.consume()
-                                    totalDx = change.position.x - start.x
-                                    totalDy = change.position.y - start.y
+                                    // Accumulate dragAmount, do NOT
+                                    // derive travel from local
+                                    // position (2.0.17): the sheet
+                                    // itself translates/scales under
+                                    // the finger, so local position
+                                    // moves opposite the pull and
+                                    // fed back into progress,
+                                    // oscillating/blinking on a slow
+                                    // pull. Deltas are translation-
+                                    // invariant.
+                                    // Root-coordinate travel: add the
+                                    // sheet's own movement since the
+                                    // last event. Local deltas cancel
+                                    // on a slow pull (sheet follows
+                                    // finger), which froze travel.
+                                    val progressNow =
+                                        currentExpandProgress()
+                                    totalDx += dragAmount.x
+                                    totalDy += rootFingerDelta(
+                                        dragAmount.y,
+                                        sheetTravelPx(
+                                            lastProgress, progressNow,
+                                            screenHeightPx
+                                        )
+                                    )
+                                    lastProgress = progressNow
                                     tracker.addPosition(
-                                        change.uptimeMillis, change.position
+                                        change.uptimeMillis,
+                                        Offset(totalDx, totalDy)
                                     )
                                     if (axis == GestureAxis.NONE) {
                                         axis = gestureAxis(
@@ -814,14 +849,15 @@ fun NowPlayingScreen(
                                         GestureAxis.VERTICAL -> {
                                             val pull =
                                                 totalDy.coerceAtLeast(0f)
-                                            pullScope.launch {
-                                                pullOffset.snapTo(pull)
-                                            }
+                                            pullOffset.value = pull
                                             currentOnPullDrag(
+                                                baseProgress,
                                                 pullTravelFraction(
                                                     pull, screenHeightPx
                                                 )
                                             )
+                                            lastProgress =
+                                                currentExpandProgress()
                                         }
                                         GestureAxis.NONE -> Unit
                                     }
@@ -865,14 +901,9 @@ fun NowPlayingScreen(
                                                 )
                                             if (!minimise) {
                                                 pullScope.launch {
-                                                    pullOffset.animateTo(
-                                                        0f,
-                                                        tween(
-                                                            durationMillis = 220
-                                                        )
-                                                    )
+                                                    animatePullOffsetTo(0f, 220)
                                                 }
-                                            }
+                                            } else pullOffset.value = 0f
                                             pullScope.launch {
                                                 currentOnPullRelease(minimise)
                                             }
@@ -892,10 +923,7 @@ fun NowPlayingScreen(
                                         pullOffset.value > 0f
                                     ) {
                                         pullScope.launch {
-                                            pullOffset.animateTo(
-                                                0f,
-                                                tween(durationMillis = 220)
-                                            )
+                                            animatePullOffsetTo(0f, 220)
                                         }
                                         pullScope.launch {
                                             currentOnPullRelease(false)

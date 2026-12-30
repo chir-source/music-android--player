@@ -391,9 +391,35 @@ enum class GestureAxis { NONE, HORIZONTAL, VERTICAL }
 fun gestureAxis(totalDxPx: Float, totalDyPx: Float, slopPx: Float): GestureAxis {
     val dx = kotlin.math.abs(totalDxPx)
     val dy = kotlin.math.abs(totalDyPx)
-    if (maxOf(dx, dy) < slopPx) return GestureAxis.NONE
-    return if (dx >= dy) GestureAxis.HORIZONTAL else GestureAxis.VERTICAL
+    // Deterministic dead-zone (2.0.18): neither axis locks on early
+    // jitter/diagonal drift. Downward pull wins unless clearly
+    // sideways; sideways must be decisively dominant. Once locked,
+    // callers never re-evaluate, so ownership cannot flip mid-pull.
+    return when {
+        totalDyPx > slopPx && dy >= dx * 0.75f -> GestureAxis.VERTICAL
+        dx > slopPx && dx > dy * 1.33f -> GestureAxis.HORIZONTAL
+        else -> GestureAxis.NONE
+    }
 }
+
+/**
+ * Finger travel in root coordinates from a delta measured inside a
+ * sheet that itself moved [sheetDeltaPx] since the previous event.
+ * Local deltas alone cancel out on a slow pull: the sheet follows
+ * the finger, so the finger barely moves inside the sheet and the
+ * accumulated travel never grows (fast pulls jumped past the
+ * threshold in one frame, slow pulls did nothing).
+ */
+fun rootFingerDelta(localDeltaPx: Float, sheetDeltaPx: Float): Float =
+    localDeltaPx + sheetDeltaPx
+
+/** Sheet translation since [previousProgress], in px (down positive). */
+fun sheetTravelPx(previousProgress: Float, progress: Float, screenHeightPx: Float): Float =
+    (previousProgress - progress) * 0.94f * screenHeightPx
+
+/** Pull progress from the progress captured when the pull began. */
+fun pullProgress(baseProgress: Float, fraction: Float): Float =
+    (baseProgress - fraction).coerceIn(0f, 1f)
 
 /**
  * How far the player sheet has been pulled toward the mini player,
@@ -726,36 +752,52 @@ fun artTransitionDirection(
  */
 fun usePlainPlayerTransition(sdkInt: Int): Boolean = sdkInt <= 31
 
-/** At/above this progress the sheet is settled: no transform at all. */
+/**
+ * Morph mapping is CONTINUOUS all the way to progress=1 (2.0.17).
+ * The old settled cutoff at 0.98 made translation jump from 0 to
+ * 1.88% of screen height in one frame; a slow pull hovering at
+ * that boundary blinked, while a fast pull crossed it unnoticed.
+ * Exact no-transform still holds at progress=1, where open/pull
+ * release snap the value.
+ */
 const val PLAYER_SETTLED_PROGRESS = 0.98f
 
 /** Fraction of the screen height the full player is shifted down. */
 fun playerTranslationFraction(progress: Float): Float =
-    if (progress >= PLAYER_SETTLED_PROGRESS) 0f
-    else (1f - progress.coerceIn(0f, 1f)) * 0.94f
+    (1f - progress.coerceIn(0f, 1f)) * 0.94f
 
 /** Full-player scale: slightly shrunk while it is still travelling. */
 fun playerScale(progress: Float): Float =
-    if (progress >= PLAYER_SETTLED_PROGRESS) 1f
-    else 0.92f + 0.08f * progress.coerceIn(0f, 1f)
+    0.92f + 0.08f * progress.coerceIn(0f, 1f)
 
 /**
- * Full-player opacity. 1.9.6: once the sheet exists it is never
- * near-transparent. On Sathi's other phone the open animation could
- * leave progress low while the screen was composed and tappable:
- * pause/next/lyrics worked "by imagination" on an invisible player.
- * A visible travelling sheet plus the root watchdog (snap to fully
- * open) makes that state impossible to sit in.
+ * Full-player opacity (2.0.19): the travelling sheet is fully
+ * opaque whenever it exists. A semi-transparent sheet let the
+ * library show THROUGH the player during a pull-down instead of
+ * only in the area the sheet had vacated, and the old full-screen
+ * background behind it painted that vacated area black. Opaque
+ * sheet + background inside the morph layer = the library screen
+ * is revealed above the sheet exactly as it will look once the
+ * player collapses. Also keeps the 1.9.6 guarantee: a composed,
+ * tappable player is never near-invisible.
  */
-fun playerAlpha(progress: Float): Float = when {
-    progress <= 0f -> 0f
-    progress >= PLAYER_SETTLED_PROGRESS -> 1f
-    else -> (0.55f + progress.coerceIn(0f, 1f) * 0.45f).coerceIn(0f, 1f)
-}
+fun playerAlpha(progress: Float): Float =
+    if (progress <= 0f) 0f else 1f
 
-/** Mini player / bars opacity: the mirror of the player opening. */
+/** Mini player / bottom bar opacity: mirror of the opening. */
 fun miniPlayerAlpha(progress: Float): Float =
     1f - (progress.coerceIn(0f, 1f) / 0.45f).coerceIn(0f, 1f)
+
+/**
+ * Top bar opacity during the morph (2.0.19). The sheet top passes
+ * below the top bar early in a pull-down (translation is already
+ * ~11% of screen height at progress 0.88), so the top bar must
+ * reveal with the library behind the sheet, not stay faded out
+ * until progress 0.45 like the bottom bar. Fully visible by
+ * progress 0.70, fully hidden once the sheet covers it again.
+ */
+fun topBarAlpha(progress: Float): Float =
+    ((0.88f - progress.coerceIn(0f, 1f)) / 0.18f).coerceIn(0f, 1f)
 
 /**
  * Artwork scale inside the player while expanding/minimising: the
@@ -767,8 +809,7 @@ fun artScaleForExpand(progress: Float): Float =
 
 /** Top corner radius (dp) of the player sheet while it travels. */
 fun playerCornerDp(progress: Float): Float =
-    if (progress >= PLAYER_SETTLED_PROGRESS) 0f
-    else (1f - progress.coerceIn(0f, 1f)) * 28f
+    (1f - progress.coerceIn(0f, 1f)) * 28f
 
 // ---------------------------------------------------------------------------
 // 1.6.0 feature logic. Pure functions, unit-tested on the JVM.

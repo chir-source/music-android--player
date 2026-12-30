@@ -134,6 +134,12 @@ class NativePlayerView(
     private var shownSongId: Long? = null
     private var scrubbing = false
 
+    // Sheet holding gradient + player content (2.0.19): pull-down
+    // translates the whole sheet over a transparent root, so the
+    // library screen behind is revealed above it. Previously only
+    // the content moved over an opaque full-screen background, so
+    // the revealed area stayed black/gradient.
+    private lateinit var sheet: FrameLayout
     private lateinit var content: LinearLayout
     private lateinit var artFrame: FrameLayout
     private lateinit var artView: RoundedImageView
@@ -222,14 +228,23 @@ class NativePlayerView(
         isClickable = true
         isFocusable = true
         setLayerType(LAYER_TYPE_NONE, null)
-        setBackgroundColor(0xFF0A0A0A.toInt())
+        // Transparent root: the library stays visible wherever the
+        // sheet is not covering it (pull-down reveal, 2.0.19). The
+        // opaque gradient lives inside the sheet, so at rest the
+        // player still covers the whole screen.
+        setBackgroundColor(Color.TRANSPARENT)
+        sheet = FrameLayout(context)
+        addView(sheet, LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ))
         // Gradient lives on its own hardware layer: moving the
         // artwork strip then composites over a cached texture
         // instead of repainting the full-screen gradient each frame.
         bgView = View(context).apply {
             setLayerType(LAYER_TYPE_HARDWARE, null)
         }
-        addView(bgView, LayoutParams(
+        sheet.addView(bgView, LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         ))
@@ -374,6 +389,10 @@ class NativePlayerView(
         content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(6), dp(20), dp(16))
+            // Hardware layer (2.0.17): pull-down only translates
+            // the cached texture instead of redrawing the whole
+            // player tree every move frame (slow-pull blink).
+            setLayerType(LAYER_TYPE_HARDWARE, null)
         }
         // Drag handle, like the Compose player.
         content.addView(View(context).apply {
@@ -735,7 +754,7 @@ class NativePlayerView(
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         )
-        addView(
+        sheet.addView(
             scroll,
             LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -790,6 +809,7 @@ class NativePlayerView(
     private var downY = 0f
     private var downTime = 0L
     private var gestureAxis = 0 // 0 undecided, 1 horizontal, 2 vertical
+    private var pullLockDy = 0f // dy when vertical lock engaged
     private var lastTapTime = 0L
     private var lastTapX = 0f
     private var seekTotalSec = 0
@@ -805,12 +825,13 @@ class NativePlayerView(
                     downX = event.rawX; downY = event.rawY
                     downTime = event.eventTime
                     gestureAxis = 0
+                    pullLockDy = 0f
                     pagerAnimator?.cancel()
                     velocityTracker?.recycle()
                     velocityTracker = VelocityTracker.obtain()
                         .also { it.addMovement(event) }
                     artView.animate().cancel()
-                    content.animate().cancel()
+                    sheet.animate().cancel()
                     parent?.requestDisallowInterceptTouchEvent(true)
                     true
                 }
@@ -825,12 +846,15 @@ class NativePlayerView(
                         // rarely perfectly level, and locking it
                         // vertical (pull-down) ate the swipe.
                         gestureAxis = when {
+                            dy > slop && abs(dy) >= abs(dx) * 0.75f -> 2
                             abs(dx) > slop &&
-                                abs(dx) >= abs(dy) * 0.55f -> 1
-                            abs(dy) > slop &&
-                                abs(dy) > abs(dx) * 1.4f -> 2
+                                abs(dx) > abs(dy) * 1.33f -> 1
                             else -> 0
                         }
+                        // Pull travel starts at the lock point,
+                        // so content does not jump by the slop
+                        // distance in the first locked frame.
+                        if (gestureAxis == 2) pullLockDy = dy
                     }
                     when (gestureAxis) {
                         1 -> {
@@ -847,7 +871,8 @@ class NativePlayerView(
                             }
                             layoutNeighbourCovers(offset)
                         }
-                        2 -> if (dy > 0) content.translationY = dy * 0.85f
+                        2 -> sheet.translationY =
+                            (dy.coerceAtLeast(0f)) * 0.9f
                     }
                     true
                 }
@@ -900,23 +925,23 @@ class NativePlayerView(
                             }
                         }
                         !cancelled && gestureAxis == 2 &&
-                            dy > dp(110) -> {
-                            content.animate()
+                            dy > dp(72) -> {
+                            sheet.animate()
                                 .translationY(height.toFloat())
                                 .setDuration(200)
                                 .withEndAction {
-                                    content.translationY = 0f
+                                    sheet.translationY = 0f
                                     onClose()
                                 }.start()
                         }
                         gestureAxis == 0 && !cancelled -> {
                             layoutNeighbourCovers(0f)
-                            content.translationY = 0f
+                            sheet.translationY = 0f
                             handleArtworkTap(event)
                         }
                         else -> {
                             animatePagerTo(0f, velocityX) {}
-                            content.animate().translationY(0f)
+                            sheet.animate().translationY(0f)
                                 .setDuration(160).start()
                         }
                     }

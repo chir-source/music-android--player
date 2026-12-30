@@ -73,7 +73,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -84,10 +84,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -168,6 +168,7 @@ import com.localwave.player.util.toggleSelection
 import com.localwave.player.util.formatDuration
 import com.localwave.player.util.formatSize
 import com.localwave.player.util.miniPlayerAlpha
+import com.localwave.player.util.topBarAlpha
 import com.localwave.player.util.playerAlpha
 import com.localwave.player.util.playerCornerDp
 import com.localwave.player.util.playerScale
@@ -450,8 +451,19 @@ private fun LocalWaveAppContent(
     // Tapping the mini player animates it up, pull-down / down arrow /
     // back animate it back down, and the pull gesture drives it with
     // the finger (see NowPlayingScreen callbacks).
-    val playerProgress = remember { Animatable(0f) }
+    // Synchronous snapshot state, NOT Animatable (2.0.17): a pull
+    // writes progress directly in the move event. Launching a
+    // coroutine per move to snapTo() queued stale values behind
+    // newer ones, so a slow pull blinked/jittered.
+    val playerProgress = remember { mutableFloatStateOf(0f) }
     val playerScope = rememberCoroutineScope()
+    suspend fun animatePlayerProgress(target: Float, durationMillis: Int) {
+        animate(
+            initialValue = playerProgress.value,
+            targetValue = target,
+            animationSpec = tween(durationMillis, easing = FastOutSlowInEasing)
+        ) { value, _ -> playerProgress.value = value }
+    }
     // One morph job at a time: a new open/close/pull cancels the
     // previous animation instead of fighting it, and the callbacks
     // below are stable instances so gesture machinery in the player
@@ -496,11 +508,9 @@ private fun LocalWaveAppContent(
             playerJob?.cancel()
             showNowPlaying = true
             playerJob = playerScope.launch {
-                playerProgress.animateTo(
-                    1f, tween(durationMillis = 340, easing = FastOutSlowInEasing)
-                )
+                animatePlayerProgress(1f, 340)
                 if (generation == playerGeneration && showNowPlaying) {
-                    playerProgress.snapTo(1f)
+                    playerProgress.value = 1f
                 }
             }
             // Watchdog (1.9.6): if the morph animation is cancelled
@@ -512,7 +522,7 @@ private fun LocalWaveAppContent(
                     playerProgress.value < 0.999f
                 ) {
                     playerJob?.cancel()
-                    playerProgress.snapTo(1f)
+                    playerProgress.value = 1f
                 }
             }
           }
@@ -528,13 +538,11 @@ private fun LocalWaveAppContent(
                 }
                 nativeOverlay = null
                 showNowPlaying = false
-                playerJob = playerScope.launch { playerProgress.snapTo(0f) }
+                playerJob = playerScope.launch { playerProgress.value = 0f }
             } else playerJob = playerScope.launch {
-                playerProgress.animateTo(
-                    0f, tween(durationMillis = 300, easing = FastOutSlowInEasing)
-                )
+                animatePlayerProgress(0f, 300)
                 if (generation == playerGeneration) {
-                    playerProgress.snapTo(0f)
+                    playerProgress.value = 0f
                     showNowPlaying = false
                 }
             }
@@ -544,21 +552,22 @@ private fun LocalWaveAppContent(
                     playerProgress.value > 0.001f
                 ) {
                     playerJob?.cancel()
-                    playerProgress.snapTo(0f)
+                    playerProgress.value = 0f
                     showNowPlaying = false
                 }
             }
         }
     }
     closePlayerRef[0] = closePlayer
-    val onPlayerPullDrag: (Float) -> Unit = remember {
-        { fraction ->
+    val onPlayerPullDrag: (Float, Float) -> Unit = remember {
+        { baseProgress, fraction ->
             if (!plainPlayer) {
                 playerGeneration++
                 playerJob?.cancel()
-                playerScope.launch {
-                    playerProgress.snapTo((1f - fraction).coerceIn(0f, 1f))
-                }
+                playerProgress.value =
+                    com.localwave.player.util.pullProgress(
+                        baseProgress, fraction
+                    )
             }
         }
     }
@@ -573,39 +582,33 @@ private fun LocalWaveAppContent(
                     }
                     nativeOverlay = null
                     showNowPlaying = false
-                    playerProgress.snapTo(0f)
+                    playerProgress.value = 0f
                 } else {
                     showNowPlaying = true
-                    playerProgress.snapTo(1f)
+                    playerProgress.value = 1f
                 }
             } else {
             val generation = ++playerGeneration
             if (minimise) {
-                playerProgress.animateTo(
-                    0f, tween(300, easing = FastOutSlowInEasing)
-                )
+                animatePlayerProgress(0f, 300)
                 if (generation == playerGeneration) {
-                    playerProgress.snapTo(0f)
+                    playerProgress.value = 0f
                     showNowPlaying = false
                 }
             } else {
-                playerProgress.animateTo(
-                    1f, tween(220, easing = FastOutSlowInEasing)
-                )
+                animatePlayerProgress(1f, 220)
                 if (generation == playerGeneration && showNowPlaying) {
-                    playerProgress.snapTo(1f)
+                    playerProgress.value = 1f
                 }
             }
             }
         }
     }
-    // Bars leave only once the player fully covers them. Derived so
-    // this root recomposes only when the threshold is crossed, not
-    // on every animation/pull frame.
-    val morphBarsVisible by remember {
-        derivedStateOf { playerProgress.value < 0.98f }
-    }
-    val barsVisible = if (plainPlayer) true else morphBarsVisible // native overlay covers bars; no teardown
+    // Bars stay composed at every progress (2.0.17): removing them
+    // at 0.98 changed Scaffold padding mid-pull and blinked the
+    // library behind the sheet. They fade/slide out via their
+    // graphics layers and sit under the opaque player at rest.
+    val barsVisible = true
     var showQueue by remember { mutableStateOf(false) }
     var menuSong by remember { mutableStateOf<Song?>(null) }
     // Duplicate-in-queue warning (1.8.0): message + action to
@@ -1122,8 +1125,12 @@ private fun LocalWaveAppContent(
             if (!showQueue && detail == null && barsVisible) {
                 TopAppBar(
                     modifier = if (plainPlayer) Modifier else Modifier.graphicsLayer {
-                        alpha = miniPlayerAlpha(playerProgress.value)
-                        translationY = -size.height * playerProgress.value * 0.6f
+                        // Reveal with the library as the sheet
+                        // vacates the top of the screen (2.0.19);
+                        // the bottom bar keeps miniPlayerAlpha.
+                        alpha = topBarAlpha(playerProgress.value)
+                        translationY = -size.height *
+                            (1f - topBarAlpha(playerProgress.value)) * 0.6f
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = Color.Transparent
@@ -1732,7 +1739,15 @@ private fun LocalWaveAppContent(
             val heightPx = with(LocalDensity.current) { maxHeight.toPx() }
             Box(
                 Modifier.fillMaxSize()
-                    .background(MaterialTheme.colorScheme.background)
+                    // Background INSIDE the morph layer (2.0.19):
+                    // modifier order is outer-to-inner, so a
+                    // background before graphicsLayer stayed
+                    // full-screen and untranslated while the sheet
+                    // content slid down, painting the revealed
+                    // library area black. After the layer, the
+                    // opaque sheet background travels/scales/clips
+                    // with the sheet and the library behind shows
+                    // above it during a pull-down.
                     .then(if (plainPlayer) Modifier else Modifier.graphicsLayer {
                         // Read in the layer phase, not composition, so
                         // the morph does not recompose the player screen
@@ -1754,6 +1769,7 @@ private fun LocalWaveAppContent(
                         // screen on every phone.
                         clip = corner > 0f
                     })
+                    .background(MaterialTheme.colorScheme.background)
                     .then(if (plainPlayer) Modifier else Modifier
                     // Swallow leftover taps ONLY while the sheet is
                     // morphing, so nothing underneath (mini player,
@@ -1766,7 +1782,11 @@ private fun LocalWaveAppContent(
                             while (true) {
                                 val event =
                                     awaitPointerEvent(PointerEventPass.Final)
-                                if (playerProgress.value < 0.98f) {
+                                // Final pass: children already had
+                                // the event; consume leftovers so
+                                // bars under the sheet never take
+                                // a tap through an empty area.
+                                if (playerProgress.value < 0.999f) {
                                     event.changes.forEach { it.consume() }
                                 }
                             }

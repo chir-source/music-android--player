@@ -110,6 +110,9 @@ import com.localwave.player.util.gestureAxis
 import com.localwave.player.util.miniSwipeUpOpens
 import com.localwave.player.util.miniReleaseOpens
 import com.localwave.player.util.pullTravelFraction
+import com.localwave.player.util.rootFingerDelta
+import com.localwave.player.util.sheetTravelPx
+import com.localwave.player.util.pullProgress
 import com.localwave.player.util.shouldMinimisePull
 import com.localwave.player.util.swipeArtAction
 import com.localwave.player.util.pagerDragOffset
@@ -126,6 +129,7 @@ import com.localwave.player.util.withoutSong
 import com.localwave.player.util.artScaleForExpand
 import com.localwave.player.util.artTransitionDirection
 import com.localwave.player.util.miniPlayerAlpha
+import com.localwave.player.util.topBarAlpha
 import com.localwave.player.util.playerAlpha
 import com.localwave.player.util.usePlainPlayerTransition
 import com.localwave.player.util.playerCornerDp
@@ -653,9 +657,11 @@ class UtilsTest {
         close(0.92f, playerScale(0f))
         close(1f, playerScale(1f))
         close(0f, playerAlpha(0f))
-        // 1.9.6: composed sheet is never near-invisible, and the
-        // settled state has exactly no transform.
-        assertTrue(playerAlpha(0.01f) >= 0.55f)
+        // 2.0.19: travelling sheet is fully opaque whenever it
+        // exists, so a pull-down reveals the library only above
+        // the sheet, never through it or under a black layer.
+        close(1f, playerAlpha(0.01f))
+        close(1f, playerAlpha(0.5f))
         // 1.9.7: Android 11 (API 30) and older get the plain
         // immediate player; Android 12+ keep the morph.
         assertTrue(usePlainPlayerTransition(26))
@@ -663,13 +669,25 @@ class UtilsTest {
         assertTrue(usePlainPlayerTransition(31))
         assertTrue(!usePlainPlayerTransition(32))
         assertTrue(!usePlainPlayerTransition(35))
-        close(0f, playerTranslationFraction(0.98f))
-        close(1f, playerScale(0.98f))
+        // 2.0.17 regression: no discontinuity at 0.98 (slow-pull
+        // blink). Adjacent progress values differ only slightly.
+        close(0.0188f, playerTranslationFraction(0.98f))
+        close(0.9984f, playerScale(0.98f))
         close(1f, playerAlpha(0.98f))
-        close(0f, playerCornerDp(0.98f))
+        close(0.56f, playerCornerDp(0.98f))
+        assertTrue(kotlin.math.abs(
+            playerTranslationFraction(0.979f) -
+                playerTranslationFraction(0.981f)) < 0.003f)
         close(1f, playerAlpha(1f))
         close(1f, miniPlayerAlpha(0f))
         close(0f, miniPlayerAlpha(1f))
+        // 2.0.19: top bar reveals with the library early in a
+        // pull-down, long before the bottom bar.
+        close(0f, topBarAlpha(1f))
+        close(0f, topBarAlpha(0.88f))
+        close(0.5f, topBarAlpha(0.79f))
+        close(1f, topBarAlpha(0.70f))
+        close(1f, topBarAlpha(0f))
         close(0.72f, artScaleForExpand(0f))
         close(1f, artScaleForExpand(1f))
         close(28f, playerCornerDp(0f))
@@ -702,12 +720,23 @@ class UtilsTest {
         // horizontal owns it, so the cover moves and the song changes
         // instead of the scrolling content stealing the touch.
         assertEquals(GestureAxis.HORIZONTAL, gestureAxis(-80f, 45f, slop))
-        assertEquals(GestureAxis.HORIZONTAL, gestureAxis(70f, -60f, slop))
-        // Tie goes horizontal.
-        assertEquals(GestureAxis.HORIZONTAL, gestureAxis(-50f, 50f, slop))
-        // Mostly-vertical drag on the artwork: pull-down owns it.
+        assertEquals(GestureAxis.NONE, gestureAxis(70f, -60f, slop))
+        // Downward tie/diagonal: pull-down owns it (2.0.18).
+        assertEquals(GestureAxis.VERTICAL, gestureAxis(-50f, 50f, slop))
         assertEquals(GestureAxis.VERTICAL, gestureAxis(20f, 90f, slop))
-        assertEquals(GestureAxis.VERTICAL, gestureAxis(-30f, -80f, slop))
+        // Upward drag never locks vertical pull.
+        assertEquals(GestureAxis.NONE, gestureAxis(-30f, -80f, slop))
+        // Slow-pull simulation: 2px local deltas, sheet follows each
+        // time; root travel must still accumulate past threshold.
+        var total = 0f; var progress = 1f
+        repeat(60) {
+            val sheet = sheetTravelPx(progress, progress - 2f / 1880f, 2000f)
+            total += rootFingerDelta(0f, sheet)
+            progress -= 2f / 1880f
+        }
+        assertEquals(120f, total, 1f)
+        assertEquals(0.6f, pullProgress(0.7f, 0.1f), 0.001f)
+        assertEquals(0f, pullProgress(0.2f, 0.5f), 0.001f)
         // Simulated swipe sequence: lock once, stays locked even if
         // later movement drifts the other way (axis is only chosen
         // while NONE in the detector; the pure rule agrees at lock).
