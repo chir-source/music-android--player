@@ -54,6 +54,16 @@
             </intent-filter>
         </activity>
 
+        <!-- Separate player window for Android 11 and older
+             (1.9.9): fresh surface per open, no library composed. -->
+        <activity
+            android:name=".PlayerActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize" />
+
         <service
             android:name=".playback.PlayerService"
             android:exported="true"

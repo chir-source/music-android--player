@@ -140,6 +140,20 @@ class PlayerController(private val context: Context) {
 
     companion object {
         private val nextQueueEntryId = AtomicLong(0L)
+        @Volatile private var sharedInstance: PlayerController? = null
+
+        /**
+         * One controller for the whole process (1.9.9). The library
+         * activity and the separate Android 11 player activity must
+         * share it: two controllers would double the position
+         * ticker, volume automation and play recording.
+         */
+        fun shared(context: Context): PlayerController =
+            sharedInstance ?: synchronized(this) {
+                sharedInstance ?: PlayerController(
+                    context.applicationContext
+                ).also { sharedInstance = it }
+            }
     }
 
     private val _state = MutableStateFlow(PlayerUiState())

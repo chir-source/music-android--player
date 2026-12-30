@@ -71,7 +71,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     private val repository = MusicRepository(app)
     private val dao = AppDatabase.get(app).musicDao()
 
-    val player = PlayerController(app)
+    val player = PlayerController.shared(app)
 
     private val _songs = MutableStateFlow<List<Song>>(emptyList())
     val songs: StateFlow<List<Song>> = _songs.asStateFlow()
@@ -924,7 +924,10 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
-        player.release()
+        // PlayerController is process-shared (1.9.9) with the
+        // Android 11 player activity; releasing it here would kill
+        // controls in the other activity. It lives with the process,
+        // like the playback service it talks to.
         super.onCleared()
     }
 }

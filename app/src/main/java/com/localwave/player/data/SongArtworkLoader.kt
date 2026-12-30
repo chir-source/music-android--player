@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.util.LruCache
 import com.localwave.player.util.ArtworkSourceKind
 import com.localwave.player.util.artworkSampleSize
@@ -39,8 +40,13 @@ import kotlinx.coroutines.sync.withPermit
  */
 object SongArtworkLoader {
 
-    private const val CACHE_KB = 24 * 1024
-    private const val MAX_EMBEDDED_BYTES = 24 * 1024 * 1024
+    // 1.9.9 smaller memory: 12 MB cache (8 MB on Android 11 and
+    // older, where the Poco black-screen lived), covers decoded
+    // at 512px max (see artTargetPx) in RGB_565 on old Android:
+    // a 512px cover is ~0.5 MB instead of ~4 MB at 1024 ARGB.
+    private val CACHE_KB =
+        if (Build.VERSION.SDK_INT <= 30) 8 * 1024 else 12 * 1024
+    private const val MAX_EMBEDDED_BYTES = 12 * 1024 * 1024
 
     private val cache = object : LruCache<String, Bitmap>(CACHE_KB) {
         override fun sizeOf(key: String, value: Bitmap): Int =
@@ -180,6 +186,9 @@ object SongArtworkLoader {
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
             val options = BitmapFactory.Options().apply {
                 inSampleSize = artworkSampleSize(bounds.outWidth, bounds.outHeight, bucket)
+                if (Build.VERSION.SDK_INT <= 30) {
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
             }
             context.contentResolver.openInputStream(uri)?.use { input ->
                 BitmapFactory.decodeStream(input, null, options)
@@ -194,6 +203,9 @@ object SongArtworkLoader {
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         val options = BitmapFactory.Options().apply {
             inSampleSize = artworkSampleSize(bounds.outWidth, bounds.outHeight, bucket)
+            if (Build.VERSION.SDK_INT <= 30) {
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
         }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
     }.getOrNull()

@@ -321,9 +321,13 @@ private fun LocalWaveApp(
         val adjacentIndices = listOf(
             playerState.nextQueueIndex, playerState.previousQueueIndex
         ).filter { it in queue.indices }.distinct()
-        if (queue.size > 1 && adjacentIndices.isNotEmpty()) {
+        // 1.9.9: no neighbour prefetch on Android 11 and older
+        // (memory/texture pressure on the Poco), 512px elsewhere.
+        if (Build.VERSION.SDK_INT > 30 && queue.size > 1 &&
+            adjacentIndices.isNotEmpty()
+        ) {
             for (adjacent in adjacentIndices.map { queue[it] }) {
-                SongArtworkLoader.loadAsync(prefetchContext, adjacent.artwork, 1024) {}
+                SongArtworkLoader.loadAsync(prefetchContext, adjacent.artwork, 512) {}
                 SongArtworkLoader.loadAsync(prefetchContext, adjacent.artwork, 256) {}
                 prefetchArtColor(prefetchContext, adjacent.artwork)
             }
@@ -444,12 +448,24 @@ private fun LocalWaveAppContent(
     var playerGeneration by remember { mutableIntStateOf(0) }
     val openPlayer: () -> Unit = remember {
         {
+          if (plainPlayer) {
+            // 1.9.9: Android 11 and older open the player in its
+            // OWN activity/window. In the library window the Poco
+            // M2 Pro painted black every mini-player tap until
+            // minimise/reopen recreated the surface; a separate
+            // activity gets a fresh surface every open, exactly
+            // like that minimise/reopen, and composes none of the
+            // library (smaller memory too).
+            context.startActivity(
+                Intent(context, PlayerActivity::class.java)
+            )
+            (context as? android.app.Activity)
+                ?.overridePendingTransition(0, 0)
+          } else {
             val generation = ++playerGeneration
             playerJob?.cancel()
             showNowPlaying = true
-            if (plainPlayer) {
-                playerJob = playerScope.launch { playerProgress.snapTo(1f) }
-            } else playerJob = playerScope.launch {
+            playerJob = playerScope.launch {
                 playerProgress.animateTo(
                     1f, tween(durationMillis = 340, easing = FastOutSlowInEasing)
                 )
@@ -469,6 +485,7 @@ private fun LocalWaveAppContent(
                     playerProgress.snapTo(1f)
                 }
             }
+          }
         }
     }
     val closePlayer: () -> Unit = remember {

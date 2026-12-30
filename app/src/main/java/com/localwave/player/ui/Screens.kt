@@ -263,7 +263,9 @@ fun AlbumArt(
 
 /** Decode bucket for an artwork slot: lists 256, cards 512, player 1024. */
 internal fun artTargetPx(size: Dp): Int = when {
-    size >= 300.dp -> 1024
+    // 1.9.9: player cover capped at 512px (was 1024). On a phone
+    // the cover slot is ~330dp; 512px is still sharp and uses a
+    // quarter of the bitmap/texture memory.
     size >= 100.dp -> 512
     else -> 256
 }
