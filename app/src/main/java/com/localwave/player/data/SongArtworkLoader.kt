@@ -45,7 +45,7 @@ object SongArtworkLoader {
     // at 512px max (see artTargetPx) in RGB_565 on old Android:
     // a 512px cover is ~0.5 MB instead of ~4 MB at 1024 ARGB.
     private val CACHE_KB =
-        if (Build.VERSION.SDK_INT <= 30) 8 * 1024 else 12 * 1024
+        if (Build.VERSION.SDK_INT <= 31) 8 * 1024 else 12 * 1024
     private const val MAX_EMBEDDED_BYTES = 12 * 1024 * 1024
 
     private val cache = object : LruCache<String, Bitmap>(CACHE_KB) {
@@ -186,7 +186,7 @@ object SongArtworkLoader {
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
             val options = BitmapFactory.Options().apply {
                 inSampleSize = artworkSampleSize(bounds.outWidth, bounds.outHeight, bucket)
-                if (Build.VERSION.SDK_INT <= 30) {
+                if (Build.VERSION.SDK_INT <= 31) {
                     inPreferredConfig = Bitmap.Config.RGB_565
                 }
             }
@@ -203,7 +203,7 @@ object SongArtworkLoader {
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         val options = BitmapFactory.Options().apply {
             inSampleSize = artworkSampleSize(bounds.outWidth, bounds.outHeight, bucket)
-            if (Build.VERSION.SDK_INT <= 30) {
+            if (Build.VERSION.SDK_INT <= 31) {
                 inPreferredConfig = Bitmap.Config.RGB_565
             }
         }

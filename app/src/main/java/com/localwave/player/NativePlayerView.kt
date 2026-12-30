@@ -3,71 +3,128 @@ package com.localwave.player
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.media.audiofx.AudioEffect
 import android.net.Uri
-import android.os.Build
 import android.provider.MediaStore
-import android.util.Log
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
-import android.widget.Button
+import android.widget.BaseAdapter
+import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.PopupMenu
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.media3.common.Player
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Equalizer
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.VectorGroup
+import androidx.compose.ui.graphics.vector.VectorNode
+import androidx.compose.ui.graphics.vector.VectorPath
+import androidx.compose.ui.graphics.vector.toPath
 import com.localwave.player.data.AppDatabase
+import com.localwave.player.data.ArtShape
 import com.localwave.player.data.FavoriteEntity
 import com.localwave.player.data.Song
 import com.localwave.player.data.SongArtworkLoader
 import com.localwave.player.playback.PlayerController
 import com.localwave.player.playback.PlayerService
 import com.localwave.player.playback.PlayerUiState
+import com.localwave.player.playback.QueueItem
+import com.localwave.player.ui.extractArtColor
+import com.localwave.player.util.LyricLine
+import com.localwave.player.util.SleepMode
+import com.localwave.player.util.currentLyricIndex
 import com.localwave.player.util.formatDuration
 import com.localwave.player.util.loadSidecarLyrics
+import com.localwave.player.util.lyricsAreSynced
+import com.localwave.player.util.NativeQueueGesture
+import com.localwave.player.util.nativeQueueGestureOutcome
+import com.localwave.player.util.nativeQueueCommitOrder
+import com.localwave.player.util.nativeQueueSectionSwap
+import com.localwave.player.util.pagerSlotIndex
+import com.localwave.player.util.vividArtStop
+import com.localwave.player.util.dynamicAccentArgb
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 /**
- * Full player for Android 11 and older (2.0.2): plain native
- * Views embedded INSIDE MainActivity's window via AndroidView.
- *
- * Why not a separate activity any more: on Sathi's Poco M2 Pro
- * (Android 11 / MIUI) the separate PlayerActivity window never
- * presented at all — in 2.0.1 even its bright teal diagnostic
- * first frame and teal window background never appeared, only
- * black, while Back still returned to the library. Manifest
- * audit: both activities were singleTop, same default
- * taskAffinity, no intent flags; PlayerActivity differed only
- * by excludeFromRecents, its theme, and plain Activity vs
- * ComponentActivity. Whatever MIUI does with that second
- * window, it does not present it.
- *
- * MainActivity's window demonstrably draws (the library), so
- * the player now lives in that same window as a native View
- * tree — no Compose player tree (which painted black in
- * 1.9.7/1.9.8), no second window, no dialog/bottom-sheet
- * window, no layers/clipping/animation. The library Scaffold
- * is not composed underneath while it shows.
- *
- * Playback state comes from the process-shared
- * [PlayerController]; favourites from the database flow.
- * Android 12+ keep the Compose morph player.
+ * Full player for Android 12 and older, SDK <= 31: plain native Views
+ * attached directly to MainActivity's content frame (the route proven
+ * on Sathi's Poco M2 Pro, SDK 31, where Compose player trees and a
+ * second window painted black). 2.0.8 beautifies it to match the
+ * Compose player: dark muted cover-colour gradient, rounded artwork,
+ * drawn icons instead of text buttons, swipe artwork for next /
+ * previous, double-tap artwork to seek, pull down to close.
  */
+/** Settings + library actions supplied by MainActivity. */
+data class NativePlayerActions(
+    val artShape: ArtShape = ArtShape.SQUARE,
+    val swipeArtwork: Boolean = true,
+    val doubleTapSeekSec: Int = 10,
+    val onAddToPlaylist: (Long?) -> Unit = {},
+    val onEditTags: (Long?) -> Unit = {},
+    val onSaveQueueAsPlaylist: (String) -> Unit = {}
+)
+
 class NativePlayerView(
     context: Context,
     private val controller: PlayerController,
+    private val actionsProvider: () -> NativePlayerActions? = { null },
     private val onClose: () -> Unit
-) : ScrollView(context) {
+) : FrameLayout(context) {
+
+    private val actions: NativePlayerActions
+        get() = actionsProvider() ?: NativePlayerActions()
 
     private var scope: CoroutineScope? = null
     private var stateJob: Job? = null
@@ -76,53 +133,108 @@ class NativePlayerView(
     private var currentSong: Song? = null
     private var shownSongId: Long? = null
     private var scrubbing = false
-    private var firstFrameLogged = false
 
-    private lateinit var artView: ImageView
+    private lateinit var content: LinearLayout
+    private lateinit var artFrame: FrameLayout
+    private lateinit var artView: RoundedImageView
+    private lateinit var prevArtView: RoundedImageView
+    private lateinit var nextArtView: RoundedImageView
+    private var artSizePx = 0
+    private var pagePx = 0f
+    private var pagerDragging = false
+    private var pagerAnimator: android.animation.ValueAnimator? = null
+    private var velocityTracker: VelocityTracker? = null
+    private lateinit var bgView: View
+    private lateinit var seekBubble: TextView
     private lateinit var titleView: TextView
     private lateinit var artistView: TextView
     private lateinit var seekBar: SeekBar
     private lateinit var posView: TextView
+    private lateinit var remainView: TextView
     private lateinit var durView: TextView
-    private lateinit var playBtn: Button
-    private lateinit var shuffleBtn: Button
-    private lateinit var repeatBtn: Button
-    private lateinit var favBtn: Button
+    private lateinit var playIcon: IconView
+    private lateinit var bufferingView: ProgressBar
+    private lateinit var shuffleIcon: IconView
+    private lateinit var repeatIcon: IconView
+    private var accentColor: Int = ACCENT
+    private val accentIcons = mutableListOf<IconView>()
+    private lateinit var favIcon: IconView
+    private lateinit var sleepIcon: IconView
+    private lateinit var sleepLabel: TextView
+    private lateinit var speedIcon: IconView
+    private lateinit var speedLabel: TextView
+    private lateinit var abIcon: IconView
+    private lateinit var abLabel: TextView
+    private var lyricsDialog: AlertDialog? = null
+    private var lyricsList: ListView? = null
+    private var lyricsAdapter: LyricsAdapter? = null
+    private var lyricsLines: List<LyricLine> = emptyList()
+    // Queue is a full-screen overlay inside this same window
+    // (2.0.13), never a dialog: no second window, no dialog
+    // touch interception, and the gesture state machine in
+    // QueueListView owns tap vs scroll vs long-press drag.
+    private var queueOverlay: LinearLayout? = null
+    private var queueListView: QueueListView? = null
+    private var queueAdapter: QueueAdapter? = null
+    private var queueUndoBar: LinearLayout? = null
+    private var lastQueueSignature: String? = null
+    private var queueDragging = false
+    private var dragEntryId = 0L
+    private var dragSection = -1
+    private var dragPosition = -1
+    private var dragMoved = false
+    private var lastDragY = 0f
+    private var queueAutoScrollActive = false
+    // After a drag commit the MediaController state still shows
+    // the pre-move order until the session replies; rebuilding
+    // the queue from that stale state snapped the dragged row
+    // back. Hold the dragged rows until state matches the
+    // committed order (or a short timeout, if a move is lost).
+    private var pendingQueueKeys: List<Pair<Long, Long>>? = null
+    private var pendingQueueSinceMs = 0L
 
     private fun dp(v: Int): Int =
         (v * resources.displayMetrics.density).toInt()
 
-    private fun text(sizeSp: Float, color: Int, bold: Boolean = false) =
-        TextView(context).apply {
-            textSize = sizeSp
-            setTextColor(color)
-            gravity = Gravity.CENTER
-            if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
-        }
-
-    private fun button(label: String, onClick: () -> Unit) =
-        Button(context).apply {
-            text = label
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            setBackgroundColor(0xFF2A2A2A.toInt())
-            setOnClickListener { onClick() }
-        }
+    /**
+     * Neighbour shown / reached by artwork swipe on this route.
+     * Same rule as the Compose player on the newer phone: the
+     * player's own next/previous index first (shuffle- and
+     * repeat-aware, so forward swipe still works at the physical
+     * end of the queue while shuffle/repeat has a next song),
+     * falling back to the physical queue neighbour when the
+     * player reports none (repeat-one, shuffle order exhausted)
+     * so a swipe can still move through the displayed queue.
+     */
+    private fun neighbourIndex(state: PlayerUiState, delta: Int): Int {
+        val playerIndex = if (delta > 0) state.nextQueueIndex
+            else state.previousQueueIndex
+        if (playerIndex in state.queue.indices &&
+            playerIndex != state.queueIndex
+        ) return playerIndex
+        return pagerSlotIndex(
+            state.queueIndex, delta, state.queue.size,
+            state.repeatMode == Player.REPEAT_MODE_ALL
+        )
+    }
 
     init {
-        setBackgroundColor(BG)
-        buildPlayer()
-        viewTreeObserver.addOnDrawListener {
-            if (!firstFrameLogged) {
-                firstFrameLogged = true
-                Log.i(
-                    TAG,
-                    "native embedded player first frame drawn, sdk=" +
-                        "${Build.VERSION.SDK_INT} hwAccel=" +
-                        "$isHardwareAccelerated"
-                )
-            }
+        isClickable = true
+        isFocusable = true
+        setLayerType(LAYER_TYPE_NONE, null)
+        setBackgroundColor(0xFF0A0A0A.toInt())
+        // Gradient lives on its own hardware layer: moving the
+        // artwork strip then composites over a cached texture
+        // instead of repainting the full-screen gradient each frame.
+        bgView = View(context).apply {
+            setLayerType(LAYER_TYPE_HARDWARE, null)
         }
+        addView(bgView, LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+        applyBackground(null)
+        buildPlayer()
     }
 
     override fun onAttachedToWindow() {
@@ -138,12 +250,12 @@ class NativePlayerView(
                     renderFav(controller.state.value)
                 }
         }
-        stateJob = s.launch {
-            controller.state.collect { render(it) }
-        }
+        stateJob = s.launch { controller.state.collect { render(it) } }
     }
 
     override fun onDetachedFromWindow() {
+        lyricsDialog?.dismiss(); lyricsDialog = null
+        closeQueue()
         stateJob?.cancel()
         favJob?.cancel()
         scope?.cancel()
@@ -151,83 +263,281 @@ class NativePlayerView(
         super.onDetachedFromWindow()
     }
 
-    private fun buildPlayer() {
-        val dao = AppDatabase.get(context).musicDao()
-        val root = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(BG)
-            setPadding(dp(24), dp(16), dp(24), dp(16))
+    /** Back closes the queue overlay first, then the player. */
+    fun handleBack(): Boolean {
+        if (queueOverlay == null) return false
+        closeQueue()
+        return true
+    }
+
+    /** Dark muted cover-colour gradient, near-black at the bottom. */
+    private fun applyBackground(artColor: Int?) {
+        val stops = if (artColor == null) {
+            intArrayOf(0xFF2B2B2B.toInt(), 0xFF171717.toInt(), 0xFF0A0A0A.toInt())
+        } else {
+            intArrayOf(
+                vividArtStop(artColor, true, 0),
+                vividArtStop(artColor, true, 1),
+                vividArtStop(artColor, true, 2)
+            )
+        }
+        bgView.background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM, stops
+        )
+        // Same dynamic accent as the Compose player: derived
+        // from the cover, used for the play circle, seek ring /
+        // progress and active icons (pink in Sathi's screenshot).
+        accentColor = artColor?.let { dynamicAccentArgb(it, true) }
+            ?: ACCENT
+        applyAccent()
+    }
+
+    private fun applyAccent() {
+        if (!::playIcon.isInitialized) return
+        (playIcon.background as? GradientDrawable)?.setColor(accentColor)
+        bufferingView.indeterminateTintList =
+            ColorStateList.valueOf(Color.BLACK)
+        val seekProgress = seekBar.progress
+        seekBar.progressDrawable = seekTrackDrawable()
+        seekBar.progress = seekProgress
+        seekBar.thumb = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(0xFF171423.toInt())
+            setStroke(dp(3), accentColor)
+            setSize(dp(18), dp(18))
+        }
+        seekBar.thumbOffset = dp(9)
+        accentIcons.forEach { it.accentColor = accentColor }
+    }
+
+    private fun label(sizeSp: Float, color: Int, bold: Boolean = false) =
+        TextView(context).apply {
+            textSize = sizeSp
+            setTextColor(color)
+            if (bold) setTypeface(typeface, Typeface.BOLD)
         }
 
-        root.addView(
-            text(13f, Color.WHITE, bold = true).apply {
-                text = "Music ${appVersion()} · Android " +
-                    "${Build.VERSION.RELEASE} · native player"
-                setBackgroundColor(DIAG_BG)
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-            },
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(12) }
-        )
+    private fun iconButton(
+        kind: IconKind, sizeDp: Int, desc: String,
+        glyphDp: Int = 24, onClick: () -> Unit
+    ): IconView = IconView(context, kind).apply {
+        glyphFraction = glyphDp.toFloat() / sizeDp
+        accentIcons += this
+        contentDescription = desc
+        isClickable = true
+        isFocusable = true
+        background = ripplelessCircle()
+        setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+    }
 
+    private fun ripplelessCircle(): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(0x00000000)
+        }
+
+    private fun pill(): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dp(999).toFloat()
+        setColor(0x24FFFFFF)
+    }
+
+    /** 3dp rounded track: 25% white behind, accent progress. */
+    private fun seekTrackDrawable() =
+        android.graphics.drawable.LayerDrawable(
+            arrayOf(
+                GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(2).toFloat()
+                    setColor(0x40FFFFFF)
+                    setSize(0, dp(3))
+                },
+                android.graphics.drawable.ClipDrawable(
+                    GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(2).toFloat()
+                        setColor(accentColor)
+                        setSize(0, dp(3))
+                    },
+                    Gravity.START,
+                    android.graphics.drawable.ClipDrawable.HORIZONTAL
+                )
+            )
+        ).apply {
+            setId(0, android.R.id.background)
+            setId(1, android.R.id.progress)
+        }
+
+    private fun buildPlayer() {
+        val dao = AppDatabase.get(context).musicDao()
+        content = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(6), dp(20), dp(16))
+        }
+        // Drag handle, like the Compose player.
+        content.addView(View(context).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(2).toFloat()
+                setColor(0x88FFFFFF.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(8)
+            }
+        })
+
+        // Header: pull-down chevron, title, queue.
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        header.addView(button("Close") { onClose() })
+        header.addView(iconButton(IconKind.CHEVRON_DOWN, 44, "Close player") {
+            onClose()
+        })
         header.addView(
-            text(14f, MUTED, bold = true).apply { text = "NOW PLAYING" },
+            label(13f, MUTED, bold = true).apply {
+                text = "NOW PLAYING"
+                gravity = Gravity.CENTER
+                letterSpacing = 0.12f
+            },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
-        header.addView(button("Queue") { showQueue() })
-        root.addView(
-            header,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        )
+        header.addView(iconButton(IconKind.QUEUE, 44, "Play queue") {
+            showQueue()
+        })
+        content.addView(header, matchWrap())
 
-        artView = ImageView(context).apply {
-            setBackgroundColor(0xFF2A2A2A.toInt())
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            contentDescription = "Album cover"
+        // Artwork pager strip: previous / current / next covers,
+        // neighbours fully off-frame at rest, entering while
+        // dragging (YouTube-Music style, like Compose). Shape
+        // follows the Artwork setting: Square / Round / Original.
+        artFrame = FrameLayout(context).apply { clipChildren = true; clipToPadding = true }
+        val radius = when (actions.artShape) {
+            ArtShape.ROUND -> dp(999).toFloat()
+            else -> dp(32).toFloat()
         }
-        val artSize = minOf(
-            resources.displayMetrics.widthPixels - dp(48), dp(340)
-        ).coerceAtLeast(dp(160))
-        root.addView(
-            artView,
+        fun coverView(): RoundedImageView =
+            RoundedImageView(context, radius).apply {
+                // Hardware layer: rounded clip + bitmap scale are
+                // rendered once into a texture; swipe frames only
+                // translate that texture on the GPU.
+                setLayerType(LAYER_TYPE_HARDWARE, null)
+                setBackgroundColor(0x33FFFFFF)
+                scaleType = if (actions.artShape == ArtShape.ORIGINAL)
+                    ImageView.ScaleType.FIT_CENTER
+                else ImageView.ScaleType.CENTER_CROP
+            }
+        prevArtView = coverView()
+        nextArtView = coverView()
+        artView = coverView().apply {
+            contentDescription = "Album cover. Swipe for next or previous song, double-tap to seek."
+        }
+        val coverParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        artFrame.addView(prevArtView, FrameLayout.LayoutParams(coverParams))
+        artFrame.addView(nextArtView, FrameLayout.LayoutParams(coverParams))
+        artFrame.addView(artView, coverParams)
+        seekBubble = label(17f, Color.WHITE, bold = true).apply {
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x66000000)
+            }
+            visibility = View.INVISIBLE
+        }
+        artFrame.addView(
+            seekBubble,
+            FrameLayout.LayoutParams(dp(92), dp(92), Gravity.CENTER)
+        )
+        // Fit the whole player on one screen, no scrolling, and
+        // use the space freed by removing the volume row and the
+        // bottom pills (2.0.15): artwork is capped by the height
+        // left after the fixed rows (header/title/seek/transport/
+        // tools), not only by width, so the cover grows to fill
+        // the blank space instead of leaving it empty below.
+        val dm = resources.displayMetrics
+        val widthDp = dm.widthPixels / dm.density
+        val heightDp = dm.heightPixels / dm.density
+        val artDp = minOf(widthDp - 40f, heightDp - 432f)
+            .coerceIn(180f, 440f)
+        val artSize = dp(artDp.toInt())
+        artSizePx = artSize
+        pagePx = (artSize + dp(16)).toFloat()
+        // Neighbour offsets are fixed once; only the strip offset
+        // changes per frame. Neighbours stay VISIBLE and are
+        // clipped by artFrame at rest (no visibility toggles,
+        // which forced relayout/invalidate on every move).
+        prevArtView.translationX = -pagePx
+        nextArtView.translationX = pagePx
+        layoutNeighbourCovers(0f)
+        content.addView(
+            artFrame,
             LinearLayout.LayoutParams(artSize, artSize).apply {
-                topMargin = dp(16)
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(8)
             }
         )
+        installArtworkGestures()
 
-        titleView = text(20f, Color.WHITE, bold = true).apply {
+        val titleRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        titleView = label(24f, Color.WHITE, bold = true).apply {
             maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
             text = "Nothing playing"
         }
-        root.addView(
-            titleView,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(20) }
+        titleCol.addView(titleView, matchWrap())
+        artistView = label(16f, MUTED).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        titleCol.addView(artistView, matchWrap().apply { topMargin = dp(3) })
+        titleRow.addView(
+            titleCol,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
-        artistView = text(15f, MUTED).apply { maxLines = 2 }
-        root.addView(
-            artistView,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(4) }
-        )
+        favIcon = iconButton(IconKind.HEART, 52, "Favourite", glyphDp = 30) {
+            val id = controller.state.value.currentSongId
+                ?: return@iconButton
+            val wasLiked = id in favoriteIds
+            scope?.launch {
+                if (wasLiked) dao.removeFavorite(id)
+                else dao.addFavorite(FavoriteEntity(id))
+            }
+            toast(
+                if (wasLiked) "Removed from Liked songs"
+                else "Added to Liked songs — find it in Playlists"
+            )
+        }
+        titleRow.addView(favIcon)
+        content.addView(titleRow, matchWrap().apply { topMargin = dp(14) })
 
         seekBar = SeekBar(context).apply {
             max = 1000
+            // ThinSlider look from the Compose player: 3dp
+            // accent progress, 25% white track, hollow ring
+            // thumb (surface fill, 3dp accent border, 18dp).
+            progressTintList = ColorStateList.valueOf(accentColor)
+            progressBackgroundTintList =
+                ColorStateList.valueOf(0x40FFFFFF)
+            progressDrawable = seekTrackDrawable()
+            thumb = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0xFF171423.toInt())
+                setStroke(dp(3), accentColor)
+                setSize(dp(18), dp(18))
+            }
+            thumbOffset = dp(9)
+            splitTrack = false
             setOnSeekBarChangeListener(object :
                 SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(
@@ -252,21 +562,16 @@ class NativePlayerView(
                 }
             })
         }
-        root.addView(
-            seekBar,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(16) }
-        )
+        content.addView(seekBar, matchWrap().apply { topMargin = dp(6) })
         val times = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
         }
-        posView = text(13f, MUTED).apply {
-            gravity = Gravity.START
-            text = "0:00"
+        posView = label(12f, MUTED).apply { text = "0:00" }
+        remainView = label(12f, MUTED).apply {
+            gravity = Gravity.CENTER
+            text = "-0:00"
         }
-        durView = text(13f, MUTED).apply {
+        durView = label(12f, MUTED).apply {
             gravity = Gravity.END
             text = "0:00"
         }
@@ -275,165 +580,693 @@ class NativePlayerView(
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
         times.addView(
+            remainView,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        times.addView(
             durView,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
-        root.addView(
-            times,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        )
+        content.addView(times, matchWrap())
 
+        // Transport exactly like the Compose player on the
+        // newer phone (2.0.16): Material filled icons in a dark
+        // rounded pill, accent-filled play circle. Add to
+        // playlist / Edit tags are NOT on the player screen;
+        // they live in the queue row menu. Shuffle is tap-only,
+        // Repeat is back beside Next.
         val controls = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-        }
-        shuffleBtn = button("Shuffle") { controller.toggleShuffle() }
-        val prevBtn = button("Prev") { controller.previousTrack() }
-        playBtn = button("Play") { controller.togglePlayPause() }
-        val nextBtn = button("Next") { controller.next() }
-        repeatBtn = button("Repeat") { controller.cycleRepeat() }
-        for (b in listOf(shuffleBtn, prevBtn, playBtn, nextBtn, repeatBtn)) {
-            controls.addView(
-                b,
-                LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-                ).apply { marginStart = dp(3); marginEnd = dp(3) }
-            )
-        }
-        root.addView(
-            controls,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(12) }
-        )
-
-        val extras = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        favBtn = button("Like") {
-            val id = controller.state.value.currentSongId ?: return@button
-            val wasLiked = id in favoriteIds
-            scope?.launch {
-                if (wasLiked) dao.removeFavorite(id)
-                else dao.addFavorite(FavoriteEntity(id))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(40).toFloat()
+                setColor(0x8C171423.toInt())
             }
-            toast(if (wasLiked) "Removed from Liked songs"
-                  else "Added to Liked songs")
+            setPadding(dp(12), dp(8), dp(12), dp(8))
         }
-        extras.addView(favBtn, weightParams())
-        extras.addView(button("Lyrics") { showLyrics() }, weightParams())
-        extras.addView(button("Share") { share() }, weightParams())
-        extras.addView(button("Equalizer") { equalizer() }, weightParams())
-        root.addView(
-            extras,
-            LinearLayout.LayoutParams(
+        shuffleIcon = iconButton(
+            IconKind.SHUFFLE, 48, "Shuffle"
+        ) {
+            controller.toggleShuffle()
+        }
+        val prevIcon = iconButton(
+            IconKind.PREVIOUS, 56, "Previous song", glyphDp = 42
+        ) {
+            val state = controller.state.value
+            val target = neighbourIndex(state, -1)
+            if (target >= 0 && state.positionMs <= 3000) {
+                animatePagerCommit(1) {
+                    controller.playQueueIndex(target)
+                }
+            } else {
+                controller.previous()
+            }
+        }
+        playIcon = IconView(context, IconKind.PAUSE).apply {
+            contentDescription = "Play or pause"
+            isClickable = true
+            isFocusable = true
+            filledCircle = true
+            glyphFraction = 42f / 76f
+            elevation = dp(6).toFloat()
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(accentColor)
+            }
+            setOnClickListener { controller.togglePlayPause() }
+        }
+        val nextIcon = iconButton(
+            IconKind.NEXT, 56, "Next song", glyphDp = 42
+        ) {
+            val target = neighbourIndex(controller.state.value, 1)
+            if (target >= 0) {
+                animatePagerCommit(-1) {
+                    controller.playQueueIndex(target)
+                }
+            } else {
+                controller.next()
+            }
+        }
+        repeatIcon = iconButton(
+            IconKind.REPEAT, 48, "Repeat"
+        ) { controller.cycleRepeat() }
+        val playFrame = FrameLayout(context).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(76), dp(76)).apply {
+                marginStart = dp(8); marginEnd = dp(8)
+            }
+        }
+        playIcon.layoutParams = FrameLayout.LayoutParams(dp(76), dp(76))
+        playFrame.addView(playIcon)
+        bufferingView = ProgressBar(context).apply {
+            isIndeterminate = true
+            visibility = View.GONE
+            indeterminateTintList = ColorStateList.valueOf(ACCENT)
+        }
+        playFrame.addView(
+            bufferingView,
+            FrameLayout.LayoutParams(dp(72), dp(72), Gravity.CENTER)
+        )
+        controls.addView(shuffleIcon)
+        controls.addView(prevIcon)
+        controls.addView(playFrame)
+        controls.addView(nextIcon)
+        controls.addView(repeatIcon)
+        content.addView(controls, matchWrap().apply { topMargin = dp(10) })
+
+        // Tools bar, same six tools as the Compose player.
+        val tools = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(28).toFloat()
+                setColor(0x8C171423.toInt())
+            }
+            setPadding(dp(4), dp(10), dp(4), dp(10))
+        }
+        sleepIcon = IconView(context, IconKind.SLEEP)
+        sleepLabel = label(11f, MUTED).apply {
+            text = "Sleep"; gravity = Gravity.CENTER; maxLines = 1
+        }
+        speedIcon = IconView(context, IconKind.SPEED)
+        speedLabel = label(11f, MUTED).apply {
+            text = "1.0\u00d7"; gravity = Gravity.CENTER; maxLines = 1
+        }
+        abIcon = IconView(context, IconKind.AB_REPEAT)
+        abLabel = label(11f, MUTED).apply {
+            text = "A-B"; gravity = Gravity.CENTER; maxLines = 1
+        }
+        tools.addView(toolCell(
+            IconView(context, IconKind.LYRICS),
+            label(11f, MUTED).apply {
+                text = "Lyrics"; gravity = Gravity.CENTER
+            }
+        ) { showLyrics() })
+        tools.addView(toolCell(sleepIcon, sleepLabel) { showSleep() })
+        tools.addView(toolCell(speedIcon, speedLabel) { showSpeed() })
+        tools.addView(toolCell(
+            IconView(context, IconKind.EQUALIZER),
+            label(11f, MUTED).apply {
+                text = "Equalizer"; gravity = Gravity.CENTER; maxLines = 1
+            }
+        ) { equalizer() })
+        tools.addView(toolCell(
+            IconView(context, IconKind.SHARE),
+            label(11f, MUTED).apply {
+                text = "Share"; gravity = Gravity.CENTER
+            }
+        ) { share() })
+        tools.addView(toolCell(abIcon, abLabel) {
+            controller.cycleAbRepeat()
+        })
+        content.addView(tools, matchWrap().apply { topMargin = dp(10) })
+
+        // Sized to fit the screen height (artwork capped above),
+        // so there is no scroll overflow; the ScrollView remains
+        // only as a safety net on very short screens.
+        val scroll = ScrollView(context).apply {
+            isFillViewport = true
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        scroll.addView(
+            content,
+            FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
+            )
         )
-
-        root.addView(
-            text(11f, MUTED).apply {
-                text = "Music ${appVersion()} · Android " +
-                    "${Build.VERSION.RELEASE} · native player"
-            },
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(16) }
-        )
-
         addView(
-            root,
+            scroll,
             LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+                ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
         render(controller.state.value)
     }
 
-    private fun weightParams() = LinearLayout.LayoutParams(
-        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-    ).apply { marginStart = dp(3); marginEnd = dp(3) }
+    private fun matchWrap() = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.WRAP_CONTENT
+    )
 
-    private fun appVersion(): String = runCatching {
-        context.packageManager
-            .getPackageInfo(context.packageName, 0).versionName
-    }.getOrNull() ?: "?"
+    private fun toolCell(
+        icon: IconView, text: TextView, onClick: () -> Unit
+    ): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        isClickable = true
+        isFocusable = true
+        setPadding(dp(2), dp(6), dp(2), dp(6))
+        icon.glyphFraction = 24f / 28f
+        accentIcons += icon
+        icon.layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
+        addView(icon)
+        text.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(3) }
+        addView(text)
+        setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        )
+    }
+
+    /**
+     * Pager strip offset. Hot path (every touch move / animation
+     * frame): three translationX writes on hardware-layered covers.
+     * No layout, no visibility change, no dp() maths, no redraw of
+     * the gradient or the rest of the player.
+     */
+    private fun layoutNeighbourCovers(offsetPx: Float) {
+        artView.translationX = offsetPx
+        prevArtView.translationX = offsetPx - pagePx
+        nextArtView.translationX = offsetPx + pagePx
+    }
+
+    // ---- Gestures: one direction-locked owner on the artwork ----
+    private var downX = 0f
+    private var downY = 0f
+    private var downTime = 0L
+    private var gestureAxis = 0 // 0 undecided, 1 horizontal, 2 vertical
+    private var lastTapTime = 0L
+    private var lastTapX = 0f
+    private var seekTotalSec = 0
+    private var seekBubbleUntil = 0L
+
+    private fun installArtworkGestures() {
+        val slop = ViewConfiguration.get(context).scaledTouchSlop
+        artFrame.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    // Raw coordinates: immune to the artwork /
+                    // content moving under the finger mid-gesture.
+                    downX = event.rawX; downY = event.rawY
+                    downTime = event.eventTime
+                    gestureAxis = 0
+                    pagerAnimator?.cancel()
+                    velocityTracker?.recycle()
+                    velocityTracker = VelocityTracker.obtain()
+                        .also { it.addMovement(event) }
+                    artView.animate().cancel()
+                    content.animate().cancel()
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    velocityTracker?.addMovement(event)
+                    val dx = event.rawX - downX
+                    val dy = event.rawY - downY
+                    if (gestureAxis == 0 &&
+                        (abs(dx) > slop || abs(dy) > slop)
+                    ) {
+                        // Horizontal bias: a forward swipe is
+                        // rarely perfectly level, and locking it
+                        // vertical (pull-down) ate the swipe.
+                        gestureAxis = when {
+                            abs(dx) > slop &&
+                                abs(dx) >= abs(dy) * 0.55f -> 1
+                            abs(dy) > slop &&
+                                abs(dy) > abs(dx) * 1.4f -> 2
+                            else -> 0
+                        }
+                    }
+                    when (gestureAxis) {
+                        1 -> {
+                            pagerDragging = true
+                            val state = controller.state.value
+                            val canPrev = actions.swipeArtwork &&
+                                neighbourIndex(state, -1) >= 0
+                            val canNext = actions.swipeArtwork &&
+                                neighbourIndex(state, 1) >= 0
+                            val offset = when {
+                                dx > 0 && !canPrev -> dx * 0.25f
+                                dx < 0 && !canNext -> dx * 0.25f
+                                else -> dx.coerceIn(-pagePx, pagePx)
+                            }
+                            layoutNeighbourCovers(offset)
+                        }
+                        2 -> if (dy > 0) content.translationY = dy * 0.85f
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    velocityTracker?.addMovement(event)
+                    velocityTracker?.computeCurrentVelocity(1000)
+                    val velocityX = velocityTracker?.xVelocity ?: 0f
+                    velocityTracker?.recycle()
+                    velocityTracker = null
+                    pagerDragging = false
+                    val dx = event.rawX - downX
+                    val dy = event.rawY - downY
+                    val cancelled =
+                        event.actionMasked == MotionEvent.ACTION_CANCEL
+                    // Commit on distance OR a fast fling in the
+                    // drag direction (short quick flicks count).
+                    // A clear long swipe commits even on CANCEL:
+                    // MIUI can cancel the stream mid-swipe, which
+                    // previously snapped forward swipes back.
+                    val fling = abs(velocityX) > 450f &&
+                        abs(dx) > dp(16) &&
+                        (velocityX > 0) == (dx > 0)
+                    when {
+                        gestureAxis == 1 &&
+                            ((abs(dx) > dp(40) || fling) &&
+                                !cancelled ||
+                                abs(dx) > dp(72)) &&
+                            actions.swipeArtwork -> {
+                            // Swipe left = next, right = previous.
+                            // Settle the strip on the neighbour,
+                            // then change song; render() resets
+                            // the strip when the new song lands.
+                            val state = controller.state.value
+                            val target = neighbourIndex(
+                                state, if (dx < 0) 1 else -1
+                            )
+                            if (target < 0) {
+                                // No neighbour that way: snap
+                                // back instead of settling on an
+                                // empty slot with no song change.
+                                animatePagerTo(0f, velocityX) {}
+                            } else if (dx < 0) {
+                                animatePagerCommit(-1, velocityX) {
+                                    controller.playQueueIndex(target)
+                                }
+                            } else {
+                                animatePagerCommit(1, velocityX) {
+                                    controller.playQueueIndex(target)
+                                }
+                            }
+                        }
+                        !cancelled && gestureAxis == 2 &&
+                            dy > dp(110) -> {
+                            content.animate()
+                                .translationY(height.toFloat())
+                                .setDuration(200)
+                                .withEndAction {
+                                    content.translationY = 0f
+                                    onClose()
+                                }.start()
+                        }
+                        gestureAxis == 0 && !cancelled -> {
+                            layoutNeighbourCovers(0f)
+                            content.translationY = 0f
+                            handleArtworkTap(event)
+                        }
+                        else -> {
+                            animatePagerTo(0f, velocityX) {}
+                            content.animate().translationY(0f)
+                                .setDuration(160).start()
+                        }
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    /** Double-tap artwork: seek by the Settings step, accumulating. */
+    private fun handleArtworkTap(event: MotionEvent) {
+        val now = event.eventTime
+        val doubleTapWindow =
+            ViewConfiguration.getDoubleTapTimeout().toLong()
+        if (actions.doubleTapSeekSec > 0 &&
+            now - lastTapTime <= doubleTapWindow &&
+            abs(event.x - lastTapX) < dp(80)
+        ) {
+            val forward = event.x >= artFrame.width / 2f
+            val stepSec = actions.doubleTapSeekSec
+            val step = if (forward) stepSec else -stepSec
+            if (now > seekBubbleUntil) seekTotalSec = 0
+            seekTotalSec += step
+            if (seekTotalSec == 0) seekTotalSec = step
+            controller.seekBy(step * 1000L)
+            seekBubble.text =
+                (if (seekTotalSec > 0) "+" else "") + "${seekTotalSec}s"
+            val params = seekBubble.layoutParams as FrameLayout.LayoutParams
+            params.gravity = Gravity.CENTER_VERTICAL or
+                if (forward) Gravity.END else Gravity.START
+            params.marginStart = dp(28)
+            params.marginEnd = dp(28)
+            seekBubble.layoutParams = params
+            seekBubble.visibility = View.VISIBLE
+            seekBubbleUntil = now + 800
+            seekBubble.postDelayed({
+                if (System.currentTimeMillis() >= seekBubbleUntil - 50) {
+                    seekBubble.visibility = View.INVISIBLE
+                    seekTotalSec = 0
+                }
+            }, 850)
+            lastTapTime = 0L
+        } else {
+            lastTapTime = now
+            lastTapX = event.x
+        }
+    }
+
+    /**
+     * Slide the pager strip one page (direction -1 = next cover
+     * enters from the right, +1 = previous from the left), then
+     * change song. render() resets the strip when the new song
+     * lands, so the neighbour cover stays exactly in place.
+     */
+    private fun animatePagerCommit(
+        direction: Int,
+        velocityXPxPerSec: Float = 0f,
+        action: () -> Unit
+    ) {
+        animatePagerTo(direction * pagePx, velocityXPxPerSec, action)
+    }
+
+    /**
+     * Settle the strip to [target]. Duration follows the release
+     * velocity (fast fling = quick settle, slow drag = gentle),
+     * clamped 150-320 ms. ValueAnimator is vsync-paced, and only
+     * translationX changes per frame.
+     */
+    private fun animatePagerTo(
+        target: Float,
+        velocityXPxPerSec: Float,
+        action: () -> Unit
+    ) {
+        val start = artView.translationX
+        if (start == target) {
+            action()
+            return
+        }
+        pagerAnimator?.cancel()
+        val distance = abs(target - start)
+        val speed = abs(velocityXPxPerSec)
+        val durationMs = if (speed > 400f) {
+            (distance / speed * 1000f).toLong().coerceIn(150L, 320L)
+        } else {
+            (180f + 140f * distance / pagePx.coerceAtLeast(1f))
+                .toLong().coerceIn(180L, 320L)
+        }
+        pagerDragging = true
+        var actionDone = false
+        fun finish() {
+            if (actionDone) return
+            actionDone = true
+            pagerDragging = false
+            layoutNeighbourCovers(target)
+            action()
+        }
+        val animator = android.animation.ValueAnimator
+            .ofFloat(start, target)
+        animator.duration = durationMs
+        animator.interpolator =
+            android.view.animation.DecelerateInterpolator(1.6f)
+        animator.addUpdateListener {
+            layoutNeighbourCovers(it.animatedValue as Float)
+        }
+        animator.addListener(object :
+            android.animation.AnimatorListenerAdapter() {
+            // Cancel still commits: a new touch (or a stalled
+            // frame on the Poco) must not swallow the song
+            // change the swipe already asked for.
+            override fun onAnimationCancel(
+                animation: android.animation.Animator
+            ) { finish() }
+            override fun onAnimationEnd(
+                animation: android.animation.Animator
+            ) { finish() }
+        })
+        pagerAnimator = animator
+        animator.start()
+        // Watchdog: if the animator never ends, commit anyway.
+        artFrame.postDelayed({ finish() }, durationMs + 250L)
+    }
 
     private fun toast(msg: String) =
         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
 
     private fun render(state: PlayerUiState) {
-        titleView.text = state.title.ifBlank { "Nothing playing" }
-        artistView.text = listOf(state.artist, state.album)
-            .filter { it.isNotBlank() }.joinToString(" • ")
-        playBtn.text = if (state.showPauseIcon) "Pause" else "Play"
-        shuffleBtn.text = if (state.shuffle) "Shuffle on" else "Shuffle"
-        repeatBtn.text = when (state.repeatMode) {
-            Player.REPEAT_MODE_ONE -> "Repeat one"
-            Player.REPEAT_MODE_ALL -> "Repeat all"
-            else -> "Repeat"
+        // Position ticker fires every 500 ms; only touch views
+        // whose value actually changed, and skip queue/lyrics
+        // refresh while the artwork pager is moving so swipe
+        // frames never compete with list relayout.
+        val newTitle = state.title.ifBlank { "Nothing playing" }
+        if (titleView.text.toString() != newTitle) {
+            titleView.text = newTitle
         }
+        val newArtist = listOf(state.artist, state.album)
+            .filter { it.isNotBlank() }.joinToString(" • ")
+        if (artistView.text.toString() != newArtist) {
+            artistView.text = newArtist
+        }
+        playIcon.kind =
+            if (state.showPauseIcon) IconKind.PAUSE else IconKind.PLAY
+        playIcon.contentDescription =
+            if (state.showPauseIcon) "Pause" else "Play"
+        shuffleIcon.active = state.shuffle
+        repeatIcon.active =
+            state.repeatMode != Player.REPEAT_MODE_OFF
+        repeatIcon.badgeOne =
+            state.repeatMode == Player.REPEAT_MODE_ONE
         if (!scrubbing) {
             val d = state.durationMs.coerceAtLeast(0)
             seekBar.progress =
                 if (d > 0) (state.positionMs * 1000 / d).toInt()
                     .coerceIn(0, 1000) else 0
             posView.text = formatDuration(state.positionMs)
+            remainView.text = "-" + formatDuration(
+                (d - state.positionMs).coerceAtLeast(0)
+            )
             durView.text = formatDuration(d)
         }
+        bufferingView.visibility =
+            if (state.isBuffering) View.VISIBLE else View.GONE
+        // Tool labels/active states, same wording as Compose.
+        val sleepActive = state.sleepRemainingSec != null ||
+            state.sleepMode != SleepMode.OFF
+        sleepIcon.active = sleepActive
+        sleepLabel.text = state.sleepRemainingSec?.let {
+            "${it / 60}:${"%02d".format(it % 60)}"
+        } ?: when (state.sleepMode) {
+            SleepMode.END_OF_SONG -> "Song end"
+            SleepMode.END_OF_QUEUE -> "Queue end"
+            else -> "Sleep"
+        }
+        sleepLabel.setTextColor(if (sleepActive) accentColor else MUTED)
+        speedIcon.active = state.speed != 1f
+        speedLabel.text = "${state.speed}\u00d7"
+        speedLabel.setTextColor(
+            if (state.speed != 1f) accentColor else MUTED
+        )
+        abIcon.active = state.abStartMs != null
+        abLabel.text = when {
+            state.abStartMs != null && state.abEndMs != null ->
+                "A-B ${formatDuration(state.abStartMs)}-" +
+                    formatDuration(state.abEndMs)
+            state.abStartMs != null ->
+                "A ${formatDuration(state.abStartMs)}"
+            else -> "A-B"
+        }
+        abLabel.setTextColor(
+            if (state.abStartMs != null) accentColor else MUTED
+        )
         renderFav(state)
+        if (!pagerDragging) {
+            updateLyricsHighlight(state)
+            // Refresh the queue only when something it shows
+            // actually changed. Notifying on every 500 ms position
+            // tick rebuilt the rows under the finger and ate row
+            // taps, so tapping a queue song did not play it.
+            val signature = buildString {
+                append(state.queueIndex).append('|')
+                append(state.shuffle).append('|')
+                append(state.repeatMode).append('|')
+                append(state.isPlaying).append('|')
+                append(state.queueSource).append('|')
+                state.queue.forEach {
+                    append(it.entryId).append(':')
+                        .append(it.songId).append(',')
+                }
+            }
+            val pending = pendingQueueKeys
+            if (pending != null) {
+                val keys = state.queue.map { it.entryId to it.songId }
+                if (keys == pending ||
+                    System.currentTimeMillis() - pendingQueueSinceMs >
+                    3000L
+                ) {
+                    pendingQueueKeys = null
+                    lastQueueSignature = null
+                }
+            }
+            if (pendingQueueKeys == null &&
+                signature != lastQueueSignature && !queueDragging
+            ) {
+                lastQueueSignature = signature
+                queueAdapter?.notifyDataSetChanged()
+            }
+        }
         if (state.currentSongId != shownSongId) {
+            layoutNeighbourCovers(0f)
             shownSongId = state.currentSongId
-            artView.setImageBitmap(null)
             val artwork = state.artwork
             val id = state.currentSongId
+            // Instant paint from cache (neighbour was predecoded
+            // during the previous song, so a swipe commit lands
+            // with the cover already on screen).
+            SongArtworkLoader.peek(artwork, 512)?.let {
+                artView.setImageBitmap(it)
+            }
             scope?.launch {
                 currentSong = if (id == null) null else withContext(
                     Dispatchers.IO
                 ) { lookupSong(id) }
-                // 384px is plenty for the cover slot and keeps
-                // bitmap memory tiny.
-                val bmp = SongArtworkLoader.load(context, artwork, 384)
-                if (shownSongId == id && bmp != null) {
-                    artView.setImageBitmap(bmp)
+                val prevItem = state.queue.getOrNull(
+                    neighbourIndex(state, -1)
+                )
+                val nextItem = state.queue.getOrNull(
+                    neighbourIndex(state, 1)
+                )
+                // Current + neighbours decode in parallel (512px,
+                // RGB_565 on this route), not one after another.
+                val bmpDeferred = async {
+                    SongArtworkLoader.load(context, artwork, 512)
                 }
-            } ?: run {
-                // Not attached yet (initial render from init):
-                // onAttachedToWindow's state collection re-renders
-                // and loads artwork then; reset so it retries.
-                shownSongId = null
-            }
+                val prevDeferred = async {
+                    prevItem?.let {
+                        SongArtworkLoader.load(context, it.artwork, 512)
+                    }
+                }
+                val nextDeferred = async {
+                    nextItem?.let {
+                        SongArtworkLoader.load(context, it.artwork, 512)
+                    }
+                }
+                val bmp = bmpDeferred.await()
+                if (shownSongId == id) {
+                    artView.setImageBitmap(bmp)
+                    applyBackground(
+                        bmp?.let {
+                            withContext(Dispatchers.Default) {
+                                runCatching { extractArtColor(it) }
+                                    .getOrNull()
+                            }
+                        }
+                    )
+                }
+                val prevBmp = prevDeferred.await()
+                val nextBmp = nextDeferred.await()
+                if (shownSongId == id) {
+                    prevArtView.setImageBitmap(prevBmp)
+                    nextArtView.setImageBitmap(nextBmp)
+                }
+                // Warm +-2 so rapid repeated swipes never wait on
+                // a decode mid-gesture.
+                for (idx in intArrayOf(
+                    state.queueIndex - 2, state.queueIndex + 2
+                )) {
+                    state.queue.getOrNull(idx)?.let { item ->
+                        launch {
+                            SongArtworkLoader.load(
+                                context, item.artwork, 512
+                            )
+                        }
+                    }
+                }
+            } ?: run { shownSongId = null }
         }
     }
 
     private fun renderFav(state: PlayerUiState) {
         val liked = state.currentSongId != null &&
             state.currentSongId in favoriteIds
-        favBtn.text = if (liked) "Liked" else "Like"
+        favIcon.active = liked
+        favIcon.filledHeart = liked
     }
 
-    private fun showQueue() {
+    private fun showSleep() {
         val state = controller.state.value
-        if (state.queue.isEmpty()) {
-            toast("Queue is empty")
-            return
+        val labels = mutableListOf<String>()
+        val actions = mutableListOf<() -> Unit>()
+        labels += "End of this song (with fade)"
+        actions += { controller.setSleepMode(SleepMode.END_OF_SONG) }
+        labels += "End of queue (with fade)"
+        actions += { controller.setSleepMode(SleepMode.END_OF_QUEUE) }
+        for (minutes in listOf(5, 10, 15, 30, 45, 60, 90)) {
+            labels += "$minutes minutes"
+            actions += { controller.setSleepTimer(minutes) }
         }
-        val labels = state.queue.mapIndexed { i, item ->
-            val mark = if (i == state.queueIndex) "▶ " else ""
-            "$mark${item.title} — ${item.artist}"
+        if (state.sleepRemainingSec != null ||
+            state.sleepMode != SleepMode.OFF
+        ) {
+            labels += "Turn off timer"
+            actions += { controller.setSleepTimer(null) }
+        }
+        val message = state.sleepRemainingSec?.let {
+            "Playback will pause in ${it / 60} min ${it % 60} sec. " +
+                "Volume fades out gently in the last minute."
+        } ?: "Volume fades out gently in the last minute, " +
+            "then playback pauses."
+        AlertDialog.Builder(context)
+            .setTitle("Sleep timer")
+            .setMessage(message)
+            .setItems(labels.toTypedArray()) { _, which ->
+                actions[which]()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showSpeed() {
+        val speeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
+        val current = controller.state.value.speed
+        val labels = speeds.map { speed ->
+            (if (speed == current) "\u25cf " else "\u25cb ") +
+                "${speed}\u00d7" +
+                if (speed == 1f) "  (normal)" else ""
         }.toTypedArray()
         AlertDialog.Builder(context)
-            .setTitle("Play queue")
+            .setTitle("Playback speed")
             .setItems(labels) { _, which ->
-                controller.playQueueIndex(which)
+                controller.setSpeed(speeds[which])
             }
             .setNegativeButton("Close", null)
             .show()
@@ -445,16 +1278,1102 @@ class NativePlayerView(
             val lines = withContext(Dispatchers.IO) {
                 loadSidecarLyrics(song?.path)
             }
-            val body = if (lines.isEmpty()) {
-                "No lyrics file (.lrc) found next to this song."
-            } else {
-                lines.joinToString("\n") { it.text }
+            lyricsLines = lines
+            if (lines.isEmpty()) {
+                AlertDialog.Builder(context)
+                    .setTitle("Lyrics")
+                    .setMessage(
+                        "No lyrics found for this song.\n\n" +
+                            "Put a lyrics file with the same name " +
+                            "next to the song \u2014 for example " +
+                            "\u201c${song?.title ?: "song"}.lrc\u201d " +
+                            "beside the audio file \u2014 and Music " +
+                            "will show it here, highlighting each " +
+                            "line as it plays."
+                    )
+                    .setPositiveButton("Close", null)
+                    .show()
+                return@launch
             }
-            AlertDialog.Builder(context)
-                .setTitle("Lyrics")
-                .setMessage(body)
+            val synced = lyricsAreSynced(lines)
+            val adapter = LyricsAdapter(lines)
+            lyricsAdapter = adapter
+            val list = ListView(context).apply {
+                this.adapter = adapter
+                divider = null
+                setPadding(dp(20), dp(8), dp(20), dp(16))
+                if (synced) {
+                    setOnItemClickListener { _, _, position, _ ->
+                        controller.seekTo(lines[position].timeMs)
+                    }
+                }
+            }
+            lyricsList = list
+            val header = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(24), dp(18), dp(24), dp(4))
+                addView(label(20f, Color.WHITE, bold = true).apply {
+                    text = "Lyrics"
+                })
+                addView(label(14f, MUTED).apply {
+                    text = song?.title ?: ""
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+                if (synced) addView(label(12f, MUTED).apply {
+                    text = "Tap a line to jump to it."
+                })
+            }
+            val body = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(header, matchWrap())
+                addView(
+                    list,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(440)
+                    )
+                )
+            }
+            val dialog = AlertDialog.Builder(context)
+                .setView(body)
                 .setPositiveButton("Close", null)
-                .show()
+                .create()
+            dialog.setOnDismissListener {
+                if (lyricsDialog === dialog) {
+                    lyricsDialog = null
+                    lyricsList = null
+                    lyricsAdapter = null
+                }
+            }
+            lyricsDialog = dialog
+            dialog.show()
+            updateLyricsHighlight(controller.state.value, force = true)
+        }
+    }
+
+    private fun updateLyricsHighlight(
+        state: PlayerUiState,
+        force: Boolean = false
+    ) {
+        val adapter = lyricsAdapter ?: return
+        if (lyricsLines.isEmpty()) return
+        val index = currentLyricIndex(lyricsLines, state.positionMs)
+        if (adapter.currentIndex != index || force) {
+            adapter.currentIndex = index
+            adapter.notifyDataSetChanged()
+            val list = lyricsList ?: return
+            if (lyricsAreSynced(lyricsLines) && index >= 0 &&
+                list.firstVisiblePosition >= 0
+            ) {
+                val target = (index - 2).coerceAtLeast(0)
+                if (target < list.firstVisiblePosition ||
+                    target > list.lastVisiblePosition - 2
+                ) {
+                    list.smoothScrollToPosition(target)
+                }
+            }
+        }
+    }
+
+    private inner class LyricsAdapter(
+        private val lines: List<LyricLine>
+    ) : BaseAdapter() {
+        var currentIndex: Int = -1
+        override fun getCount(): Int = lines.size
+        override fun getItem(position: Int): LyricLine = lines[position]
+        override fun getItemId(position: Int): Long = position.toLong()
+        override fun getView(
+            position: Int, convertView: View?, parent: ViewGroup?
+        ): View {
+            val view = (convertView as? TextView) ?: label(17f, MUTED)
+            val current = position == currentIndex
+            view.text = lines[position].text
+            view.textSize = if (current) 19f else 17f
+            view.setTypeface(
+                view.typeface,
+                if (current) Typeface.BOLD else Typeface.NORMAL
+            )
+            view.setTextColor(if (current) ACCENT else MUTED)
+            view.setPadding(0, dp(6), 0, dp(6))
+            return view
+        }
+    }
+
+    // ---- Queue, mirroring the Compose QueueScreen ----
+    private sealed class QueueRow {
+        data class Header(val title: String, val count: Int) : QueueRow()
+        data class SongRow(
+            val item: QueueItem,
+            val index: Int,
+            val section: Int // 0 now, 1 next, 2 earlier
+        ) : QueueRow()
+        data class Note(val text: String) : QueueRow()
+    }
+
+    private fun queueRows(state: PlayerUiState): List<QueueRow> {
+        val rows = mutableListOf<QueueRow>()
+        val current = state.queue.getOrNull(state.queueIndex)
+            ?: return rows
+        rows += QueueRow.SongRow(current, state.queueIndex, 0)
+        val nextIndices = (state.queueIndex + 1 until state.queue.size)
+            .toList()
+        rows += QueueRow.Header("Next up", nextIndices.size)
+        if (nextIndices.isEmpty()) {
+            rows += QueueRow.Note(
+                if (state.repeatMode == Player.REPEAT_MODE_ALL)
+                    "Nothing after this song. Repeat is on, so the " +
+                        "queue will start again from the top."
+                else "Nothing after this song."
+            )
+        }
+        for (i in nextIndices) {
+            rows += QueueRow.SongRow(state.queue[i], i, 1)
+        }
+        val earlier = (0 until state.queueIndex).toList()
+        if (earlier.isNotEmpty()) {
+            rows += QueueRow.Header("Played earlier", earlier.size)
+            for (i in earlier) {
+                rows += QueueRow.SongRow(state.queue[i], i, 2)
+            }
+        }
+        return rows
+    }
+
+    /** Live queue index for a row, resolved by entry identity. */
+    private fun liveQueueIndex(row: QueueRow.SongRow): Int {
+        // While a committed reorder is still in flight, row
+        // indices were already remapped to the new physical
+        // positions; resolving against stale state would point
+        // at the pre-move song.
+        if (pendingQueueKeys != null &&
+            row.index in (pendingQueueKeys?.indices ?: IntRange.EMPTY)
+        ) return row.index
+        val state = controller.state.value
+        if (row.item.entryId != 0L) {
+            val byEntry = state.queue.indexOfFirst {
+                it.entryId == row.item.entryId
+            }
+            if (byEntry >= 0) return byEntry
+        }
+        // Legacy entry without an id: trust the index only while
+        // it still holds the same song, else find that song.
+        if (state.queue.getOrNull(row.index)?.songId ==
+            row.item.songId
+        ) return row.index
+        return state.queue.indexOfFirst {
+            it.songId == row.item.songId
+        }
+    }
+
+    /**
+     * Tap a queue row: play it and stay on the queue screen.
+     * Tapping the playing song restarts it (a tap must never
+     * silently do nothing).
+     */
+    private fun playQueueRow(row: QueueRow.SongRow) {
+        if (queueDragging) return
+        val liveIndex = liveQueueIndex(row)
+        if (liveIndex !in controller.state.value.queue.indices) {
+            toast("That song is no longer in the queue")
+            lastQueueSignature = null
+            queueAdapter?.notifyDataSetChanged()
+            return
+        }
+        controller.playQueueIndex(liveIndex)
+        lastQueueSignature = null
+    }
+
+    private fun closeQueue() {
+        val list = queueListView
+        val adapter = queueAdapter
+        if (queueDragging && list != null && adapter != null) {
+            endQueueDrag(list, adapter, commit = false)
+        }
+        queueOverlay?.let { removeView(it) }
+        queueOverlay = null
+        queueListView = null
+        queueAdapter = null
+        queueUndoBar = null
+        lastQueueSignature = null
+    }
+
+    private fun showQueue() {
+        if (queueOverlay != null) return
+        val state = controller.state.value
+        if (state.queue.isEmpty() ||
+            state.queue.getOrNull(state.queueIndex) == null
+        ) {
+            toast("Queue is empty")
+            return
+        }
+        val adapter = QueueAdapter()
+        queueAdapter = adapter
+        val list = QueueListView(context).apply {
+            this.adapter = adapter
+            divider = null
+            selector = android.graphics.drawable.ColorDrawable(
+                Color.TRANSPARENT
+            )
+            setPadding(dp(8), dp(4), dp(8), dp(12))
+            clipToPadding = false
+            isLongClickable = false
+            choiceMode = ListView.CHOICE_MODE_NONE
+            itemsCanFocus = false
+            onTapPosition = { position ->
+                val row = adapter.rows.getOrNull(position)
+                if (row is QueueRow.SongRow) playQueueRow(row)
+            }
+            onDragStart = { position ->
+                startQueueDrag(this, adapter, position)
+            }
+            onDragMove = { y -> moveQueueDrag(this, adapter, y) }
+            onDragEnd = { commit ->
+                endQueueDrag(this, adapter, commit)
+            }
+            // Accessibility / keyboard fallback only; touch is
+            // owned by QueueListView's state machine because a
+            // clickable row descendant suppresses these callbacks.
+            setOnItemClickListener { _, _, position, _ ->
+                val row = adapter.rows.getOrNull(position)
+                if (row is QueueRow.SongRow) playQueueRow(row)
+            }
+            setOnItemLongClickListener { _, _, position, _ ->
+                startQueueDrag(this, adapter, position)
+            }
+        }
+        queueListView = list
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(28), dp(20), dp(6))
+            val titleRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            titleRow.addView(
+                label(22f, Color.WHITE, bold = true).apply {
+                    text = "Play queue"
+                },
+                LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                )
+            )
+            titleRow.addView(
+                label(15f, ACCENT, bold = true).apply {
+                    text = "Close"
+                    isClickable = true
+                    isFocusable = false
+                    background = pill()
+                    setPadding(dp(16), dp(8), dp(16), dp(8))
+                    setOnClickListener { closeQueue() }
+                }
+            )
+            addView(titleRow, matchWrap())
+            addView(label(13f, MUTED).apply {
+                tag = "queue-subtitle"
+            })
+            addView(label(13f, ACCENT, bold = true).apply {
+                tag = "queue-source"
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            val actionsRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            actionsRow.addView(queueActionButton("Save as playlist") {
+                if (!queueDragging) showSaveQueueDialog()
+            }, LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ))
+            actionsRow.addView(queueActionButton("Shuffle next up") {
+                if (!queueDragging) controller.shuffleNextUp()
+            }, LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ))
+            actionsRow.addView(queueActionButton("Clear queue") {
+                if (!queueDragging) {
+                    controller.clearQueueKeepingCurrent()
+                }
+            }, LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ))
+            addView(actionsRow, matchWrap().apply { topMargin = dp(8) })
+            addView(label(12f, MUTED).apply {
+                text = "Tap to play \u2022 hold and drag to " +
+                    "reorder \u2022 \u22ee for more"
+            }, matchWrap().apply { topMargin = dp(6) })
+        }
+        fun refreshHeader() {
+            val s = controller.state.value
+            (header.findViewWithTag<TextView>("queue-subtitle")).text =
+                "${s.queue.size} songs" +
+                    if (s.shuffle) " \u2022 shuffle on" else ""
+            val source = header.findViewWithTag<TextView>("queue-source")
+            source.text = s.queueSource?.let { "Playing from: $it" } ?: ""
+            source.visibility =
+                if (s.queueSource.isNullOrBlank()) View.GONE
+                else View.VISIBLE
+        }
+        refreshHeader()
+        adapter.onRowsChanged = { refreshHeader() }
+        val undoBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(dp(16), dp(10), dp(8), dp(10))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(14).toFloat()
+                setColor(0xFF2A2A2A.toInt())
+            }
+            addView(label(14f, Color.WHITE).apply {
+                tag = "queue-undo-text"
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ))
+            addView(label(15f, ACCENT, bold = true).apply {
+                text = "Undo"
+                isClickable = true
+                isFocusable = false
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+                setOnClickListener {
+                    controller.undoRemoveFromQueue()
+                    visibility = View.GONE
+                }
+            })
+        }
+        queueUndoBar = undoBar
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            isClickable = true
+            isFocusable = true
+            elevation = dp(24).toFloat()
+            setBackgroundColor(0xFF141414.toInt())
+            addView(header, matchWrap())
+            addView(
+                list,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+                )
+            )
+            addView(undoBar, matchWrap().apply {
+                marginStart = dp(12); marginEnd = dp(12)
+                bottomMargin = dp(12)
+            })
+        }
+        queueOverlay = body
+        addView(body, LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+        body.bringToFront()
+        body.requestLayout()
+        body.invalidate()
+    }
+
+    /**
+     * The queue list with ONE explicit touch owner (2.0.13).
+     *
+     * Why not OnItemClickListener / OnItemLongClickListener:
+     * Android suppresses both when a row contains a clickable
+     * descendant — every queue row has a clickable overflow
+     * button, so tap-to-play and long-press drag silently did
+     * nothing on the Poco through 2.0.12, however the listeners
+     * were rearranged. This view therefore decides from raw
+     * coordinates: short still press = tap, movement past touch
+     * slop = scroll (handed to ListView), still press past the
+     * long-press timeout on a draggable row = drag reorder.
+     * The overflow button keeps its own taps because it consumes
+     * its touch before this view's onTouchEvent runs.
+     */
+    private inner class QueueListView(context: Context) :
+        ListView(context) {
+
+        var onTapPosition: ((Int) -> Unit)? = null
+        var onDragStart: ((Int) -> Boolean)? = null
+        var onDragMove: ((Float) -> Unit)? = null
+        var onDragEnd: ((Boolean) -> Unit)? = null
+
+        // Touch phases: 0 idle, 1 pressed, 2 scrolling, 3 dragging.
+        private var phase = 0
+        private var activePointerId = MotionEvent.INVALID_POINTER_ID
+        private var downX = 0f
+        private var downY = 0f
+        private var downTime = 0L
+        private var downPosition = -1
+        private val slop =
+            ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+        private val longPressMs = 350L
+        private val longPressRunnable = Runnable {
+            if (phase == 1 && downPosition >= 0 &&
+                onDragStart?.invoke(downPosition) == true
+            ) {
+                phase = 3
+                parent?.requestDisallowInterceptTouchEvent(true)
+                // Reset ListView's internal touch mode so it does
+                // not also scroll/fling from this gesture.
+                cancelSuperTouch()
+            }
+        }
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            // Never steal from row children (overflow button);
+            // non-consuming children fall through to onTouchEvent.
+            return false
+        }
+
+        private fun cancelSuperTouch() {
+            val cancel = MotionEvent.obtain(
+                downTime, System.currentTimeMillis(),
+                MotionEvent.ACTION_CANCEL, downX, downY, 0
+            )
+            super.onTouchEvent(cancel)
+            cancel.recycle()
+        }
+
+        private fun reset() {
+            removeCallbacks(longPressRunnable)
+            phase = 0
+            activePointerId = MotionEvent.INVALID_POINTER_ID
+            downPosition = -1
+            parent?.requestDisallowInterceptTouchEvent(false)
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (phase == 3) return true
+                    activePointerId = event.getPointerId(0)
+                    downX = event.x; downY = event.y
+                    downTime = event.eventTime
+                    downPosition = pointToPosition(
+                        event.x.toInt(), event.y.toInt()
+                    )
+                    phase = 1
+                    super.onTouchEvent(event)
+                    postDelayed(longPressRunnable, longPressMs)
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val idx = event.findPointerIndex(activePointerId)
+                    if (idx < 0) return phase == 3
+                    val x = event.getX(idx); val y = event.getY(idx)
+                    when (phase) {
+                        3 -> {
+                            onDragMove?.invoke(y)
+                            return true
+                        }
+                        1 -> {
+                            if (abs(x - downX) > slop ||
+                                abs(y - downY) > slop
+                            ) {
+                                removeCallbacks(longPressRunnable)
+                                phase = 2
+                            }
+                            return super.onTouchEvent(event)
+                        }
+                        2 ->
+                            return super.onTouchEvent(event)
+                        else -> return super.onTouchEvent(event)
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    val idx = event.findPointerIndex(activePointerId)
+                    val x = if (idx >= 0) event.getX(idx) else downX
+                    val y = if (idx >= 0) event.getY(idx) else downY
+                    val wasPhase = phase
+                    val outcome = nativeQueueGestureOutcome(
+                        downPosition = downPosition,
+                        upPosition = pointToPosition(
+                            x.toInt(), y.toInt()
+                        ),
+                        deltaXPx = x - downX,
+                        deltaYPx = y - downY,
+                        durationMs = event.eventTime - downTime,
+                        touchSlopPx = slop,
+                        longPressMs = longPressMs,
+                        dragStarted = wasPhase == 3,
+                        cancelled = false
+                    )
+                    val tapPosition = downPosition
+                    reset()
+                    return when (outcome) {
+                        NativeQueueGesture.DRAG -> {
+                            onDragEnd?.invoke(true)
+                            true
+                        }
+                        NativeQueueGesture.TAP -> {
+                            cancelSuperTouch()
+                            if (tapPosition >= 0) {
+                                onTapPosition?.invoke(tapPosition)
+                            }
+                            true
+                        }
+                        NativeQueueGesture.SCROLL ->
+                            super.onTouchEvent(event)
+                        NativeQueueGesture.NONE -> {
+                            cancelSuperTouch()
+                            true
+                        }
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    val wasDragging = phase == 3
+                    reset()
+                    if (wasDragging) onDragEnd?.invoke(false)
+                    return super.onTouchEvent(event)
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (event.getPointerId(event.actionIndex) ==
+                        activePointerId
+                    ) {
+                        val wasDragging = phase == 3
+                        reset()
+                        if (wasDragging) onDragEnd?.invoke(true)
+                        cancelSuperTouch()
+                        return true
+                    }
+                    return phase == 3
+                }
+                else -> return phase == 3 ||
+                    super.onTouchEvent(event)
+            }
+        }
+
+        override fun onDetachedFromWindow() {
+            removeCallbacks(longPressRunnable)
+            if (phase == 3) onDragEnd?.invoke(false)
+            phase = 0
+            super.onDetachedFromWindow()
+        }
+    }
+
+    private fun queueRowAt(
+        adapter: QueueAdapter, position: Int
+    ): QueueRow.SongRow? =
+        adapter.rows.getOrNull(position) as? QueueRow.SongRow
+
+    private fun startQueueDrag(
+        list: ListView, adapter: QueueAdapter, position: Int
+    ): Boolean {
+        if (queueDragging) return true
+        val row = queueRowAt(adapter, position) ?: return false
+        if (row.section == 0) return false
+        queueDragging = true
+        dragMoved = false
+        dragEntryId = row.item.entryId
+        dragSection = row.section
+        dragPosition = position
+        list.performHapticFeedback(
+            android.view.HapticFeedbackConstants.LONG_PRESS
+        )
+        paintQueueDragged(list, adapter)
+        return true
+    }
+
+    private fun paintQueueDragged(
+        list: ListView, adapter: QueueAdapter
+    ) {
+        for (i in 0 until list.childCount) {
+            val child = list.getChildAt(i)
+            val pos = list.firstVisiblePosition + i
+            val row = queueRowAt(adapter, pos)
+            val isDragged = queueDragging && row != null &&
+                pos == dragPosition
+            child.elevation = if (isDragged) dp(8).toFloat() else 0f
+            child.alpha = if (isDragged) 0.94f else 1f
+            if (!isDragged) child.translationY = 0f
+            child.setBackgroundColor(
+                if (isDragged) 0xFF263238.toInt()
+                else Color.TRANSPARENT
+            )
+        }
+    }
+
+    private fun moveQueueDrag(
+        list: ListView, adapter: QueueAdapter, listY: Float
+    ) {
+        if (!queueDragging) return
+        lastDragY = listY
+        val target = list.pointToPosition(list.width / 2, listY.toInt())
+        if (target >= 0 && target != dragPosition) {
+            val order = adapter.rows.map {
+                (it as? QueueRow.SongRow)?.index ?: -1
+            }
+            val sections = adapter.rows.map {
+                (it as? QueueRow.SongRow)?.section ?: -1
+            }
+            val (newOrder, newPos) = nativeQueueSectionSwap(
+                order, sections, dragPosition, target
+            )
+            if (newPos != dragPosition) {
+                val byIndex = adapter.rows
+                    .filterIsInstance<QueueRow.SongRow>()
+                    .associateBy { it.index }
+                adapter.rows = adapter.rows.mapIndexed { pos, row ->
+                    if (row is QueueRow.SongRow) {
+                        byIndex[newOrder[pos]] ?: row
+                    } else row
+                }
+                dragPosition = newPos
+                dragMoved = true
+                adapter.refreshOnly()
+            }
+        }
+        list.post {
+            if (!queueDragging) return@post
+            paintQueueDragged(list, adapter)
+            val idx = dragPosition - list.firstVisiblePosition
+            if (idx in 0 until list.childCount) {
+                val child = list.getChildAt(idx)
+                val centre = child.top + child.height / 2f
+                child.translationY = (lastDragY - centre).coerceIn(
+                    -child.height / 2f, child.height / 2f
+                )
+            }
+        }
+        startQueueAutoScroll(list, adapter)
+    }
+
+    private fun startQueueAutoScroll(
+        list: ListView, adapter: QueueAdapter
+    ) {
+        if (queueAutoScrollActive || !queueDragging) return
+        val edge = dp(72)
+        if (lastDragY >= edge && lastDragY <= list.height - edge) {
+            return
+        }
+        queueAutoScrollActive = true
+        fun step() {
+            if (!queueDragging) {
+                queueAutoScrollActive = false
+                return
+            }
+            val speed = when {
+                lastDragY < edge -> -dp(16)
+                lastDragY > list.height - edge -> dp(16)
+                else -> 0
+            }
+            if (speed == 0) {
+                queueAutoScrollActive = false
+                return
+            }
+            list.scrollListBy(speed)
+            moveQueueDrag(list, adapter, lastDragY)
+            list.postDelayed({ step() }, 50)
+        }
+        list.postDelayed({ step() }, 50)
+    }
+
+    private fun endQueueDrag(
+        list: ListView, adapter: QueueAdapter, commit: Boolean
+    ) {
+        if (!queueDragging) return
+        queueDragging = false
+        queueAutoScrollActive = false
+        for (i in 0 until list.childCount) {
+            list.getChildAt(i).apply {
+                translationY = 0f; elevation = 0f; alpha = 1f
+                setBackgroundColor(Color.TRANSPARENT)
+            }
+        }
+        var committed = false
+        if (commit && dragMoved) {
+            // Display order is now/next/earlier; the physical
+            // queue order is earlier/now/next. Committing the
+            // display order would rotate the queue.
+            val order = nativeQueueCommitOrder(
+                adapter.rows.map {
+                    (it as? QueueRow.SongRow)?.index ?: -1
+                },
+                adapter.rows.map {
+                    (it as? QueueRow.SongRow)?.section ?: -1
+                }
+            )
+            val before = controller.state.value
+            val queueSize = before.queue.size
+            if (order.size == queueSize &&
+                order.toSet() == (0 until queueSize).toSet()
+            ) {
+                pendingQueueKeys = order.map { original ->
+                    before.queue[original].let {
+                        it.entryId to it.songId
+                    }
+                }
+                pendingQueueSinceMs = System.currentTimeMillis()
+                controller.reorderQueue(order)
+                // Keep the dragged rows on screen, remapped to
+                // their new physical indices, until controller
+                // state catches up (see pendingQueueKeys).
+                val newPosition = order.withIndex()
+                    .associate { it.value to it.index }
+                adapter.rows = adapter.rows.map { row ->
+                    if (row is QueueRow.SongRow) {
+                        row.copy(
+                            index = newPosition[row.index] ?: row.index
+                        )
+                    } else row
+                }
+                committed = true
+            }
+        }
+        dragMoved = false
+        dragEntryId = 0L
+        dragSection = -1
+        dragPosition = -1
+        if (committed) {
+            adapter.refreshOnly()
+        } else {
+            lastQueueSignature = null
+            // Cancelled/no-op drag: rebuild original order.
+            adapter.notifyDataSetChanged()
+        }
+    }
+
+    private fun queueActionButton(
+        text: String,
+        onClick: () -> Unit
+    ): TextView = label(13f, ACCENT, bold = true).apply {
+        this.text = text
+        gravity = Gravity.CENTER
+        maxLines = 1
+        isClickable = true
+        isFocusable = false
+        background = pill()
+        setPadding(dp(6), dp(9), dp(6), dp(9))
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = dp(3); marginEnd = dp(3) }
+        setOnClickListener { onClick() }
+    }
+
+    private fun showSaveQueueDialog() {
+        val state = controller.state.value
+        val input = EditText(context).apply {
+            setText(
+                state.queueSource?.substringAfter("\u2022 ")?.trim()
+                    ?.takeIf { it.isNotBlank() } ?: "My queue"
+            )
+            setSelection(text.length)
+            hint = "Playlist name"
+        }
+        AlertDialog.Builder(context)
+            .setTitle("Save queue as playlist")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isNotEmpty()) {
+                    actions.onSaveQueueAsPlaylist(name)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun removeQueueRow(row: QueueRow.SongRow) {
+        val state = controller.state.value
+        val liveIndex = liveQueueIndex(row)
+        if (liveIndex < 0 || liveIndex == state.queueIndex ||
+            state.queue.size <= 1
+        ) return
+        controller.removeFromQueue(liveIndex)
+        // Undo bar inside the queue overlay, not a dialog over
+        // it: no extra window to intercept the next tap/drag.
+        queueUndoBar?.let { bar ->
+            bar.findViewWithTag<TextView>("queue-undo-text").text =
+                "Removed \u201c${row.item.title}\u201d from queue"
+            bar.visibility = View.VISIBLE
+            bar.postDelayed({ bar.visibility = View.GONE }, 6000)
+        }
+    }
+
+    private fun queueRowMenu(anchor: View, row: QueueRow.SongRow) {
+        // Resolve everything live at menu-open and again inside
+        // each action: the row's captured index goes stale the
+        // moment the queue changes under it.
+        val state = controller.state.value
+        val index = liveQueueIndex(row)
+        if (index < 0) return
+        val section = when {
+            index == state.queueIndex -> 0
+            index > state.queueIndex -> 1
+            else -> 2
+        }
+        fun move(to: Int) {
+            val live = liveQueueIndex(row)
+            if (live >= 0) controller.moveInQueue(live, to)
+        }
+        val menu = PopupMenu(context, anchor)
+        if (section == 1) {
+            menu.menu.add("Move up").apply {
+                isEnabled = index > state.queueIndex + 1
+                setOnMenuItemClickListener {
+                    move(liveQueueIndex(row) - 1); true
+                }
+            }
+            menu.menu.add("Move down").apply {
+                isEnabled = index < state.queue.size - 1
+                setOnMenuItemClickListener {
+                    move(liveQueueIndex(row) + 1); true
+                }
+            }
+            menu.menu.add("Play next").apply {
+                isEnabled = index > state.queueIndex + 1
+                setOnMenuItemClickListener {
+                    move(controller.state.value.queueIndex + 1); true
+                }
+            }
+        } else if (section == 2) {
+            menu.menu.add("Move up").apply {
+                isEnabled = index > 0
+                setOnMenuItemClickListener {
+                    move(liveQueueIndex(row) - 1); true
+                }
+            }
+            menu.menu.add("Move down").apply {
+                isEnabled = index < state.queueIndex - 1
+                setOnMenuItemClickListener {
+                    move(liveQueueIndex(row) + 1); true
+                }
+            }
+            menu.menu.add("Play next").setOnMenuItemClickListener {
+                move(controller.state.value.queueIndex + 1); true
+            }
+        }
+        // Add to playlist / Edit tags live here in the queue
+        // (2.0.16), not on the player screen, for this row's song.
+        menu.menu.add("Add to playlist").setOnMenuItemClickListener {
+            actions.onAddToPlaylist(row.item.songId); true
+        }
+        menu.menu.add("Edit tags").setOnMenuItemClickListener {
+            actions.onEditTags(row.item.songId); true
+        }
+        if (section != 0) {
+            menu.menu.add("Remove from queue")
+                .setOnMenuItemClickListener {
+                    removeQueueRow(row); true
+                }
+        }
+        menu.show()
+    }
+
+    private inner class QueueAdapter : BaseAdapter() {
+        var rows: List<QueueRow> = queueRows(controller.state.value)
+        var onRowsChanged: (() -> Unit)? = null
+        // Bounded artwork cache (was unbounded by queue size):
+        // 64 tiny 96px bitmaps max, eldest evicted.
+        private val artCache =
+            object : LinkedHashMap<Long, Bitmap?>(64, 0.75f, true) {
+                override fun removeEldestEntry(
+                    eldest: MutableMap.MutableEntry<Long, Bitmap?>?
+                ): Boolean = size > 64
+            }
+        private val artLoading = mutableSetOf<Long>()
+
+        override fun getCount(): Int = rows.size
+        override fun getItem(position: Int): QueueRow = rows[position]
+        override fun hasStableIds(): Boolean = true
+        override fun getItemId(position: Int): Long =
+            when (val row = rows[position]) {
+                is QueueRow.SongRow ->
+                    if (row.item.entryId != 0L) row.item.entryId
+                    else -(row.item.songId * 100000L + row.index + 1)
+                is QueueRow.Header -> -1000L - row.title.hashCode()
+                is QueueRow.Note -> -2000L
+            }
+        override fun getViewTypeCount(): Int = 3
+        override fun getItemViewType(position: Int): Int =
+            when (rows[position]) {
+                is QueueRow.Header -> 0
+                is QueueRow.Note -> 1
+                is QueueRow.SongRow -> 2
+            }
+        override fun isEnabled(position: Int): Boolean =
+            rows[position] is QueueRow.SongRow
+        override fun areAllItemsEnabled(): Boolean = false
+
+        override fun notifyDataSetChanged() {
+            rows = queueRows(controller.state.value)
+            onRowsChanged?.invoke()
+            super.notifyDataSetChanged()
+        }
+
+        /** Redraw current rows as-is (live drag swaps). */
+        fun refreshOnly() {
+            super.notifyDataSetChanged()
+        }
+
+        private inner class SongHolder(
+            val root: LinearLayout,
+            val art: RoundedImageView,
+            val nowLabel: TextView,
+            val title: TextView,
+            val artist: TextView,
+            val stateIcon: IconView,
+            val dragHandle: IconView,
+            val menuButton: IconView
+        )
+
+        override fun getView(
+            position: Int, convertView: View?, parent: ViewGroup?
+        ): View {
+            return when (val row = rows[position]) {
+                is QueueRow.Header -> {
+                    val view = (convertView as? LinearLayout)
+                        ?: LinearLayout(context).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            setPadding(dp(12), dp(12), dp(12), dp(6))
+                            addView(label(15f, Color.WHITE, true))
+                            addView(label(13f, MUTED))
+                        }
+                    (view.getChildAt(0) as TextView).text = row.title
+                    (view.getChildAt(1) as TextView).text =
+                        "  ${row.count} " +
+                            if (row.count == 1) "song" else "songs"
+                    view
+                }
+                is QueueRow.Note -> {
+                    val view = (convertView as? TextView)
+                        ?: label(14f, MUTED).apply {
+                            setPadding(dp(16), dp(8), dp(16), dp(8))
+                        }
+                    view.text = row.text
+                    view
+                }
+                is QueueRow.SongRow -> queueSongRow(row, convertView)
+            }
+        }
+
+        private fun newSongHolder(): SongHolder {
+            val root = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                // Row itself consumes nothing: QueueListView owns
+                // tap/scroll/drag. Only the overflow button is
+                // clickable (and not focusable, so it cannot
+                // suppress list gestures or steal focus).
+                isClickable = false
+                isFocusable = false
+                isLongClickable = false
+                setPadding(dp(10), dp(8), dp(4), dp(8))
+            }
+            val art = RoundedImageView(context, dp(8).toFloat()).apply {
+                setBackgroundColor(0x33FFFFFF)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+            }
+            root.addView(art, LinearLayout.LayoutParams(dp(52), dp(52)))
+            val texts = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), 0, dp(4), 0)
+            }
+            val nowLabel = label(11f, ACCENT, bold = true).apply {
+                text = "NOW PLAYING"
+                letterSpacing = 0.1f
+            }
+            val title = label(16f, Color.WHITE).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }
+            val artist = label(14f, MUTED).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }
+            texts.addView(nowLabel)
+            texts.addView(title)
+            texts.addView(artist)
+            root.addView(texts, LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ))
+            val stateIcon = IconView(context, IconKind.EQUALIZER)
+            root.addView(stateIcon, LinearLayout.LayoutParams(dp(28), dp(28)))
+            val dragHandle = IconView(context, IconKind.DRAG_HANDLE)
+            root.addView(dragHandle, LinearLayout.LayoutParams(dp(36), dp(48)))
+            val menuButton = iconButton(
+                IconKind.MORE_VERT, 48, "Queue options"
+            ) { }
+            menuButton.isFocusable = false
+            root.addView(menuButton)
+            val holder = SongHolder(
+                root, art, nowLabel, title, artist,
+                stateIcon, dragHandle, menuButton
+            )
+            root.tag = holder
+            return holder
+        }
+
+        private fun queueSongRow(
+            row: QueueRow.SongRow, convertView: View?
+        ): View {
+            val holder = (convertView?.tag as? SongHolder)
+                ?: newSongHolder()
+            val item = row.item
+            val now = row.section == 0
+            val muted = row.section == 2
+            val root = holder.root
+            root.contentDescription =
+                "${item.title}, ${item.artist}" +
+                    if (now) ", now playing" else ""
+            root.background = if (now) {
+                GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(16).toFloat()
+                    setColor(0x334A6FA5)
+                }
+            } else null
+            root.alpha = 1f
+            root.elevation = 0f
+            root.translationY = 0f
+            // Artwork keyed by song (duplicates share one decode),
+            // painted directly into this row when it lands; a
+            // recycled row is identity-checked by tag first.
+            val key = item.songId
+            holder.art.tag = key
+            if (artCache.containsKey(key)) {
+                holder.art.setImageBitmap(artCache[key])
+            } else {
+                holder.art.setImageBitmap(null)
+                if (key !in artLoading) {
+                    artLoading += key
+                    scope?.launch {
+                        val bmp = SongArtworkLoader.load(
+                            context, item.artwork, 96
+                        )
+                        artCache[key] = bmp
+                        artLoading -= key
+                        if (holder.art.tag == key) {
+                            holder.art.setImageBitmap(bmp)
+                        }
+                    }
+                }
+            }
+            holder.nowLabel.visibility =
+                if (now) View.VISIBLE else View.GONE
+            holder.title.text = item.title
+            holder.title.setTextColor(
+                if (muted) MUTED else Color.WHITE
+            )
+            holder.title.setTypeface(
+                holder.title.typeface,
+                if (now) Typeface.BOLD else Typeface.NORMAL
+            )
+            holder.artist.text = item.artist
+            holder.stateIcon.visibility =
+                if (now) View.VISIBLE else View.GONE
+            holder.stateIcon.kind =
+                if (controller.state.value.isPlaying)
+                    IconKind.EQUALIZER else IconKind.PAUSE
+            holder.dragHandle.visibility =
+                if (now) View.GONE else View.VISIBLE
+            holder.menuButton.visibility =
+                if (now) View.GONE else View.VISIBLE
+            holder.menuButton.contentDescription =
+                "Queue options for ${item.title}"
+            holder.menuButton.setOnClickListener { anchor ->
+                if (!queueDragging) queueRowMenu(anchor, row)
+            }
+            return root
         }
     }
 
@@ -550,9 +2469,158 @@ class NativePlayerView(
     }
 
     companion object {
-        private const val TAG = "MusicPlayer"
-        private val BG = 0xFF1B3A4B.toInt()
-        private val DIAG_BG = 0xFF00695C.toInt()
-        private val MUTED = 0xFFBDBDBD.toInt()
+        private val MUTED = 0xFFC9C9C9.toInt()
+        private val ACCENT = 0xFF8AB4F8.toInt()
+    }
+}
+
+enum class IconKind {
+    PLAY, PAUSE, NEXT, PREVIOUS, SHUFFLE, REPEAT, HEART,
+    LYRICS, SHARE, EQUALIZER, QUEUE, CHEVRON_DOWN,
+    VOLUME, SLEEP, SPEED, AB_REPEAT, PLAYLIST_ADD, EDIT,
+    DRAG_HANDLE, MORE_VERT
+}
+
+/** ImageView clipped to rounded corners in onDraw (no outline layer). */
+class RoundedImageView(context: Context, private val radius: Float) :
+    ImageView(context) {
+    private val clip = Path()
+    private val bounds = RectF()
+    private var clipW = -1
+    private var clipH = -1
+
+    override fun onDraw(canvas: Canvas) {
+        if (width != clipW || height != clipH) {
+            clipW = width; clipH = height
+            bounds.set(0f, 0f, width.toFloat(), height.toFloat())
+            clip.reset()
+            clip.addRoundRect(
+                bounds, radius, radius, Path.Direction.CW
+            )
+        }
+        canvas.save()
+        canvas.clipPath(clip)
+        super.onDraw(canvas)
+        canvas.restore()
+    }
+}
+
+/**
+ * Transport/action icons: the exact Material filled vectors the
+ * Compose player uses on the newer phone (Shuffle, SkipPrevious,
+ * PlayArrow/Pause, SkipNext, Repeat/RepeatOne, Lyrics, Timer,
+ * Speed, Equalizer, Share, QueueMusic, KeyboardArrowDown,
+ * Favorite/FavoriteBorder), drawn natively from their PathNodes
+ * so the Poco player matches without a Compose tree.
+ * White on dark, dynamic accent when active, black on the
+ * accent play circle.
+ */
+class IconView(context: Context, kind: IconKind) : View(context) {
+    var kind: IconKind = kind
+        set(value) { field = value; invalidate() }
+    var active: Boolean = false
+        set(value) { field = value; invalidate() }
+    var badgeOne: Boolean = false
+        set(value) { field = value; invalidate() }
+    var filledHeart: Boolean = false
+        set(value) { field = value; invalidate() }
+    /** Black icon on the accent play circle. */
+    var filledCircle: Boolean = false
+    /** Glyph size as a fraction of this view (Compose sizes). */
+    var glyphFraction: Float = 0.72f
+    var accentColor: Int = ACCENT
+        set(value) { field = value; invalidate() }
+
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+
+    private fun vector(): ImageVector = when (kind) {
+        IconKind.PLAY -> Icons.Filled.PlayArrow
+        IconKind.PAUSE -> Icons.Filled.Pause
+        IconKind.NEXT -> Icons.Filled.SkipNext
+        IconKind.PREVIOUS -> Icons.Filled.SkipPrevious
+        IconKind.SHUFFLE -> Icons.Filled.Shuffle
+        IconKind.REPEAT ->
+            if (badgeOne) Icons.Filled.RepeatOne
+            else Icons.Filled.Repeat
+        IconKind.HEART ->
+            if (filledHeart) Icons.Filled.Favorite
+            else Icons.Filled.FavoriteBorder
+        IconKind.LYRICS -> Icons.Filled.Lyrics
+        IconKind.SHARE -> Icons.Filled.Share
+        IconKind.EQUALIZER -> Icons.Filled.Equalizer
+        IconKind.QUEUE -> Icons.AutoMirrored.Filled.QueueMusic
+        IconKind.CHEVRON_DOWN -> Icons.Filled.KeyboardArrowDown
+        IconKind.VOLUME -> Icons.AutoMirrored.Filled.VolumeUp
+        IconKind.SLEEP -> Icons.Filled.Timer
+        IconKind.SPEED -> Icons.Filled.Speed
+        IconKind.AB_REPEAT -> Icons.Filled.Repeat
+        IconKind.PLAYLIST_ADD ->
+            Icons.AutoMirrored.Filled.PlaylistAdd
+        IconKind.EDIT -> Icons.Filled.Edit
+        IconKind.DRAG_HANDLE -> Icons.Filled.DragHandle
+        IconKind.MORE_VERT -> Icons.Filled.MoreVert
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val image = vector()
+        val glyph = minOf(width, height) * glyphFraction
+        if (glyph <= 0f) return
+        paint.color = when {
+            filledCircle -> Color.BLACK
+            active -> accentColor
+            else -> Color.WHITE
+        }
+        canvas.save()
+        canvas.translate(
+            (width - glyph) / 2f, (height - glyph) / 2f
+        )
+        canvas.scale(
+            glyph / image.viewportWidth,
+            glyph / image.viewportHeight
+        )
+        for (path in pathsFor(image)) canvas.drawPath(path, paint)
+        canvas.restore()
+        // Active dot under shuffle/repeat, as before.
+        if (active && (kind == IconKind.SHUFFLE ||
+                kind == IconKind.REPEAT)
+        ) {
+            paint.color = accentColor
+            val s = minOf(width, height).toFloat()
+            canvas.drawCircle(
+                width / 2f, height - s * 0.07f, s * 0.045f, paint
+            )
+        }
+    }
+
+    private fun pathsFor(image: ImageVector): List<Path> =
+        pathCache.getOrPut(image.name) {
+            val out = mutableListOf<Path>()
+            fun walk(node: VectorNode) {
+                when (node) {
+                    is VectorGroup -> node.forEach { walk(it) }
+                    is VectorPath -> {
+                        val path = node.pathData.toPath(
+                            androidx.compose.ui.graphics.Path()
+                        ).asAndroidPath()
+                        path.fillType =
+                            if (node.pathFillType ==
+                                PathFillType.EvenOdd
+                            ) Path.FillType.EVEN_ODD
+                            else Path.FillType.WINDING
+                        out += path
+                    }
+                }
+            }
+            walk(image.root)
+            out
+        }
+
+    companion object {
+        private val ACCENT = 0xFF8AB4F8.toInt()
+        // Material paths are converted once per icon kind, not
+        // on every frame: cache the built android Paths.
+        private val pathCache = mutableMapOf<String, List<Path>>()
     }
 }

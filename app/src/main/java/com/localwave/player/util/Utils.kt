@@ -717,14 +717,14 @@ fun artTransitionDirection(
  */
 
 /**
- * Android 11 and older (API <= 30) use a plain, immediate player
+ * Android 12 and older (API <= 31) use a plain, immediate player
  * transition (1.9.7). On Sathi's Android 11 phone the morphing
  * sheet's graphics layer could paint black after tapping the mini
  * player until lock/unlock forced a redraw, even though controls
  * worked. Plain mode composes the opaque player at once with no
  * morph alpha, scale, translation or clipping layer.
  */
-fun usePlainPlayerTransition(sdkInt: Int): Boolean = sdkInt <= 30
+fun usePlainPlayerTransition(sdkInt: Int): Boolean = sdkInt <= 31
 
 /** At/above this progress the sheet is settled: no transform at all. */
 const val PLAYER_SETTLED_PROGRESS = 0.98f
@@ -1335,6 +1335,114 @@ fun queueEdgeScrollSpeedPxPerSec(
                 (1f - (viewportHeightPx - fingerY).coerceAtLeast(0f) / edgePx)
         else -> 0f
     }
+}
+
+/**
+ * Native queue gesture decision (2.0.13). The native queue owns
+ * its touch stream explicitly: Android suppresses ListView item
+ * click / long-click when a row contains a clickable descendant
+ * (the row's overflow button), which made both tap-to-play and
+ * long-press drag silently do nothing on the Poco. One state
+ * machine decides tap vs scroll vs drag from raw coordinates.
+ */
+enum class NativeQueueGesture { TAP, SCROLL, DRAG, NONE }
+
+fun nativeQueueGestureOutcome(
+    downPosition: Int,
+    upPosition: Int,
+    deltaXPx: Float,
+    deltaYPx: Float,
+    durationMs: Long,
+    touchSlopPx: Float,
+    longPressMs: Long,
+    dragStarted: Boolean,
+    cancelled: Boolean
+): NativeQueueGesture = when {
+    cancelled -> NativeQueueGesture.NONE
+    dragStarted -> NativeQueueGesture.DRAG
+    kotlin.math.abs(deltaXPx) > touchSlopPx ||
+        kotlin.math.abs(deltaYPx) > touchSlopPx ->
+        NativeQueueGesture.SCROLL
+    durationMs >= longPressMs -> NativeQueueGesture.NONE
+    downPosition < 0 || downPosition != upPosition ->
+        NativeQueueGesture.NONE
+    else -> NativeQueueGesture.TAP
+}
+
+/**
+ * Swap the dragged native-queue row at [fromPosition] step by
+ * step toward [targetPosition], never crossing into another
+ * section ([sections] holds -1 for headers/notes, 0 now-playing,
+ * 1 next-up, 2 earlier). Returns the new row order (original
+ * queue indices, -1 for non-song rows) and the dragged row's
+ * final position. Pure, so the reorder rule is unit-tested
+ * without a device.
+ */
+fun nativeQueueSectionSwap(
+    order: List<Int>,
+    sections: List<Int>,
+    fromPosition: Int,
+    targetPosition: Int
+): Pair<List<Int>, Int> {
+    if (fromPosition !in order.indices ||
+        sections.size != order.size
+    ) return order to fromPosition
+    val section = sections[fromPosition]
+    if (section <= 0) return order to fromPosition
+    val rows = order.toMutableList()
+    var pos = fromPosition
+    var guard = 0
+    while (pos != targetPosition && guard++ < rows.size + 1) {
+        val step = if (targetPosition > pos) 1 else -1
+        val next = pos + step
+        if (next !in rows.indices || sections[next] != section) break
+        val tmp = rows[pos]; rows[pos] = rows[next]; rows[next] = tmp
+        pos = next
+    }
+    return rows to pos
+}
+
+/**
+ * Moves that turn the identity order [0,1,2,...] into [order]
+ * (original queue indices in their new physical order), as
+ * (from,to) pairs for Player.moveMediaItem applied in sequence.
+ * Empty for identity or a non-permutation. Pure and unit-tested:
+ * 2.0.13 seeded the working list with [order] itself, so every
+ * index was already "in place", zero moves were issued, and a
+ * dragged queue row snapped back on release.
+ */
+fun queueReorderMoves(order: List<Int>): List<Pair<Int, Int>> {
+    if (order.toSet() != order.indices.toSet()) return emptyList()
+    val current = order.indices.toMutableList()
+    val moves = mutableListOf<Pair<Int, Int>>()
+    for (target in order.indices) {
+        val from = current.indexOf(order[target])
+        if (from != target) {
+            moves += from to target
+            current.add(target, current.removeAt(from))
+        }
+    }
+    return moves
+}
+
+/**
+ * Physical queue order to commit for the native queue display,
+ * whose rows are shown now-playing (section 0), then Next up
+ * (1), then Played earlier (2). The physical queue is earlier +
+ * now + next; committing display order directly would rotate
+ * the whole queue whenever the current song is not first.
+ * [displayIndices] holds original queue indices (-1 for
+ * header/note rows). Empty if the inputs do not line up.
+ */
+fun nativeQueueCommitOrder(
+    displayIndices: List<Int>,
+    sections: List<Int>
+): List<Int> {
+    if (displayIndices.size != sections.size) return emptyList()
+    fun section(s: Int) = displayIndices.filterIndexed { i, idx ->
+        sections[i] == s && idx >= 0
+    }
+    return section(2) + section(0) + section(1)
 }
 
 // ---------------------------------------------------------------------------

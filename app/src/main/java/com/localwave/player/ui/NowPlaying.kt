@@ -2,6 +2,7 @@ package com.localwave.player.ui
 
 import android.content.Context
 import android.media.AudioManager
+import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -1763,8 +1764,8 @@ private fun QueueSectionHeader(title: String, count: Int) {
  *   overlay copy, no placeholder copy, no transparent rows.
  * - "Played earlier" sits below, muted; tap to play it again.
  * - Every row: tap to play, swipe sideways to remove with Undo,
- *   and a ⋮ menu (Move up / Move down / Play next / Remove from
- *   queue) so reordering never depends on the drag gesture.
+ *   and a ⋮ menu (Move up / Move down / Play next / Add to
+ *   playlist / Edit tags / Remove from queue) so reordering never depends on the drag gesture.
  * - Rows are keyed by queue ENTRY identity, never index (the
  *   1.6.0 blank-row bug). Solid theme surface throughout; the
  *   player keeps its vivid dynamic background.
@@ -1775,7 +1776,12 @@ fun QueueScreen(
     controller: PlayerController,
     onBack: () -> Unit,
     // Save the whole queue as a playlist (1.8.0).
-    onSaveQueueAsPlaylist: (String) -> Unit = {}
+    onSaveQueueAsPlaylist: (String) -> Unit = {},
+    // Per-song queue ⋮ actions (2.0.16): Add to playlist and
+    // Edit tags live in the queue on both phones, not on the
+    // player screen.
+    onAddToPlaylist: (Long) -> Unit = {},
+    onEditTags: (Long) -> Unit = {}
 ) {
     var showSaveQueue by remember { mutableStateOf(false) }
     if (showSaveQueue) {
@@ -1889,6 +1895,37 @@ fun QueueScreen(
                         "Playing" else "Paused",
                     tint = MaterialTheme.colorScheme.onPrimaryContainer
                 )
+                var nowMenuOpen by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { nowMenuOpen = true }) {
+                        Icon(
+                            Icons.Filled.MoreVert,
+                            contentDescription =
+                                "Queue options for ${currentItem.title}",
+                            tint = MaterialTheme.colorScheme
+                                .onPrimaryContainer
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = nowMenuOpen,
+                        onDismissRequest = { nowMenuOpen = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Add to playlist") },
+                            onClick = {
+                                nowMenuOpen = false
+                                onAddToPlaylist(currentItem.songId)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Edit tags") },
+                            onClick = {
+                                nowMenuOpen = false
+                                onEditTags(currentItem.songId)
+                            }
+                        )
+                    }
+                }
             }
         }
         Row(
@@ -2209,6 +2246,12 @@ fun QueueScreen(
                                             )
                                         }
                                     } else null,
+                                    "Add to playlist" to {
+                                        onAddToPlaylist(item.songId)
+                                    },
+                                    "Edit tags" to {
+                                        onEditTags(item.songId)
+                                    },
                                     "Remove from queue" to {
                                         removeWithUndo(item, original)
                                     }
@@ -2271,6 +2314,12 @@ fun QueueScreen(
                                                     state.queueIndex
                                                 )
                                             )
+                                        },
+                                        "Add to playlist" to {
+                                            onAddToPlaylist(item.songId)
+                                        },
+                                        "Edit tags" to {
+                                            onEditTags(item.songId)
                                         },
                                         "Remove from queue" to {
                                             removeWithUndo(item, original)

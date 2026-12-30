@@ -81,6 +81,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -107,7 +108,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
+import android.app.Activity
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.localwave.player.data.Album
@@ -184,7 +187,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // MIUI/Android 11 (Poco M2 Pro): edge-to-edge transparent
         // bars were part of the black-player redraw failure.
-        if (Build.VERSION.SDK_INT > 30) enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT > 31) enableEdgeToEdge()
         if (intent?.action == Intent.ACTION_VIEW && intent.data?.scheme == "content") {
             pendingExternalUri = intent.data
         }
@@ -324,7 +327,7 @@ private fun LocalWaveApp(
         ).filter { it in queue.indices }.distinct()
         // 1.9.9: no neighbour prefetch on Android 11 and older
         // (memory/texture pressure on the Poco), 512px elsewhere.
-        if (Build.VERSION.SDK_INT > 30 && queue.size > 1 &&
+        if (Build.VERSION.SDK_INT > 31 && queue.size > 1 &&
             adjacentIndices.isNotEmpty()
         ) {
             for (adjacent in adjacentIndices.map { queue[it] }) {
@@ -426,11 +429,22 @@ private fun LocalWaveAppContent(
     }
     var detail by remember { mutableStateOf<Detail?>(null) }
     var showNowPlaying by remember { mutableStateOf(false) }
-    // Android 11 and older: no player morph layer at all (1.9.7).
-    // That phone painted a black screen after a mini-player tap
-    // until lock/unlock forced a redraw. Plain mode opens/closes
-    // the opaque player immediately; pull-down still minimises on
-    // release, it just does not drag a transformed sheet.
+    // SDK <= 31: native player overlay attached synchronously
+    // in the tap handler, directly to the activity content
+    // frame. The yellow diagnostic overlay proved this route
+    // presents on the Poco (SDK 31) where every Compose player
+    // tree and second window painted black.
+    var nativeOverlay by remember { mutableStateOf<android.view.View?>(null) }
+    val closePlayerRef = remember { arrayOf<() -> Unit>({}) }
+    // Latest settings + library actions for the native player,
+    // refreshed every recomposition (openPlayer itself is remembered).
+    val nativeActionsRef = remember {
+        arrayOf<NativePlayerActions?>(null)
+    }
+    // Android 12 and older (SDK <= 31): no player morph layer.
+    // The Poco M2 Pro reports SDK 31, so the earlier <=30 plain
+    // fixes never ran on it. Plain mode opens/closes the opaque
+    // native player immediately.
     val plainPlayer = usePlainPlayerTransition(Build.VERSION.SDK_INT)
     // Player expand morph: 0 = mini player only, 1 = full player.
     // Tapping the mini player animates it up, pull-down / down arrow /
@@ -450,16 +464,33 @@ private fun LocalWaveAppContent(
     val openPlayer: () -> Unit = remember {
         {
           if (plainPlayer) {
-            // 2.0.2: Android 11 and older show the native player
-            // INSIDE this window (AndroidView). The separate
-            // PlayerActivity window (1.9.9-2.0.1) never presented
-            // on the Poco M2 Pro at all - even 2.0.1's teal
-            // diagnostic first frame stayed black. This window
-            // demonstrably draws, so the player lives in it.
             playerGeneration++
             playerJob?.cancel()
+            if (nativeOverlay == null) {
+                val activity = context as? Activity
+                val content = activity?.findViewById<FrameLayout>(
+                    android.R.id.content
+                )
+                if (content != null) {
+                    val view = NativePlayerView(
+                        context, vm.player,
+                        actionsProvider = { nativeActionsRef[0] }
+                    ) { closePlayerRef[0]() }
+                    view.layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    view.alpha = 1f
+                    view.visibility = android.view.View.VISIBLE
+                    content.addView(view)
+                    view.bringToFront()
+                    view.requestLayout()
+                    view.invalidate()
+                    content.invalidate()
+                    nativeOverlay = view
+                }
+            }
             showNowPlaying = true
-            playerJob = playerScope.launch { playerProgress.snapTo(1f) }
           } else {
             val generation = ++playerGeneration
             playerJob?.cancel()
@@ -492,6 +523,10 @@ private fun LocalWaveAppContent(
             val generation = ++playerGeneration
             playerJob?.cancel()
             if (plainPlayer) {
+                nativeOverlay?.let { view ->
+                    (view.parent as? ViewGroup)?.removeView(view)
+                }
+                nativeOverlay = null
                 showNowPlaying = false
                 playerJob = playerScope.launch { playerProgress.snapTo(0f) }
             } else playerJob = playerScope.launch {
@@ -515,6 +550,7 @@ private fun LocalWaveAppContent(
             }
         }
     }
+    closePlayerRef[0] = closePlayer
     val onPlayerPullDrag: (Float) -> Unit = remember {
         { fraction ->
             if (!plainPlayer) {
@@ -532,6 +568,10 @@ private fun LocalWaveAppContent(
                 playerGeneration++
                 playerJob?.cancel()
                 if (minimise) {
+                    nativeOverlay?.let { view ->
+                        (view.parent as? ViewGroup)?.removeView(view)
+                    }
+                    nativeOverlay = null
                     showNowPlaying = false
                     playerProgress.snapTo(0f)
                 } else {
@@ -565,7 +605,7 @@ private fun LocalWaveAppContent(
     val morphBarsVisible by remember {
         derivedStateOf { playerProgress.value < 0.98f }
     }
-    val barsVisible = if (plainPlayer) !showNowPlaying else morphBarsVisible
+    val barsVisible = if (plainPlayer) true else morphBarsVisible // native overlay covers bars; no teardown
     var showQueue by remember { mutableStateOf(false) }
     var menuSong by remember { mutableStateOf<Song?>(null) }
     // Duplicate-in-queue warning (1.8.0): message + action to
@@ -597,6 +637,35 @@ private fun LocalWaveAppContent(
 
     fun toast(message: String) =
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+
+    nativeActionsRef[0] = NativePlayerActions(
+        artShape = artShape,
+        swipeArtwork = swipeArtwork,
+        doubleTapSeekSec = doubleTapSeekSec,
+        onAddToPlaylist = { songId ->
+            val song = vm.songById(songId ?: playerState.currentSongId)
+            if (song != null) addToPlaylistSong = song
+            else toast("Play a song from your library first")
+        },
+        onEditTags = { songId ->
+            val song = vm.songById(songId ?: playerState.currentSongId)
+            if (song != null) tagSong = song
+            else toast("Play a song from your library first")
+        },
+        onSaveQueueAsPlaylist = { name ->
+            val byId = songs.associateBy { it.id }
+            val queueSongs = playerState.queue
+                .mapNotNull { byId[it.songId] }
+            if (queueSongs.isEmpty()) {
+                toast("Nothing in the queue to save")
+            } else {
+                vm.importPlaylist(name, queueSongs)
+                toast(
+                    "Saved ${queueSongs.size} songs to \u201c$name\u201d"
+                )
+            }
+        }
+    )
 
     // Open the playlist chooser for a whole folder/album/artist.
     fun requestAddAllToPlaylist(sourceName: String, songs: List<Song>) {
@@ -994,7 +1063,11 @@ private fun LocalWaveAppContent(
     BackHandler(enabled = showQueue || showNowPlaying || detail != null) {
         when {
             showQueue -> showQueue = false
-            showNowPlaying -> closePlayer()
+            showNowPlaying -> {
+                // Native queue overlay closes before the player.
+                val native = nativeOverlay as? NativePlayerView
+                if (native?.handleBack() != true) closePlayer()
+            }
             else -> detail = null
         }
     }
@@ -1035,11 +1108,12 @@ private fun LocalWaveAppContent(
     // horizontal rows scroll first and hand over to the pager
     // at their edge (standard nested-scroll behaviour).
     Box(Modifier.fillMaxSize().then(
-        if (plainPlayer) Modifier.background(
-            MaterialTheme.colorScheme.background)
+        if (plainPlayer) Modifier.background(dynamicBackgroundBrush())
         else Modifier.background(dynamicBackgroundBrush())
     )) {
-    if (!plainPlayer || !showNowPlaying || showQueue) Scaffold(
+    // Library Scaffold stays composed under the native player
+    // overlay; tearing down pager/scaffold on open is avoided.
+    Scaffold(
         containerColor = Color.Transparent,
         topBar = {
             // Bars stay composed (fading/sliding) while the player
@@ -1178,6 +1252,16 @@ private fun LocalWaveAppContent(
                     state = playerState,
                     controller = vm.player,
                     onBack = { showQueue = false },
+                    onAddToPlaylist = { songId ->
+                        val song = vm.songById(songId)
+                        if (song != null) addToPlaylistSong = song
+                        else toast("Song is not in your library")
+                    },
+                    onEditTags = { songId ->
+                        val song = vm.songById(songId)
+                        if (song != null) tagSong = song
+                        else toast("Song is not in your library")
+                    },
                     onSaveQueueAsPlaylist = { name ->
                         val byId = songs.associateBy { it.id }
                         val queueSongs = playerState.queue
@@ -1642,15 +1726,6 @@ private fun LocalWaveAppContent(
     // the mini player (travel + scale + fade + rounded top corners,
     // artwork growing from thumbnail size) and sinks back the same
     // way, following the finger during a pull-down.
-    if (showNowPlaying && !showQueue && plainPlayer) {
-        // Native player embedded in MainActivity's window (2.0.2).
-        AndroidView(
-            factory = { ctx ->
-                NativePlayerView(ctx, vm.player, closePlayer)
-            },
-            modifier = Modifier.fillMaxSize()
-        )
-    }
     if (showNowPlaying && !showQueue && !plainPlayer) {
         val current = vm.songById(playerState.currentSongId)
         BoxWithConstraints(Modifier.fillMaxSize()) {

@@ -18,6 +18,7 @@ import com.localwave.player.util.combinedVolumeFactor
 import com.localwave.player.util.crossfadeVolumeFactor
 import com.localwave.player.util.seekTarget
 import com.localwave.player.util.sleepFadeFactor
+import com.localwave.player.util.queueReorderMoves
 import com.localwave.player.util.shuffledNextUpOrder
 import com.localwave.player.util.SleepMode
 import com.localwave.player.util.abLoopShouldSeek
@@ -701,14 +702,11 @@ class PlayerController(private val context: Context) {
     fun reorderQueue(order: List<Int>) {
         val c = controller ?: return
         if (order.size != c.mediaItemCount) return
-        val current = order.toMutableList()
-        for (target in order.indices) {
-            val from = current.indexOf(order[target])
-            if (from != target) {
-                c.moveMediaItem(from, target)
-                val moved = current.removeAt(from)
-                current.add(target, moved)
-            }
+        // queueReorderMoves starts from the identity order; the
+        // old code started from [order] itself and issued no
+        // moves at all, so drags snapped back (2.0.14 fix).
+        for ((from, to) in queueReorderMoves(order)) {
+            c.moveMediaItem(from, to)
         }
         refresh(c)
     }

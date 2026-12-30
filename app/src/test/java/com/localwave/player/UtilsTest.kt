@@ -46,6 +46,11 @@ import com.localwave.player.util.queueEarlierIndices
 import com.localwave.player.util.fullQueueOrderAfterNextReorder
 import com.localwave.player.util.playNextTargetIndex
 import com.localwave.player.util.queueEdgeScrollSpeedPxPerSec
+import com.localwave.player.util.NativeQueueGesture
+import com.localwave.player.util.nativeQueueGestureOutcome
+import com.localwave.player.util.nativeQueueCommitOrder
+import com.localwave.player.util.nativeQueueSectionSwap
+import com.localwave.player.util.queueReorderMoves
 import com.localwave.player.util.BulkPlaylistAdd
 import com.localwave.player.util.bulkPlaylistAddMessage
 import com.localwave.player.util.planBulkPlaylistAdd
@@ -655,7 +660,8 @@ class UtilsTest {
         // immediate player; Android 12+ keep the morph.
         assertTrue(usePlainPlayerTransition(26))
         assertTrue(usePlainPlayerTransition(30))
-        assertTrue(!usePlainPlayerTransition(31))
+        assertTrue(usePlainPlayerTransition(31))
+        assertTrue(!usePlainPlayerTransition(32))
         assertTrue(!usePlainPlayerTransition(35))
         close(0f, playerTranslationFraction(0.98f))
         close(1f, playerScale(0.98f))
@@ -846,6 +852,68 @@ class UtilsTest {
         assertEquals(0 to -50f, queueDragCrossing(2, -5000f, 100f, 10))
         assertEquals(1 to 40f, queueDragCrossing(2, -60f, 100f, 10))
         assertEquals(0 to 0f, queueDragCrossing(0, 10f, 0f, 10))
+        // Native queue gestures (2.0.13): one explicit state
+        // machine, because a clickable row descendant suppresses
+        // ListView item click/long-click entirely.
+        assertEquals(NativeQueueGesture.TAP,
+            nativeQueueGestureOutcome(3, 3, 2f, 3f, 120, 24f, 350, false, false))
+        assertEquals(NativeQueueGesture.SCROLL,
+            nativeQueueGestureOutcome(3, 5, 0f, 90f, 120, 24f, 350, false, false))
+        assertEquals(NativeQueueGesture.DRAG,
+            nativeQueueGestureOutcome(3, 6, 0f, 200f, 900, 24f, 350, true, false))
+        assertEquals(NativeQueueGesture.NONE,
+            nativeQueueGestureOutcome(3, 3, 0f, 0f, 900, 24f, 350, false, false))
+        assertEquals(NativeQueueGesture.NONE,
+            nativeQueueGestureOutcome(3, 4, 0f, 0f, 100, 24f, 350, false, false))
+        assertEquals(NativeQueueGesture.NONE,
+            nativeQueueGestureOutcome(3, 3, 0f, 0f, 100, 24f, 350, false, true))
+        // Section swap: rows are now(0) header(-1) next(1)x3
+        // header(-1) earlier(2)x2, order = original indices.
+        val order = listOf(2, -1, 3, 4, 5, -1, 0, 1)
+        val sections = listOf(0, -1, 1, 1, 1, -1, 2, 2)
+        assertEquals(listOf(2, -1, 4, 5, 3, -1, 0, 1) to 4,
+            nativeQueueSectionSwap(order, sections, 2, 4))
+        // Never crosses a header into another section.
+        assertEquals(listOf(2, -1, 4, 5, 3, -1, 0, 1) to 4,
+            nativeQueueSectionSwap(order, sections, 2, 7))
+        assertEquals(order to 2,
+            nativeQueueSectionSwap(order, sections, 2, 0))
+        // Now-playing row is never draggable.
+        assertEquals(order to 0,
+            nativeQueueSectionSwap(order, sections, 0, 3))
+        // Earlier section reorders within itself.
+        assertEquals(listOf(2, -1, 3, 4, 5, -1, 1, 0) to 7,
+            nativeQueueSectionSwap(order, sections, 6, 7))
+        // Drag commit (2.0.14): display now/next/earlier must
+        // commit as physical earlier/now/next, keeping the
+        // dragged next-up order (4,5,3) and earlier order.
+        assertEquals(listOf(0, 1, 2, 4, 5, 3),
+            nativeQueueCommitOrder(
+                listOf(2, -1, 4, 5, 3, -1, 0, 1), sections))
+        assertEquals(listOf(1, 0, 2, 3, 4, 5),
+            nativeQueueCommitOrder(
+                listOf(2, -1, 3, 4, 5, -1, 1, 0), sections))
+        assertEquals(emptyList<Int>(),
+            nativeQueueCommitOrder(listOf(1, 0), listOf(1)))
+        // Reorder moves start from identity, not the target
+        // order (the snap-back bug): applying them to
+        // [0,1,2,3,4,5] must yield the target permutation.
+        fun applied(target: List<Int>): List<Int> {
+            val cur = target.indices.toMutableList()
+            for ((from, to) in queueReorderMoves(target)) {
+                cur.add(to, cur.removeAt(from))
+            }
+            return cur
+        }
+        assertEquals(listOf(0, 1, 2, 4, 5, 3),
+            applied(listOf(0, 1, 2, 4, 5, 3)))
+        assertEquals(listOf(5, 4, 3, 2, 1, 0),
+            applied(listOf(5, 4, 3, 2, 1, 0)))
+        assertEquals(emptyList<Pair<Int, Int>>(),
+            queueReorderMoves(listOf(0, 1, 2)))
+        assertEquals(emptyList<Pair<Int, Int>>(),
+            queueReorderMoves(listOf(0, 0, 2)))
+        assertTrue(queueReorderMoves(listOf(0, 2, 1)).isNotEmpty())
     }
 
     @Test
