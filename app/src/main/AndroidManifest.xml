@@ -55,13 +55,12 @@
         </activity>
 
         <!-- Separate player window for Android 11 and older.
-             2.0.0: plain native Views, software rendering only
-             (hardware acceleration off), solid window background,
+             2.0.0: plain native Views, bright diagnostic first frame,
+             solid opaque window background,
              no Compose: the Poco M2 Pro painted every Compose
              version of this screen black. -->
         <activity
             android:name=".PlayerActivity"
-            android:hardwareAccelerated="false"
             android:theme="@style/Theme.LocalWave.Player"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
             android:excludeFromRecents="true"

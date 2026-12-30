@@ -459,8 +459,6 @@ private fun LocalWaveAppContent(
             context.startActivity(
                 Intent(context, PlayerActivity::class.java)
             )
-            (context as? android.app.Activity)
-                ?.overridePendingTransition(0, 0)
           } else {
             val generation = ++playerGeneration
             playerJob?.cancel()

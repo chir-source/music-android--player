@@ -14,6 +14,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -41,7 +42,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Full player for Android 11 and older (2.0.0): a plain native
- * Android View screen, software-rendered, NO Compose at all.
+ * Android View screen, NO Compose at all.
  *
  * Why, after three failed rounds: on Sathi's Poco M2 Pro
  * (Android 11 / MIUI) every Compose version of this screen
@@ -55,8 +56,10 @@ import kotlinx.coroutines.withContext
  * presents its first frame.
  *
  * This activity removes every suspect at once:
- *  - android:hardwareAccelerated="false" in the manifest, so
- *    the window renders in software (no HWUI surface at all);
+ *  - 2.0.1: hardware acceleration back ON (native Views,
+ *    like the library that draws fine) and no software
+ *    layers: 2.0.0's software-rendered window still
+ *    presented black on the Poco;
  *  - classic Views (LinearLayout/TextView/ImageView/SeekBar/
  *    Button) built in code — no Compose, no graphics layers,
  *    no clipping, no animations, no window transition;
@@ -115,9 +118,35 @@ class PlayerActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // No window animation: the player is simply there.
-        @Suppress("DEPRECATION")
-        overridePendingTransition(0, 0)
+        // 2.0.1: FIRST FRAME FIRST. 2.0.0 did controller/DB
+        // init and built the whole view tree before
+        // setContentView, with a near-black window background,
+        // preview disabled and zero transitions: on the Poco
+        // that presented as a plain black window, no footer.
+        // Now a bright diagnostic screen is the content view
+        // immediately, and everything else is built after it
+        // has had a chance to draw.
+        val diagnostic = FrameLayout(this).apply {
+            setBackgroundColor(DIAG_BG)
+            addView(
+                text(22f, Color.WHITE, bold = true).apply {
+                    text = "Music ${appVersion()} player\n" +
+                        "Android ${Build.VERSION.RELEASE} · opening…"
+                },
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER
+                )
+            )
+        }
+        setContentView(diagnostic)
+        diagnostic.post {
+            if (!isFinishing && !isDestroyed) buildPlayer()
+        }
+    }
+
+    private fun buildPlayer() {
         controller = PlayerController.shared(this)
         controller.connect()
         val dao = AppDatabase.get(this).musicDao()
@@ -127,9 +156,20 @@ class PlayerActivity : Activity() {
             gravity = Gravity.CENTER_HORIZONTAL
             setBackgroundColor(BG)
             setPadding(dp(24), dp(16), dp(24), dp(16))
-            // Belt and braces on top of the manifest flag.
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
         }
+
+        root.addView(
+            text(13f, Color.WHITE, bold = true).apply {
+                text = "Music ${appVersion()} · Android " +
+                    "${Build.VERSION.RELEASE} · native player"
+                setBackgroundColor(DIAG_BG)
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+            },
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        )
 
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -300,7 +340,7 @@ class PlayerActivity : Activity() {
         root.addView(
             text(11f, MUTED).apply {
                 text = "Music ${appVersion()} · Android " +
-                    "${Build.VERSION.RELEASE} · software player"
+                    "${Build.VERSION.RELEASE} · native player"
             },
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -310,7 +350,6 @@ class PlayerActivity : Activity() {
 
         val scroll = ScrollView(this).apply {
             setBackgroundColor(BG)
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
             addView(root)
         }
         setContentView(scroll)
@@ -353,8 +392,6 @@ class PlayerActivity : Activity() {
 
     private fun close() {
         finish()
-        @Suppress("DEPRECATION")
-        overridePendingTransition(0, 0)
     }
 
     @Deprecated("Deprecated in Java")
@@ -547,7 +584,8 @@ class PlayerActivity : Activity() {
 
     companion object {
         private const val TAG = "MusicPlayer"
-        private val BG = 0xFF141414.toInt()
+        private val BG = 0xFF1B3A4B.toInt()
+        private val DIAG_BG = 0xFF00695C.toInt()
         private val MUTED = 0xFFBDBDBD.toInt()
     }
 }
