@@ -716,6 +716,16 @@ fun artTransitionDirection(
  * animation or an over-long pull can never produce a wild transform.
  */
 
+/**
+ * Android 11 and older (API <= 30) use a plain, immediate player
+ * transition (1.9.7). On Sathi's Android 11 phone the morphing
+ * sheet's graphics layer could paint black after tapping the mini
+ * player until lock/unlock forced a redraw, even though controls
+ * worked. Plain mode composes the opaque player at once with no
+ * morph alpha, scale, translation or clipping layer.
+ */
+fun usePlainPlayerTransition(sdkInt: Int): Boolean = sdkInt <= 30
+
 /** At/above this progress the sheet is settled: no transform at all. */
 const val PLAYER_SETTLED_PROGRESS = 0.98f
 

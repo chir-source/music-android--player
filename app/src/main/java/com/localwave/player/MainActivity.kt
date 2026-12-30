@@ -169,6 +169,7 @@ import com.localwave.player.util.playerCornerDp
 import com.localwave.player.util.playerScale
 import com.localwave.player.util.playerTranslationFraction
 import com.localwave.player.util.tabPagerScrollEnabled
+import com.localwave.player.util.usePlainPlayerTransition
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.DateFormat
@@ -418,6 +419,12 @@ private fun LocalWaveAppContent(
     }
     var detail by remember { mutableStateOf<Detail?>(null) }
     var showNowPlaying by remember { mutableStateOf(false) }
+    // Android 11 and older: no player morph layer at all (1.9.7).
+    // That phone painted a black screen after a mini-player tap
+    // until lock/unlock forced a redraw. Plain mode opens/closes
+    // the opaque player immediately; pull-down still minimises on
+    // release, it just does not drag a transformed sheet.
+    val plainPlayer = usePlainPlayerTransition(Build.VERSION.SDK_INT)
     // Player expand morph: 0 = mini player only, 1 = full player.
     // Tapping the mini player animates it up, pull-down / down arrow /
     // back animate it back down, and the pull gesture drives it with
@@ -438,7 +445,9 @@ private fun LocalWaveAppContent(
             val generation = ++playerGeneration
             playerJob?.cancel()
             showNowPlaying = true
-            playerJob = playerScope.launch {
+            if (plainPlayer) {
+                playerJob = playerScope.launch { playerProgress.snapTo(1f) }
+            } else playerJob = playerScope.launch {
                 playerProgress.animateTo(
                     1f, tween(durationMillis = 340, easing = FastOutSlowInEasing)
                 )
@@ -464,7 +473,10 @@ private fun LocalWaveAppContent(
         {
             val generation = ++playerGeneration
             playerJob?.cancel()
-            playerJob = playerScope.launch {
+            if (plainPlayer) {
+                showNowPlaying = false
+                playerJob = playerScope.launch { playerProgress.snapTo(0f) }
+            } else playerJob = playerScope.launch {
                 playerProgress.animateTo(
                     0f, tween(durationMillis = 300, easing = FastOutSlowInEasing)
                 )
@@ -487,15 +499,28 @@ private fun LocalWaveAppContent(
     }
     val onPlayerPullDrag: (Float) -> Unit = remember {
         { fraction ->
-            playerGeneration++
-            playerJob?.cancel()
-            playerScope.launch {
-                playerProgress.snapTo((1f - fraction).coerceIn(0f, 1f))
+            if (!plainPlayer) {
+                playerGeneration++
+                playerJob?.cancel()
+                playerScope.launch {
+                    playerProgress.snapTo((1f - fraction).coerceIn(0f, 1f))
+                }
             }
         }
     }
     val onPlayerPullRelease: suspend (Boolean) -> Unit = remember {
         { minimise ->
+            if (plainPlayer) {
+                playerGeneration++
+                playerJob?.cancel()
+                if (minimise) {
+                    showNowPlaying = false
+                    playerProgress.snapTo(0f)
+                } else {
+                    showNowPlaying = true
+                    playerProgress.snapTo(1f)
+                }
+            } else {
             val generation = ++playerGeneration
             if (minimise) {
                 playerProgress.animateTo(
@@ -513,14 +538,16 @@ private fun LocalWaveAppContent(
                     playerProgress.snapTo(1f)
                 }
             }
+            }
         }
     }
     // Bars leave only once the player fully covers them. Derived so
     // this root recomposes only when the threshold is crossed, not
     // on every animation/pull frame.
-    val barsVisible by remember {
+    val morphBarsVisible by remember {
         derivedStateOf { playerProgress.value < 0.98f }
     }
+    val barsVisible = if (plainPlayer) !showNowPlaying else morphBarsVisible
     var showQueue by remember { mutableStateOf(false) }
     var menuSong by remember { mutableStateOf<Song?>(null) }
     // Duplicate-in-queue warning (1.8.0): message + action to
@@ -998,7 +1025,7 @@ private fun LocalWaveAppContent(
             // them, so the content padding never jumps mid-animation.
             if (!showQueue && detail == null && barsVisible) {
                 TopAppBar(
-                    modifier = Modifier.graphicsLayer {
+                    modifier = if (plainPlayer) Modifier else Modifier.graphicsLayer {
                         alpha = miniPlayerAlpha(playerProgress.value)
                         translationY = -size.height * playerProgress.value * 0.6f
                     },
@@ -1036,7 +1063,7 @@ private fun LocalWaveAppContent(
         bottomBar = {
             if (!showQueue && barsVisible) {
                 Column(
-                    Modifier.graphicsLayer {
+                    if (plainPlayer) Modifier else Modifier.graphicsLayer {
                         alpha = miniPlayerAlpha(playerProgress.value)
                         translationY = size.height * playerProgress.value * 0.7f
                     }
@@ -1600,7 +1627,7 @@ private fun LocalWaveAppContent(
             Box(
                 Modifier.fillMaxSize()
                     .background(MaterialTheme.colorScheme.background)
-                    .graphicsLayer {
+                    .then(if (plainPlayer) Modifier else Modifier.graphicsLayer {
                         // Read in the layer phase, not composition, so
                         // the morph does not recompose the player screen
                         // on every frame.
@@ -1620,7 +1647,8 @@ private fun LocalWaveAppContent(
                         // the resting player is a plain opaque
                         // screen on every phone.
                         clip = corner > 0f
-                    }
+                    })
+                    .then(if (plainPlayer) Modifier else Modifier
                     // Swallow leftover taps ONLY while the sheet is
                     // morphing, so nothing underneath (mini player,
                     // nav, lists) is hit through empty areas
@@ -1637,7 +1665,7 @@ private fun LocalWaveAppContent(
                                 }
                             }
                         }
-                    }
+                    })
             ) {
                 NowPlayingScreen(
                     state = playerState,
@@ -1664,7 +1692,8 @@ private fun LocalWaveAppContent(
                     onOpenQueue = { showQueue = true },
                     artShape = artShape,
                     swipeArtwork = swipeArtwork,
-                    expandProgress = { playerProgress.value },
+                    expandProgress = { if (plainPlayer) 1f else playerProgress.value },
+                    plainPlayerTransition = plainPlayer,
                     onPullDrag = onPlayerPullDrag,
                     onPullRelease = onPlayerPullRelease
                 )

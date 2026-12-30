@@ -3,7 +3,7 @@
 A full-featured, completely offline music player for the audio files already
 stored on your phone. No account, no streaming, no internet permission.
 
-**Package:** `com.localwave.player` · **Version:** 1.9.6 (build 42) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
+**Package:** `com.localwave.player` · **Version:** 1.9.7 (build 43) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
 
 ## Screenshots
 
@@ -216,6 +216,14 @@ text. The libraries it is built with (AndroidX, Media3, Kotlin,
 kotlinx.coroutines and Guava) are used under the Apache License,
 Version 2.0; their full licence text is in the app under
 Settings → About → Open-source licenses.
+
+### New in 1.9.7
+
+- Android 11 and older: tapping the mini player opens the full
+  player immediately as a plain opaque screen, with no morph
+  animation layer. This fixes a black screen on an Android 11
+  phone that only cleared after lock/unlock. Pull down still
+  minimises on release.
 
 ### New in 1.9.6
 

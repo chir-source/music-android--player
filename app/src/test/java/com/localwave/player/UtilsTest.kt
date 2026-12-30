@@ -122,6 +122,7 @@ import com.localwave.player.util.artScaleForExpand
 import com.localwave.player.util.artTransitionDirection
 import com.localwave.player.util.miniPlayerAlpha
 import com.localwave.player.util.playerAlpha
+import com.localwave.player.util.usePlainPlayerTransition
 import com.localwave.player.util.playerCornerDp
 import com.localwave.player.util.playerScale
 import com.localwave.player.util.playerTranslationFraction
@@ -650,6 +651,12 @@ class UtilsTest {
         // 1.9.6: composed sheet is never near-invisible, and the
         // settled state has exactly no transform.
         assertTrue(playerAlpha(0.01f) >= 0.55f)
+        // 1.9.7: Android 11 (API 30) and older get the plain
+        // immediate player; Android 12+ keep the morph.
+        assertTrue(usePlainPlayerTransition(26))
+        assertTrue(usePlainPlayerTransition(30))
+        assertTrue(!usePlainPlayerTransition(31))
+        assertTrue(!usePlainPlayerTransition(35))
         close(0f, playerTranslationFraction(0.98f))
         close(1f, playerScale(0.98f))
         close(1f, playerAlpha(0.98f))

@@ -336,6 +336,8 @@ fun NowPlayingScreen(
     // gesture below drives it through the callbacks so minimising
     // animates to completion instead of snapping away.
     expandProgress: () -> Float = { 1f },
+    // Android 11 and older: no artwork expand scale layer either.
+    plainPlayerTransition: Boolean = false,
     onPullDrag: (Float) -> Unit = {},
     onPullRelease: suspend (Boolean) -> Unit = {}
 ) {
@@ -691,7 +693,7 @@ fun NowPlayingScreen(
                 Box(
                     Modifier.fillMaxWidth().height(coverDp)
                         .clipToBounds()
-                        .graphicsLayer {
+                        .then(if (plainPlayerTransition) Modifier else Modifier.graphicsLayer {
                             // While the player expands/minimises the
                             // covers grow from / shrink toward the
                             // mini-player thumbnail at the bottom.
@@ -700,7 +702,7 @@ fun NowPlayingScreen(
                             scaleX = artScale
                             scaleY = artScale
                             transformOrigin = TransformOrigin(0.5f, 1f)
-                        }
+                        })
                         .then(
                             if (doubleTapSeekSec <= 0) Modifier
                             else Modifier.pointerInput(doubleTapSeekSec) {
