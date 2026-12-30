@@ -181,7 +181,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // MIUI/Android 11 (Poco M2 Pro): edge-to-edge transparent
+        // bars were part of the black-player redraw failure.
+        if (Build.VERSION.SDK_INT > 30) enableEdgeToEdge()
         if (intent?.action == Intent.ACTION_VIEW && intent.data?.scheme == "content") {
             pendingExternalUri = intent.data
         }
@@ -1016,8 +1018,12 @@ private fun LocalWaveAppContent(
     // the pager, so their own swipes are untouched. Home's
     // horizontal rows scroll first and hand over to the pager
     // at their edge (standard nested-scroll behaviour).
-    Box(Modifier.fillMaxSize().background(dynamicBackgroundBrush())) {
-    Scaffold(
+    Box(Modifier.fillMaxSize().then(
+        if (plainPlayer) Modifier.background(
+            MaterialTheme.colorScheme.background)
+        else Modifier.background(dynamicBackgroundBrush())
+    )) {
+    if (!plainPlayer || !showNowPlaying || showQueue) Scaffold(
         containerColor = Color.Transparent,
         topBar = {
             // Bars stay composed (fading/sliding) while the player

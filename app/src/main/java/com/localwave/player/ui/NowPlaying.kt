@@ -121,6 +121,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.geometry.Offset
@@ -133,6 +134,7 @@ import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -364,6 +366,20 @@ fun NowPlayingScreen(
             delay(650)
             seekForward = null
             seekTotalSec = 0
+        }
+    }
+    if (plainPlayerTransition) {
+        val view = LocalView.current
+        val plainBackground = MaterialTheme.colorScheme.background
+        androidx.compose.runtime.SideEffect {
+            view.setBackgroundColor(plainBackground.toArgb())
+        }
+        LaunchedEffect(state.currentSongId) {
+            repeat(4) {
+                view.postInvalidate()
+                view.requestLayout()
+                delay(16)
+            }
         }
     }
 
@@ -625,12 +641,15 @@ fun NowPlayingScreen(
     // the strength is zero and this is the plain theme background.
     Box(
         Modifier.fillMaxSize()
-            .background(dynamicBackgroundBrush())
-            .nestedScroll(pullConnection)
+            .then(if (plainPlayerTransition)
+                Modifier.background(MaterialTheme.colorScheme.background)
+            else Modifier.background(dynamicBackgroundBrush())
+                .nestedScroll(pullConnection))
     ) {
         Column(
             Modifier.fillMaxSize()
-                .verticalScroll(scrollState)
+                .then(if (plainPlayerTransition) Modifier
+                    else Modifier.verticalScroll(scrollState))
                 .padding(horizontal = 24.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -692,7 +711,8 @@ fun NowPlayingScreen(
                 LaunchedEffect(pagePx) { pagerPagePx = pagePx }
                 Box(
                     Modifier.fillMaxWidth().height(coverDp)
-                        .clipToBounds()
+                        .then(if (plainPlayerTransition) Modifier
+                            else Modifier.clipToBounds())
                         .then(if (plainPlayerTransition) Modifier else Modifier.graphicsLayer {
                             // While the player expands/minimises the
                             // covers grow from / shrink toward the
@@ -909,9 +929,10 @@ fun NowPlayingScreen(
                     // sliding.
                     Box(
                         Modifier.size(coverDp)
-                            .graphicsLayer {
+                            .then(if (plainPlayerTransition) Modifier
+                            else Modifier.graphicsLayer {
                                 translationX = pagerOffsetPx
-                            }
+                            })
                     ) {
                         // Centre cover drawn last, on top: an
                         // outgoing/incoming neighbour (or its
@@ -929,6 +950,7 @@ fun NowPlayingScreen(
                         // prefetched, so the entering cover is
                         // ready on the first drag frame.
                         val visibleSlots = when {
+                            plainPlayerTransition -> listOf(0)
                             pagerOffsetPx < 0f -> listOf(1, 0)
                             pagerOffsetPx > 0f -> listOf(-1, 0)
                             else -> listOf(0)
@@ -962,12 +984,12 @@ fun NowPlayingScreen(
                                 // covers (1.6.0): flat, YT style.
                                 Box(
                                     Modifier.size(coverDp)
-                                        .offset(
+                                        .then(if (plainPlayerTransition) Modifier
+                                        else Modifier.offset(
                                             x = (coverDp + gapDp) * slot
-                                        )
-                                        .zIndex(
+                                        ).zIndex(
                                             if (slot == 0) 1f else 0f
-                                        ),
+                                        )),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     PagerArtwork(
@@ -978,13 +1000,22 @@ fun NowPlayingScreen(
                                                 .ArtShape.ROUND,
                                         original = artShape ==
                                             com.localwave.player.data
-                                                .ArtShape.ORIGINAL
+                                                .ArtShape.ORIGINAL,
+                                        plain = plainPlayerTransition
                                     )
                                 }
                             }
                         }
                     }
-                    androidx.compose.animation.AnimatedVisibility(
+                    if (plainPlayerTransition) {
+                        if (seekForward != null) SeekBubble(
+                            lastSeekForward, seekTotalSec,
+                            Modifier.align(
+                                if (lastSeekForward) Alignment.CenterEnd
+                                else Alignment.CenterStart
+                            ).padding(horizontal = 28.dp)
+                        )
+                    } else androidx.compose.animation.AnimatedVisibility(
                         visible = seekForward != null,
                         enter = fadeIn(),
                         exit = fadeOut(),
@@ -993,40 +1024,25 @@ fun NowPlayingScreen(
                             else Alignment.CenterStart
                         ).padding(horizontal = 28.dp)
                     ) {
-                        Column(
-                            horizontalAlignment =
-                                Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .background(
-                                    Color.Black.copy(alpha = 0.55f),
-                                    CircleShape
-                                )
-                                .padding(
-                                    horizontal = 18.dp, vertical = 14.dp
-                                )
-                        ) {
-                            Icon(
-                                if (lastSeekForward) Icons.Filled.FastForward
-                                else Icons.Filled.FastRewind,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(34.dp)
-                            )
-                            Text(
-                                (if (seekTotalSec >= 0) "+" else "") +
-                                    seekTotalSec + "s",
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                        SeekBubble(lastSeekForward, seekTotalSec)
                     }
                 }
             }
             Spacer(Modifier.height(24.dp))
 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                AnimatedContent(
+                if (plainPlayerTransition) {
+                    PlayerTitle(
+                        (anchorItem?.title ?: state.title)
+                            .ifBlank { "Nothing playing" },
+                        listOf(
+                            anchorItem?.artist ?: state.artist,
+                            anchorItem?.album ?: state.album
+                        ).filter { it.isNotBlank() }
+                            .joinToString(" • "),
+                        Modifier.weight(1f)
+                    )
+                } else AnimatedContent(
                     targetState = Triple(
                         anchorSongId ?: state.currentSongId,
                         (anchorItem?.title ?: state.title)
@@ -1052,18 +1068,7 @@ fun NowPlayingScreen(
                     label = "playerTitle",
                     modifier = Modifier.weight(1f)
                 ) { (_, title, subtitle) ->
-                    Column {
-                        Text(title,
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            subtitle,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    PlayerTitle(title, subtitle)
                 }
                 IconButton(onClick = onToggleFavorite, enabled = currentSong != null) {
                     Icon(
@@ -1556,7 +1561,8 @@ private fun PagerArtwork(
     artwork: com.localwave.player.data.ArtworkSource?,
     size: Dp,
     round: Boolean,
-    original: Boolean = false
+    original: Boolean = false,
+    plain: Boolean = false
 ) {
     val shape = if (round) CircleShape else RoundedCornerShape(32.dp)
     val placeholder = dynamicContainerColor(
@@ -1574,12 +1580,13 @@ private fun PagerArtwork(
     } else 1f to 1f
     Box(
         Modifier.size(size * wFrac, size * hFrac)
-            .graphicsLayer {
+            .then(if (plain) Modifier else Modifier.graphicsLayer {
                 this.shape = shape
                 clip = true
                 shadowElevation = 0f
-            }
-            .background(placeholder),
+            })
+            .background(if (plain) MaterialTheme.colorScheme.surfaceVariant
+                else placeholder),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -1598,6 +1605,41 @@ private fun PagerArtwork(
                 modifier = Modifier.fillMaxSize()
             )
         }
+    }
+}
+
+
+@Composable
+private fun SeekBubble(forward: Boolean, totalSec: Int, modifier: Modifier = Modifier) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier.background(Color.Black.copy(alpha = 0.55f), CircleShape)
+            .padding(horizontal = 18.dp, vertical = 14.dp)
+    ) {
+        Icon(
+            if (forward) Icons.Filled.FastForward else Icons.Filled.FastRewind,
+            contentDescription = null, tint = Color.White,
+            modifier = Modifier.size(34.dp)
+        )
+        Text(
+            (if (totalSec >= 0) "+" else "") + totalSec + "s",
+            color = Color.White,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+private fun PlayerTitle(title: String, subtitle: String, modifier: Modifier = Modifier) {
+    Column(modifier) {
+        Text(title, style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.Bold, maxLines = 2,
+            overflow = TextOverflow.Ellipsis)
+        Text(subtitle, style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
