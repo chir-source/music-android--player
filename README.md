@@ -3,7 +3,7 @@
 A full-featured, completely offline music player for the audio files already
 stored on your phone. No account, no streaming, no internet permission.
 
-**Package:** `com.localwave.player` · **Version:** 2.0.20 (build 66) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
+**Package:** `com.localwave.player` · **Version:** 2.0.24 (build 70) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
 
 ## Screenshots
 
@@ -134,7 +134,7 @@ stored on your phone. No account, no streaming, no internet permission.
   (Purple, Teal, Sunset, Rose, Ocean, Forest, Mono, White) in Settings —
   White is a neutral white-text theme made for dark appearance
 - System / Light / Dark theme, remembered between launches
-- **Player artwork shape**: square (rounded corners) or round cover art
+- **Player artwork shape**: Square, Round, Original, or Full screen (fills the top of the player edge-to-edge and blends into the background)
   on the player screen and mini player, in Settings → Appearance
 - **Open-source licenses** page in Settings → About (MIT for this app,
   Apache 2.0 for the libraries it uses)

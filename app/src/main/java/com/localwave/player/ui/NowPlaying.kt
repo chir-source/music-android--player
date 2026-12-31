@@ -5,6 +5,7 @@ import android.media.AudioManager
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -41,6 +42,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.requiredHeight
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -117,6 +120,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
@@ -349,6 +353,7 @@ fun NowPlayingScreen(
     // covers are prefetched, and a lagging extraction shows the
     // plain gradient rather than the previous song's cover.
     var showLyrics by remember { mutableStateOf(false) }
+    val artExpanded = artShape == com.localwave.player.data.ArtShape.FULL_SCREEN
     var showSleep by remember { mutableStateOf(false) }
     var showSpeed by remember { mutableStateOf(false) }
     var scrubbing by remember { mutableStateOf<Float?>(null) }
@@ -655,6 +660,46 @@ fun NowPlayingScreen(
             else Modifier.background(dynamicBackgroundBrush())
                 .nestedScroll(pullConnection))
     ) {
+        // Full-screen artwork shape (2.0.23, Settings artwork
+        // shape): a background layer behind
+        // the whole column, edge-to-edge (top + both sides, behind
+        // the header) down to the bottom of the normal artwork
+        // slot, blending into the lower background colour. The
+        // column layout never changes, so title/seek/transport/
+        // volume/tools stay exactly where they were.
+        if (artExpanded) {
+            val config =
+                androidx.compose.ui.platform.LocalConfiguration.current
+            val screenWidthDp = config.screenWidthDp
+            val expandedCoverDp = (screenWidthDp - 48).dp
+            // 2.0.24: use the lower free space — artwork grows
+            // taller and everything below is pushed down.
+            val expandedExtraDp = (config.screenHeightDp - 432 -
+                (screenWidthDp - 48)).coerceIn(0, 72).dp
+            Box(
+                Modifier.fillMaxWidth()
+                    .height(84.dp + expandedCoverDp + expandedExtraDp)
+                    .graphicsLayer { translationX = pagerOffsetPx }
+            ) {
+                PagerArtwork(
+                    artwork = anchorItem?.artwork ?: state.artwork,
+                    size = screenWidthDp.dp,
+                    height = 84.dp + expandedCoverDp + expandedExtraDp,
+                    expanded = true,
+                    round = false,
+                    original = false,
+                    plain = plainPlayerTransition
+                )
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(
+                            0.62f to Color.Transparent,
+                            1f to dynamicBottomColor()
+                        )
+                    )
+                )
+            }
+        }
         Column(
             Modifier.fillMaxSize()
                 .then(if (plainPlayerTransition) Modifier
@@ -715,11 +760,16 @@ fun NowPlayingScreen(
                 // with side margins — neighbours enter only while
                 // dragging, like YouTube Music.
                 val coverDp = maxWidth
+                val artHeightDp = if (artExpanded) coverDp +
+                    (androidx.compose.ui.platform.LocalConfiguration
+                        .current.screenHeightDp - 432 -
+                        coverDp.value.toInt()).coerceIn(0, 72).dp
+                    else coverDp
                 val gapDp = 16.dp
                 val pagePx = with(density) { (coverDp + gapDp).toPx() }
                 LaunchedEffect(pagePx) { pagerPagePx = pagePx }
                 Box(
-                    Modifier.fillMaxWidth().height(coverDp)
+                    Modifier.requiredWidth(coverDp).height(artHeightDp)
                         .then(if (plainPlayerTransition) Modifier
                             else Modifier.clipToBounds())
                         .then(if (plainPlayerTransition) Modifier else Modifier.graphicsLayer {
@@ -728,15 +778,16 @@ fun NowPlayingScreen(
                             // mini-player thumbnail at the bottom.
                             val artScale =
                                 artScaleForExpand(currentExpandProgress())
+                            alpha = if (artExpanded) 0f else 1f
                             scaleX = artScale
                             scaleY = artScale
                             transformOrigin = TransformOrigin(0.5f, 1f)
                         })
                         .then(
-                            if (doubleTapSeekSec <= 0) Modifier
-                            else Modifier.pointerInput(doubleTapSeekSec) {
+                            Modifier.pointerInput(doubleTapSeekSec) {
                                 detectTapGestures(
                                     onDoubleTap = { offset ->
+                                        if (doubleTapSeekSec <= 0) return@detectTapGestures
                                         // YouTube-style: left half goes
                                         // back, right half jumps forward.
                                         val forward =
@@ -957,7 +1008,7 @@ fun NowPlayingScreen(
                     // anti-aliased rim into a ghost fringe while
                     // sliding.
                     Box(
-                        Modifier.size(coverDp)
+                        Modifier.size(coverDp, artHeightDp)
                             .then(if (plainPlayerTransition) Modifier
                             else Modifier.graphicsLayer {
                                 translationX = pagerOffsetPx
@@ -1012,7 +1063,7 @@ fun NowPlayingScreen(
                                 // draw order). No shadow on pager
                                 // covers (1.6.0): flat, YT style.
                                 Box(
-                                    Modifier.size(coverDp)
+                                    Modifier.size(coverDp, artHeightDp)
                                         .then(if (plainPlayerTransition) Modifier
                                         else Modifier.offset(
                                             x = (coverDp + gapDp) * slot
@@ -1024,6 +1075,8 @@ fun NowPlayingScreen(
                                     PagerArtwork(
                                         artwork = artwork,
                                         size = coverDp - 4.dp,
+                                        height = artHeightDp - 4.dp,
+                                        expanded = false,
                                         round = artShape ==
                                             com.localwave.player.data
                                                 .ArtShape.ROUND,
@@ -1057,7 +1110,8 @@ fun NowPlayingScreen(
                     }
                 }
             }
-            Spacer(Modifier.height(24.dp))
+            // Full screen: title starts just after the blend.
+            Spacer(Modifier.height(if (artExpanded) 6.dp else 24.dp))
 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (plainPlayerTransition) {
@@ -1258,7 +1312,7 @@ fun NowPlayingScreen(
                     onClick = { controller.cycleAbRepeat() }
                 )
             }
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(12.dp))
         }
     }
 
@@ -1591,9 +1645,12 @@ private fun PagerArtwork(
     size: Dp,
     round: Boolean,
     original: Boolean = false,
-    plain: Boolean = false
+    plain: Boolean = false,
+    height: Dp = size,
+    expanded: Boolean = false
 ) {
-    val shape = if (round) CircleShape else RoundedCornerShape(32.dp)
+    val shape = if (expanded) RoundedCornerShape(0.dp)
+        else if (round) CircleShape else RoundedCornerShape(32.dp)
     val placeholder = dynamicContainerColor(
         MaterialTheme.colorScheme.surfaceVariant, 0.35f
     )
@@ -1608,7 +1665,7 @@ private fun PagerArtwork(
         )
     } else 1f to 1f
     Box(
-        Modifier.size(size * wFrac, size * hFrac)
+        Modifier.size(size * wFrac, if (expanded) height else height * hFrac)
             .then(if (plain) Modifier else Modifier.graphicsLayer {
                 this.shape = shape
                 clip = true
@@ -1629,7 +1686,7 @@ private fun PagerArtwork(
             Image(
                 bitmap = bitmap.asImageBitmap(),
                 contentDescription = null,
-                contentScale = if (original) ContentScale.Fit
+                contentScale = if (original && !expanded) ContentScale.Fit
                     else ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
@@ -1826,15 +1883,122 @@ fun QueueScreen(
             }
         )
     }
+    // Queue as a sheet over the player (2.0.22): slides up on
+    // open; dragging its upper part down follows the finger and
+    // smoothly transitions back to the player underneath.
+    val queueDensity = LocalDensity.current
+    val queueHeightPx = with(queueDensity) {
+        androidx.compose.ui.platform.LocalConfiguration.current
+            .screenHeightDp.dp.toPx()
+    }
+    val queueOffset = remember { Animatable(queueHeightPx) }
+    val queueScope2 = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        queueOffset.animateTo(0f, tween(320, easing = FastOutSlowInEasing))
+    }
+    fun closeQueueSheet() {
+        queueScope2.launch {
+            queueOffset.animateTo(
+                queueHeightPx, tween(280, easing = FastOutSlowInEasing)
+            )
+            onBack()
+        }
+    }
     Column(
         Modifier.fillMaxSize()
+            .graphicsLayer {
+                translationY = queueOffset.value
+                val corner = if (queueOffset.value > 0f) 24.dp.toPx() else 0f
+                shape = RoundedCornerShape(
+                    topStart = corner, topEnd = corner
+                )
+                clip = corner > 0f
+            }
             .background(MaterialTheme.colorScheme.surface)
     ) {
+        // Drag handle + header: the upper part drags the sheet.
+        Box(
+            Modifier.fillMaxWidth()
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onVerticalDrag = { change, amount ->
+                            change.consume()
+                            queueScope2.launch {
+                                queueOffset.snapTo(
+                                    (queueOffset.value + amount)
+                                        .coerceIn(0f, queueHeightPx)
+                                )
+                            }
+                        },
+                        onDragEnd = {
+                            if (queueOffset.value > queueHeightPx * 0.22f) {
+                                closeQueueSheet()
+                            } else queueScope2.launch {
+                                queueOffset.animateTo(
+                                    0f,
+                                    tween(240, easing = FastOutSlowInEasing)
+                                )
+                            }
+                        },
+                        onDragCancel = {
+                            queueScope2.launch {
+                                queueOffset.animateTo(
+                                    0f,
+                                    tween(240, easing = FastOutSlowInEasing)
+                                )
+                            }
+                        }
+                    )
+                }
+                .padding(vertical = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                Modifier.size(width = 40.dp, height = 4.dp)
+                    .background(
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                            .copy(alpha = 0.55f),
+                        RoundedCornerShape(2.dp)
+                    )
+            )
+        }
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            Modifier.fillMaxWidth()
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onVerticalDrag = { change, amount ->
+                            change.consume()
+                            queueScope2.launch {
+                                queueOffset.snapTo(
+                                    (queueOffset.value + amount)
+                                        .coerceIn(0f, queueHeightPx)
+                                )
+                            }
+                        },
+                        onDragEnd = {
+                            if (queueOffset.value > queueHeightPx * 0.22f) {
+                                closeQueueSheet()
+                            } else queueScope2.launch {
+                                queueOffset.animateTo(
+                                    0f,
+                                    tween(240, easing = FastOutSlowInEasing)
+                                )
+                            }
+                        },
+                        onDragCancel = {
+                            queueScope2.launch {
+                                queueOffset.animateTo(
+                                    0f,
+                                    tween(240, easing = FastOutSlowInEasing)
+                                )
+                            }
+                        }
+                    )
+                }
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(onClick = { closeQueueSheet() }) {
                 Icon(
                     Icons.Filled.KeyboardArrowDown,
                     contentDescription = "Back",

@@ -25,7 +25,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -3224,13 +3228,15 @@ fun SearchScreen(
 ) {
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    fun hideKeyboard() { keyboard?.hide(); focusManager.clearFocus() }
     // Opening Search should put the cursor in the field and raise the
     // keyboard straight away, without a second tap on the field.
     LaunchedEffect(Unit) {
         focusRequester.requestFocus()
         keyboard?.show()
     }
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { hideKeyboard() }) }.padding(horizontal = 16.dp)) {
         OutlinedTextField(
             value = query,
             onValueChange = onQueryChange,
@@ -3245,6 +3251,7 @@ fun SearchScreen(
             },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { hideKeyboard() }),
             modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)
                 .focusRequester(focusRequester)
         )
@@ -3378,9 +3385,11 @@ fun SettingsScreen(
 ) {
     var showLicenses by remember { mutableStateOf(false) }
     var settingsQuery by remember { mutableStateOf("") }
+    val settingsKeyboard = LocalSoftwareKeyboardController.current
+    val settingsFocus = LocalFocusManager.current
     val showAppearance = settingsSectionVisible(
         settingsQuery,
-        "appearance theme dark light system colour color dynamic purple teal sunset rose ocean forest mono white artwork shape square round widget"
+        "appearance theme dark light system colour color dynamic purple teal sunset rose ocean forest mono white artwork shape square round original fullscreen full screen widget"
     )
     val showPlayback = settingsSectionVisible(
         settingsQuery,
@@ -3460,6 +3469,8 @@ fun SettingsScreen(
                     }
                 },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { settingsKeyboard?.hide(); settingsFocus.clearFocus() }),
                 modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)
             )
             if (!showAppearance && !showPlayback && !showLibrary &&
@@ -3537,9 +3548,11 @@ fun SettingsScreen(
             Text("Player artwork shape", style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold)
             Text(
-                "Shape of the album cover on the player screen and mini player. " +
-                    "Original fits the whole cover at its own size in the " +
-                    "player with no crop; mini player and lists stay square.",
+                "Shape of the album cover on the player screen. " +
+                    "Original fits the whole cover at its own size with " +
+                    "no crop. Full screen fills the top of the player " +
+                    "edge-to-edge and blends into the background below " +
+                    "the song name. Mini player and lists stay square.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -3558,16 +3571,24 @@ fun SettingsScreen(
                         Modifier
                             .size(
                                 if (shape == com.localwave.player.data
-                                        .ArtShape.ORIGINAL
+                                        .ArtShape.ORIGINAL ||
+                                    shape == com.localwave.player.data
+                                        .ArtShape.FULL_SCREEN
                                 ) 36.dp else 28.dp,
                                 if (shape == com.localwave.player.data
-                                        .ArtShape.ORIGINAL
+                                        .ArtShape.ORIGINAL ||
+                                    shape == com.localwave.player.data
+                                        .ArtShape.FULL_SCREEN
                                 ) 24.dp else 28.dp
                             )
                             .background(
                                 MaterialTheme.colorScheme.primaryContainer,
                                 if (shape == com.localwave.player.data.ArtShape.ROUND)
-                                    CircleShape else RoundedCornerShape(6.dp)
+                                    CircleShape
+                                else if (shape ==
+                                    com.localwave.player.data.ArtShape.FULL_SCREEN
+                                ) RoundedCornerShape(0.dp)
+                                else RoundedCornerShape(6.dp)
                             )
                     )
                     Spacer(Modifier.width(10.dp))

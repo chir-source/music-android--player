@@ -87,6 +87,22 @@ fun dynamicBackgroundBrush(): Brush {
     return Brush.verticalGradient(stops.map { Color(it) })
 }
 
+/** Bottom stop of the dynamic background: the colour the
+ * full-screen artwork blends into at its lower edge. */
+@Composable
+fun dynamicBottomColor(): Color {
+    val art = LocalDynamicArt.current
+    val base = MaterialTheme.colorScheme.background
+    val stops = art.stops.takeIf { it.size == 3 }
+        ?: dynamicGradientStops(
+            base = base.toArgb(),
+            art = art.color.toArgb(),
+            darkBackground = base.luminance() < 0.5f,
+            strength = art.strength
+        )
+    return Color(stops[2])
+}
+
 /** A surface/dialog colour tinted toward the vivid cover-art colour. */
 @Composable
 fun dynamicContainerColor(base: Color, fraction: Float = 0.30f): Color {

@@ -1280,36 +1280,6 @@ private fun LocalWaveAppContent(
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             when {
-                showQueue -> QueueScreen(
-                    state = playerState,
-                    controller = vm.player,
-                    onBack = { showQueue = false },
-                    onAddToPlaylist = { songId ->
-                        val song = vm.songById(songId)
-                        if (song != null) addToPlaylistSong = song
-                        else toast("Song is not in your library")
-                    },
-                    onEditTags = { songId ->
-                        val song = vm.songById(songId)
-                        if (song != null) tagSong = song
-                        else toast("Song is not in your library")
-                    },
-                    onSaveQueueAsPlaylist = { name ->
-                        val byId = songs.associateBy { it.id }
-                        val queueSongs = playerState.queue
-                            .mapNotNull { byId[it.songId] }
-                        if (queueSongs.isEmpty()) {
-                            toast("Nothing in the queue to save")
-                        } else {
-                            vm.importPlaylist(name, queueSongs) // whole queue, order + duplicates kept
-                            toast(
-                                "Saved ${queueSongs.size} songs " +
-                                    "to \u201c$name\u201d"
-                            )
-                        }
-                    }
-                )
-
                 detail != null -> when (val d = detail!!) {
                     is Detail.AlbumDetail -> {
                         val album = vm.albums(songs).firstOrNull {
@@ -1770,7 +1740,7 @@ private fun LocalWaveAppContent(
     // the mini player (travel + scale + fade + rounded top corners,
     // artwork growing from thumbnail size) and sinks back the same
     // way, following the finger during a pull-down.
-    if (showNowPlaying && !showQueue && !plainPlayer) {
+    if (showNowPlaying && !plainPlayer) {
         val current = vm.songById(playerState.currentSongId)
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val heightPx = with(LocalDensity.current) { maxHeight.toPx() }
@@ -1836,7 +1806,7 @@ private fun LocalWaveAppContent(
                     isFavorite = current != null && current.id in favoriteIds,
                     controller = vm.player,
                     doubleTapSeekSec = doubleTapSeekSec,
-                    onClose = closePlayer,
+                                onClose = closePlayer,
                     onToggleFavorite = {
                         current?.let { song ->
                             val wasLiked = song.id in favoriteIds
@@ -1863,6 +1833,38 @@ private fun LocalWaveAppContent(
             }
         }
     }
+    }
+
+    if (showQueue) {
+        QueueScreen(
+                    state = playerState,
+                    controller = vm.player,
+                    onBack = { showQueue = false },
+                    onAddToPlaylist = { songId ->
+                        val song = vm.songById(songId)
+                        if (song != null) addToPlaylistSong = song
+                        else toast("Song is not in your library")
+                    },
+                    onEditTags = { songId ->
+                        val song = vm.songById(songId)
+                        if (song != null) tagSong = song
+                        else toast("Song is not in your library")
+                    },
+                    onSaveQueueAsPlaylist = { name ->
+                        val byId = songs.associateBy { it.id }
+                        val queueSongs = playerState.queue
+                            .mapNotNull { byId[it.songId] }
+                        if (queueSongs.isEmpty()) {
+                            toast("Nothing in the queue to save")
+                        } else {
+                            vm.importPlaylist(name, queueSongs) // whole queue, order + duplicates kept
+                            toast(
+                                "Saved ${queueSongs.size} songs " +
+                                    "to \u201c$name\u201d"
+                            )
+                        }
+                    }
+                )
     }
 
     pendingDuplicate?.let { (message, action) ->

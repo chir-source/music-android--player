@@ -171,6 +171,14 @@ class NativePlayerView(
     private lateinit var speedLabel: TextView
     private lateinit var abIcon: IconView
     private lateinit var abLabel: TextView
+    private lateinit var toolsRow: LinearLayout
+    private lateinit var expandedArtView: ImageView
+    private lateinit var expandedBlendView: View
+    private var bgBottomColor: Int = 0xFF0A0A0A.toInt()
+    private val artExpanded: Boolean
+        get() = actions.artShape == ArtShape.FULL_SCREEN
+    private var normalArtSizePx = 0
+    private var normalArtRadius = 0f
     private var lyricsDialog: AlertDialog? = null
     private var lyricsList: ListView? = null
     private var lyricsAdapter: LyricsAdapter? = null
@@ -299,6 +307,18 @@ class NativePlayerView(
         bgView.background = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM, stops
         )
+        bgBottomColor = stops[2]
+        if (::expandedBlendView.isInitialized) {
+            expandedBlendView.background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0x00000000, bgBottomColor)
+            ).apply {
+                // Blend only in the lower part, into the colour
+                // below the artwork.
+                setGradientCenter(0.5f, 0.62f)
+                gradientType = GradientDrawable.LINEAR_GRADIENT
+            }
+        }
         // Same dynamic accent as the Compose player: derived
         // from the cover, used for the play circle, seek ring /
         // progress and active icons (pink in Sathi's screenshot).
@@ -448,6 +468,7 @@ class NativePlayerView(
                     ImageView.ScaleType.FIT_CENTER
                 else ImageView.ScaleType.CENTER_CROP
             }
+        normalArtRadius = radius
         prevArtView = coverView()
         nextArtView = coverView()
         artView = coverView().apply {
@@ -457,6 +478,12 @@ class NativePlayerView(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         )
+        if (artExpanded) {
+            val coverAlpha = 0f
+            artView.alpha = coverAlpha
+            prevArtView.alpha = coverAlpha
+            nextArtView.alpha = coverAlpha
+        }
         artFrame.addView(prevArtView, FrameLayout.LayoutParams(coverParams))
         artFrame.addView(nextArtView, FrameLayout.LayoutParams(coverParams))
         artFrame.addView(artView, coverParams)
@@ -484,7 +511,13 @@ class NativePlayerView(
         val artDp = minOf(widthDp - 40f, heightDp - 432f)
             .coerceIn(180f, 440f)
         val artSize = dp(artDp.toInt())
+        // 2.0.24 fullscreen: grow into lower free space, pushing
+        // title/controls down (width unchanged).
+        val expandedExtra = if (artExpanded)
+            dp((heightDp - 432f - artDp).toInt().coerceIn(0, 72))
+            else 0
         artSizePx = artSize
+        normalArtSizePx = artSize
         pagePx = (artSize + dp(16)).toFloat()
         // Neighbour offsets are fixed once; only the strip offset
         // changes per frame. Neighbours stay VISIBLE and are
@@ -495,12 +528,44 @@ class NativePlayerView(
         layoutNeighbourCovers(0f)
         content.addView(
             artFrame,
-            LinearLayout.LayoutParams(artSize, artSize).apply {
+            LinearLayout.LayoutParams(artSize, artSize + expandedExtra).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 topMargin = dp(8)
             }
         )
         installArtworkGestures()
+        // Full-screen artwork shape layer (2.0.23): behind content
+        // (added to the sheet before the ScrollView below), edge
+        // to edge at the top/sides behind the header, down to the
+        // bottom of the normal artwork slot, blending into the
+        // lower background. Layout never changes, so no control
+        // moves and every option stays visible.
+        expandedArtView = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setLayerType(LAYER_TYPE_HARDWARE, null)
+            visibility = if (artExpanded) View.VISIBLE else View.GONE
+        }
+        sheet.addView(
+            expandedArtView,
+            LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(70) + artSize + expandedExtra
+            )
+        )
+        expandedBlendView = View(context).apply {
+            visibility = if (artExpanded) View.VISIBLE else View.GONE
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0x00000000, bgBottomColor)
+            )
+        }
+        sheet.addView(
+            expandedBlendView,
+            LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(70) + artSize + expandedExtra
+            )
+        )
 
         val titleRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -538,7 +603,10 @@ class NativePlayerView(
             )
         }
         titleRow.addView(favIcon)
-        content.addView(titleRow, matchWrap().apply { topMargin = dp(14) })
+        content.addView(titleRow, matchWrap().apply {
+            // Full screen: title just after the blend.
+            topMargin = if (artExpanded) dp(4) else dp(14)
+        })
 
         seekBar = SeekBar(context).apply {
             max = 1000
@@ -694,7 +762,7 @@ class NativePlayerView(
         content.addView(controls, matchWrap().apply { topMargin = dp(10) })
 
         // Tools bar, same six tools as the Compose player.
-        val tools = LinearLayout(context).apply {
+        val tools = LinearLayout(context).apply { toolsRow = this
             orientation = LinearLayout.HORIZONTAL
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -799,6 +867,10 @@ class NativePlayerView(
      * the gradient or the rest of the player.
      */
     private fun layoutNeighbourCovers(offsetPx: Float) {
+        if (::expandedArtView.isInitialized) {
+            expandedArtView.translationX = offsetPx
+            expandedBlendView.translationX = offsetPx
+        }
         artView.translationX = offsetPx
         prevArtView.translationX = offsetPx - pagePx
         nextArtView.translationX = offsetPx + pagePx
@@ -986,6 +1058,8 @@ class NativePlayerView(
             }, 850)
             lastTapTime = 0L
         } else {
+            // Single tap does nothing (2.0.23): full-screen
+            // artwork is an artwork-shape setting, not a tap.
             lastTapTime = now
             lastTapX = event.x
         }
@@ -1179,6 +1253,7 @@ class NativePlayerView(
             // with the cover already on screen).
             SongArtworkLoader.peek(artwork, 512)?.let {
                 artView.setImageBitmap(it)
+                expandedArtView.setImageBitmap(it)
             }
             scope?.launch {
                 currentSong = if (id == null) null else withContext(
@@ -1208,6 +1283,7 @@ class NativePlayerView(
                 val bmp = bmpDeferred.await()
                 if (shownSongId == id) {
                     artView.setImageBitmap(bmp)
+                    expandedArtView.setImageBitmap(bmp)
                     applyBackground(
                         bmp?.let {
                             withContext(Dispatchers.Default) {
@@ -1569,7 +1645,19 @@ class NativePlayerView(
         queueListView = list
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(28), dp(20), dp(6))
+            setPadding(dp(20), dp(10), dp(20), dp(6))
+            // Drag handle: upper part drags queue down to player.
+            addView(View(context).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(2).toFloat()
+                    setColor(0x88FFFFFF.toInt())
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(40), dp(4)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    bottomMargin = dp(10)
+                }
+            })
             val titleRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1589,7 +1677,16 @@ class NativePlayerView(
                     isFocusable = false
                     background = pill()
                     setPadding(dp(16), dp(8), dp(16), dp(8))
-                    setOnClickListener { closeQueue() }
+                    setOnClickListener {
+                        val overlay = queueOverlay
+                        if (overlay != null) {
+                            overlay.animate()
+                                .translationY(height.toFloat())
+                                .setDuration(280)
+                                .withEndAction { closeQueue() }
+                                .start()
+                        } else closeQueue()
+                    }
                 }
             )
             addView(titleRow, matchWrap())
@@ -1688,6 +1785,39 @@ class NativePlayerView(
             })
         }
         queueOverlay = body
+        // Drag upper part (header) down: sheet follows finger,
+        // release past 22% smoothly transitions to the player
+        // underneath, otherwise snaps back.
+        var queueSheetDownY = 0f
+        var queueSheetStartY = 0f
+        header.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    queueSheetDownY = event.rawY
+                    queueSheetStartY = body.translationY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    body.translationY = (queueSheetStartY +
+                        event.rawY - queueSheetDownY)
+                        .coerceIn(0f, height.toFloat())
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (body.translationY > height * 0.22f) {
+                        body.animate().translationY(height.toFloat())
+                            .setDuration(280)
+                            .withEndAction { closeQueue() }
+                            .start()
+                    } else {
+                        body.animate().translationY(0f)
+                            .setDuration(240).start()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
         addView(body, LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
@@ -1695,6 +1825,9 @@ class NativePlayerView(
         body.bringToFront()
         body.requestLayout()
         body.invalidate()
+        // Slide up smoothly over the player on open.
+        body.translationY = resources.displayMetrics.heightPixels.toFloat()
+        body.animate().translationY(0f).setDuration(320).start()
     }
 
     /**
@@ -2507,8 +2640,11 @@ enum class IconKind {
 }
 
 /** ImageView clipped to rounded corners in onDraw (no outline layer). */
-class RoundedImageView(context: Context, private val radius: Float) :
+class RoundedImageView(context: Context, radius: Float) :
+
     ImageView(context) {
+    var radius: Float = radius
+        set(value) { field = value; clipW = -1; invalidate() }
     private val clip = Path()
     private val bounds = RectF()
     private var clipW = -1

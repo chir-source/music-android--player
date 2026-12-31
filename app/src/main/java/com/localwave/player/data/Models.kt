@@ -103,12 +103,15 @@ enum class ThemeMode(val label: String) {
 }
 
 /** Album-art shape in the player. ORIGINAL (1.9.4) fits the whole
- * cover at its own aspect ratio in the full player, no crop; the
+ * cover at its own aspect ratio in the full player, no crop;
+ * FULL_SCREEN (2.0.23) fills the top of the player edge-to-edge
+ * behind the header and blends into the lower background. The
  * mini player and lists stay square so rows stay uniform. */
 enum class ArtShape(val label: String) {
     SQUARE("Square"),
     ROUND("Round"),
-    ORIGINAL("Original")
+    ORIGINAL("Original"),
+    FULL_SCREEN("Full screen")
 }
 
 /** Accent colour themes; DYNAMIC follows the current song's cover (1.8.0). */
