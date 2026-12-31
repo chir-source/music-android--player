@@ -30,6 +30,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -58,6 +59,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -930,7 +932,15 @@ private fun GroupOverflowMenu(
 fun AlbumsScreen(
     albums: List<Album>,
     onOpen: (Album) -> Unit,
-    onAddToPlaylist: ((Album) -> Unit)? = null
+    onAddToPlaylist: ((Album) -> Unit)? = null,
+    // Hoisted by MainActivity (2.0.20): detail replaces the tab
+    // pager, disposing this screen; states held at the root keep
+    // the scroll position (and grid/sort choice, so the restored
+    // index is the same album) for Back.
+    gridState: LazyGridState = rememberLazyGridState(),
+    listState: LazyListState = rememberLazyListState(),
+    gridViewState: androidx.compose.runtime.MutableState<Boolean>? = null,
+    sortOrderState: androidx.compose.runtime.MutableState<AlbumSortOrder>? = null
 ) {
     if (albums.isEmpty()) {
         EmptyState("No albums", "Albums from your music files will appear here.")
@@ -938,8 +948,10 @@ fun AlbumsScreen(
     }
     // True grid by default (1.6.8): fixed 2 columns portrait,
     // 3 on wide/landscape, square thumbnails; toggle for list.
-    var gridView by rememberSaveable { mutableStateOf(true) }
-    var sortOrder by rememberSaveable { mutableStateOf(AlbumSortOrder.NAME) }
+    val gridViewHolder = gridViewState ?: rememberSaveable { mutableStateOf(true) }
+    var gridView by gridViewHolder
+    val sortOrderHolder = sortOrderState ?: rememberSaveable { mutableStateOf(AlbumSortOrder.NAME) }
+    var sortOrder by sortOrderHolder
     val sortedAlbums = remember(albums, sortOrder) { albums.sortedAlbums(sortOrder) }
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -964,6 +976,7 @@ fun AlbumsScreen(
         if (gridView) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Fixed(albumGridColumns(maxWidth.value)),
                     contentPadding = PaddingValues(16.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -996,7 +1009,7 @@ fun AlbumsScreen(
                 }
             }
         } else {
-            LazyColumn(Modifier.fillMaxSize()) {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 items(sortedAlbums, key = { "${it.id}-${it.name}" }) { album ->
                     ListItem(
                         modifier = Modifier.clickable { onOpen(album) },
@@ -1022,13 +1035,16 @@ fun AlbumsScreen(
 fun ArtistsScreen(
     artists: List<Artist>,
     onOpen: (Artist) -> Unit,
-    onAddToPlaylist: ((Artist) -> Unit)? = null
+    onAddToPlaylist: ((Artist) -> Unit)? = null,
+    listState: LazyListState = rememberLazyListState(),
+    sortOrderState: androidx.compose.runtime.MutableState<ArtistSortOrder>? = null
 ) {
     if (artists.isEmpty()) {
         EmptyState("No artists", "Artists from your music files will appear here.")
         return
     }
-    var sortOrder by rememberSaveable { mutableStateOf(ArtistSortOrder.NAME) }
+    val sortOrderHolder = sortOrderState ?: rememberSaveable { mutableStateOf(ArtistSortOrder.NAME) }
+    var sortOrder by sortOrderHolder
     val sortedArtists = remember(artists, sortOrder) { artists.sortedArtists(sortOrder) }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
@@ -1038,7 +1054,7 @@ fun ArtistsScreen(
                 fontWeight = FontWeight.Bold)
             SortMenu(ArtistSortOrder.entries, sortOrder, { it.label }, "Sort artists") { sortOrder = it }
         }
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
         items(sortedArtists, key = { it.name }) { artist ->
             ListItem(
                 modifier = Modifier.clickable { onOpen(artist) },
@@ -1068,13 +1084,16 @@ fun FoldersScreen(
     folders: List<Folder>,
     onOpen: (Folder) -> Unit,
     onPlay: (List<Song>, Int, Boolean, String) -> Unit = { _, _, _, _ -> },
-    onAddToPlaylist: ((Folder) -> Unit)? = null
+    onAddToPlaylist: ((Folder) -> Unit)? = null,
+    listState: LazyListState = rememberLazyListState(),
+    sortOrderState: androidx.compose.runtime.MutableState<FolderSortOrder>? = null
 ) {
     if (folders.isEmpty()) {
         EmptyState("No folders", "Folders containing music will appear here.")
         return
     }
-    var sortOrder by rememberSaveable { mutableStateOf(FolderSortOrder.NAME) }
+    val sortOrderHolder = sortOrderState ?: rememberSaveable { mutableStateOf(FolderSortOrder.NAME) }
+    var sortOrder by sortOrderHolder
     val sortedFolders = remember(folders, sortOrder) { folders.sortedFolders(sortOrder) }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
@@ -1084,7 +1103,7 @@ fun FoldersScreen(
                 fontWeight = FontWeight.Bold)
             SortMenu(FolderSortOrder.entries, sortOrder, { it.label }, "Sort folders") { sortOrder = it }
         }
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
         items(sortedFolders, key = { it.name }) { folder ->
             ListItem(
                 modifier = Modifier.clickable { onOpen(folder) },
@@ -1569,7 +1588,9 @@ fun PlaylistsScreen(
     onEntryOrderChange: (List<String>) -> Unit = {},
     // Reports grid drag-reorder activity so the tab pager can
     // lock its own swipe while a card is being dragged (1.7.1).
-    onDragActiveChange: (Boolean) -> Unit = {}
+    onDragActiveChange: (Boolean) -> Unit = {},
+    gridState: LazyGridState = rememberLazyGridState(),
+    sortOrderState: androidx.compose.runtime.MutableState<PlaylistSortOrder>? = null
 ) {
     val likedCount = likedSongs.size
     val mostPlayedCount = mostPlayedSongs.size
@@ -1579,7 +1600,8 @@ fun PlaylistsScreen(
     var showExportChooser by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<PlaylistUi?>(null) }
     var deleteTarget by remember { mutableStateOf<PlaylistUi?>(null) }
-    var playlistSort by rememberSaveable { mutableStateOf(PlaylistSortOrder.CUSTOM) }
+    val playlistSortHolder = sortOrderState ?: rememberSaveable { mutableStateOf(PlaylistSortOrder.CUSTOM) }
+    var playlistSort by playlistSortHolder
 
     Column(Modifier.fillMaxSize()) {
         // Narrow header (1.6.8): New / Import / Export one compact
@@ -1679,7 +1701,6 @@ fun PlaylistsScreen(
             onDispose { onDragActiveChange(false) }
         }
         val haptics = LocalHapticFeedback.current
-        val gridState = rememberLazyGridState()
         val dragScope = rememberCoroutineScope()
         val density = LocalDensity.current
         val edgePx = with(density) { 72.dp.toPx() }

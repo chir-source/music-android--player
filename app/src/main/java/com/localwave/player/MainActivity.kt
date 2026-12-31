@@ -22,6 +22,13 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.localwave.player.data.AlbumSortOrder
+import com.localwave.player.data.ArtistSortOrder
+import com.localwave.player.data.FolderSortOrder
+import com.localwave.player.data.PlaylistSortOrder
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -429,6 +436,24 @@ private fun LocalWaveAppContent(
         }
     }
     var detail by remember { mutableStateOf<Detail?>(null) }
+    // Scroll restoration (2.0.20): opening an album/artist/
+    // folder/playlist replaces the tab pager with the detail
+    // screen, disposing the list; its default lazy state then
+    // restarted at the top on Back. These states live at the
+    // root, which stays composed under detail, so Back returns
+    // to the exact position. Sort/grid choices are hoisted too,
+    // so the restored index is the same item. Same Compose
+    // library on both phones (native route is player-only).
+    val albumsGridState = rememberLazyGridState()
+    val albumsListState = rememberLazyListState()
+    val albumsGridView = rememberSaveable { mutableStateOf(true) }
+    val albumsSort = rememberSaveable { mutableStateOf(AlbumSortOrder.NAME) }
+    val artistsListState = rememberLazyListState()
+    val artistsSort = rememberSaveable { mutableStateOf(ArtistSortOrder.NAME) }
+    val foldersListState = rememberLazyListState()
+    val foldersSort = rememberSaveable { mutableStateOf(FolderSortOrder.NAME) }
+    val playlistsGridState = rememberLazyGridState()
+    val playlistsSort = rememberSaveable { mutableStateOf(PlaylistSortOrder.CUSTOM) }
     var showNowPlaying by remember { mutableStateOf(false) }
     // SDK <= 31: native player overlay attached synchronously
     // in the tap handler, directly to the activity content
@@ -1421,7 +1446,9 @@ private fun LocalWaveAppContent(
                             play,
                             onAddToPlaylist = { folder ->
                                 requestAddAllToPlaylist(folder.name, folder.songs)
-                            }
+                            },
+                            listState = foldersListState,
+                            sortOrderState = foldersSort
                         )
                     }
                     Detail.Favorites -> SongListDetailScreen(
@@ -1648,14 +1675,20 @@ private fun LocalWaveAppContent(
                         },
                         onAddToPlaylist = { album ->
                             requestAddAllToPlaylist(album.name, album.songs)
-                        }
+                        },
+                        gridState = albumsGridState,
+                        listState = albumsListState,
+                        gridViewState = albumsGridView,
+                        sortOrderState = albumsSort
                     )
                     Tab.ARTISTS -> ArtistsScreen(
                         vm.artists(songs),
                         onOpen = { detail = Detail.ArtistDetail(it.name) },
                         onAddToPlaylist = { artist ->
                             requestAddAllToPlaylist(artist.name, artist.songs)
-                        }
+                        },
+                        listState = artistsListState,
+                        sortOrderState = artistsSort
                     )
                     // Folders tab root: the folders list directly
                     // (same screen/route the Home banner used);
@@ -1668,7 +1701,9 @@ private fun LocalWaveAppContent(
                         play,
                         onAddToPlaylist = { folder ->
                             requestAddAllToPlaylist(folder.name, folder.songs)
-                        }
+                        },
+                        listState = foldersListState,
+                        sortOrderState = foldersSort
                     )
                     Tab.PLAYLISTS -> PlaylistsScreen(
                         playlists = playlists,
@@ -1709,7 +1744,9 @@ private fun LocalWaveAppContent(
                         },
                         onDragActiveChange = { active ->
                             playlistDragActive = active
-                        }
+                        },
+                        gridState = playlistsGridState,
+                        sortOrderState = playlistsSort
                     )
                     }
                 }
