@@ -41,6 +41,8 @@ import com.localwave.player.util.libraryScanErrorMessage
 import com.localwave.player.util.isLibrarySongId
 import com.localwave.player.util.EditedSongOverride
 import com.localwave.player.util.editedOverrideStillNeeded
+import com.localwave.player.util.folderDisplayLabels
+import com.localwave.player.util.filteredQueueIndex
 import kotlinx.coroutines.CancellationException
 import com.localwave.player.util.loadSidecarLyrics
 import com.localwave.player.util.lyricSnippet
@@ -391,10 +393,10 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             val last = lastSongId?.let { byId[it] }
             val ids = smartContinueIds(
                 library = _songs.value.map {
-                    SmartContinueSong(it.id, it.artist, it.album, it.folder)
+                    SmartContinueSong(it.id, it.artist, it.album, it.folderPath.ifEmpty { it.folder })
                 },
                 last = last?.let {
-                    SmartContinueSong(it.id, it.artist, it.album, it.folder)
+                    SmartContinueSong(it.id, it.artist, it.album, it.folderPath.ifEmpty { it.folder })
                 },
                 queueIds = queueIds
             )
@@ -431,7 +433,16 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             sessionRestoreAttempted = true
             return
         }
-        if (player.restoreSession(queue, session)) {
+        // Map the saved position into the filtered queue, so a
+        // deleted song before the current one (or a duplicated
+        // current song) resumes at the right entry (2.0.31).
+        val restoredIndex = filteredQueueIndex(
+            session.queueSongIds, byId.keys,
+            session.queueIndex, session.currentSongId
+        )
+        if (player.restoreSession(
+                queue, session.copy(queueIndex = restoredIndex)
+            )) {
             sessionRestoreAttempted = true
         }
     }
@@ -558,7 +569,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
                     id = key.first,
                     name = key.second,
                     artist = list.map { it.artist }.distinct().joinToString(", "),
-                    songs = list.sortedWith(compareBy({ it.track }, { it.title.lowercase() }))
+                    songs = list.sortedWith(compareBy({ it.disc }, { it.track }, { it.title.lowercase() }))
                 )
             }
             .sortedBy { it.name.lowercase() }
@@ -568,10 +579,20 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             .map { (name, list) -> Artist(name, list.sortedBy { it.title.lowercase() }) }
             .sortedBy { it.name.lowercase() }
 
-    fun folders(songs: List<Song>): List<Folder> =
-        songs.groupBy { it.folder }
-            .map { (name, list) -> Folder(name, list.sortedBy { it.title.lowercase() }) }
-            .sortedBy { it.name.lowercase() }
+    fun folders(songs: List<Song>): List<Folder> {
+        // Group by folder path, not leaf name: "Music" and
+        // "Download/Music" are different folders (2.0.31).
+        // Songs without a known path fall back to the leaf.
+        val grouped = songs.groupBy { it.folderPath.ifEmpty { it.folder } }
+        val labels = folderDisplayLabels(grouped.keys)
+        return grouped.map { (key, list) ->
+            Folder(
+                name = labels[key] ?: key,
+                songs = list.sortedBy { it.title.lowercase() },
+                key = key
+            )
+        }.sortedBy { it.name.lowercase() }
+    }
 
     /** Duplicate groups (same title/artist/duration), biggest file first. */
     fun duplicates(): List<List<Song>> {
@@ -592,6 +613,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
                 it.artist.lowercase().contains(q) ||
                 it.album.lowercase().contains(q) ||
                 it.folder.lowercase().contains(q) ||
+                it.folderPath.lowercase().contains(q) ||
                 (it.genre?.lowercase()?.contains(q) == true)
         }
     }

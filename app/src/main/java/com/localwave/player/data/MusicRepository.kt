@@ -5,6 +5,8 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import com.localwave.player.util.discAndTrack
+import com.localwave.player.util.folderKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -16,7 +18,39 @@ import java.io.File
  */
 class MusicRepository(private val context: Context) {
 
-    suspend fun loadSongs(minDurationMs: Long): List<Song> = withContext(Dispatchers.IO) {
+    suspend fun loadSongs(minDurationMs: Long): List<Song> =
+        querySongs(minDurationMs, null, null)
+
+    /**
+     * Load only the given library songs (playback resumption,
+     * 2.0.31): the saved queue can be rebuilt without scanning
+     * the whole library. Order/duplicates of [ids] are the
+     * caller's concern; missing ids are simply absent. Short
+     * songs are included regardless of the hide-short setting,
+     * because they were already queued once.
+     */
+    suspend fun loadSongsByIds(ids: Collection<Long>): List<Song> {
+        val wanted = ids.filter { it > 0 }.distinct()
+        if (wanted.isEmpty()) return emptyList()
+        val out = mutableListOf<Song>()
+        // Chunked: older SQLite builds cap bound variables at 999.
+        for (chunk in wanted.chunked(400)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            out += querySongs(
+                0L,
+                "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND " +
+                    "${MediaStore.Audio.Media._ID} IN ($placeholders)",
+                chunk.map { it.toString() }.toTypedArray()
+            )
+        }
+        return out
+    }
+
+    private suspend fun querySongs(
+        minDurationMs: Long,
+        selectionOverride: String?,
+        selectionArgs: Array<String>?
+    ): List<Song> = withContext(Dispatchers.IO) {
         val collection: Uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
         } else {
@@ -40,12 +74,14 @@ class MusicRepository(private val context: Context) {
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             projection += MediaStore.Audio.Media.RELATIVE_PATH
+            projection += MediaStore.Audio.Media.VOLUME_NAME
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             projection += MediaStore.Audio.Media.GENRE
         }
 
-        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+        val selection = selectionOverride
+            ?: "${MediaStore.Audio.Media.IS_MUSIC} != 0"
         val sortOrder = "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
 
         val songs = mutableListOf<Song>()
@@ -53,7 +89,7 @@ class MusicRepository(private val context: Context) {
         // library: throw so the caller keeps the previous
         // library and shows a retryable error (P3, 2.0.30).
         val cursor = context.contentResolver.query(
-            collection, projection.toTypedArray(), selection, null, sortOrder
+            collection, projection.toTypedArray(), selection, selectionArgs, sortOrder
         ) ?: throw IllegalStateException("MediaStore returned no result")
         cursor.use { cursor ->
                 fun idx(name: String) = cursor.getColumnIndex(name)
@@ -75,6 +111,9 @@ class MusicRepository(private val context: Context) {
                 val relCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     idx(MediaStore.Audio.Media.RELATIVE_PATH)
                 } else -1
+                val volumeCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    idx(MediaStore.Audio.Media.VOLUME_NAME)
+                } else -1
                 val genreCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     idx(MediaStore.Audio.Media.GENRE)
                 } else -1
@@ -86,6 +125,9 @@ class MusicRepository(private val context: Context) {
                     val path = if (dataCol >= 0) cursor.getString(dataCol) else null
                     val relative = if (relCol >= 0) cursor.getString(relCol) else null
                     val folder = folderName(relative, path)
+                    val discTrack = discAndTrack(
+                        if (trackCol >= 0) cursor.getInt(trackCol) else 0
+                    )
                     songs += Song(
                         id = id,
                         title = clean(if (titleCol >= 0) cursor.getString(titleCol) else null, "Unknown title"),
@@ -98,11 +140,18 @@ class MusicRepository(private val context: Context) {
                         path = path,
                         dateAddedSec = if (dateCol >= 0) cursor.getLong(dateCol) else 0L,
                         sizeBytes = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L,
-                        track = if (trackCol >= 0) cursor.getInt(trackCol) % 1000 else 0,
+                        track = discTrack.track,
                         year = if (yearCol >= 0) cursor.getInt(yearCol) else 0,
                         genre = if (genreCol >= 0) cursor.getString(genreCol)?.takeIf { it.isNotBlank() } else null,
                         mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) else null,
-                        dateModifiedSec = if (modifiedCol >= 0) cursor.getLong(modifiedCol) else 0L
+                        dateModifiedSec = if (modifiedCol >= 0) cursor.getLong(modifiedCol) else 0L,
+                        disc = discTrack.disc,
+                        folderPath = folderKey(
+                            relative, path,
+                            if (volumeCol >= 0) {
+                                cursor.getString(volumeCol)
+                            } else null
+                        )
                     )
                 }
             }
@@ -120,7 +169,12 @@ class MusicRepository(private val context: Context) {
             if (parts.isNotEmpty()) return parts.last()
         }
         if (!path.isNullOrBlank()) {
-            return File(path).parentFile?.name ?: "Internal storage"
+            // A song in the storage root has parent "0" (or "");
+            // that is not a folder name.
+            val leaf = File(path).parentFile?.name.orEmpty()
+            return if (leaf.isEmpty() || leaf == "0") {
+                "Internal storage"
+            } else leaf
         }
         return "Internal storage"
     }

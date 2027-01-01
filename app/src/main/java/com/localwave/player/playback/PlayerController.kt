@@ -5,7 +5,6 @@ import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -37,7 +36,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicLong
 
 data class QueueItem(
     // Unique per queue ENTRY (not per song): the same song can be
@@ -158,7 +156,6 @@ class PlayerController(private val context: Context) {
     private var queueGeneration: Long = 0L
 
     companion object {
-        private val nextQueueEntryId = AtomicLong(0L)
         @Volatile private var sharedInstance: PlayerController? = null
 
         /**
@@ -188,8 +185,7 @@ class PlayerController(private val context: Context) {
     private var lastWidgetKey: String? = null
     private var restoring = false
     private var lastSessionSaveAt = 0L
-    private val sessionPrefs =
-        context.getSharedPreferences("localwave_session", Context.MODE_PRIVATE)
+    private val sessionPrefs = SessionRestore.prefs(context)
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
@@ -213,8 +209,8 @@ class PlayerController(private val context: Context) {
             if (more.isEmpty()) return
             smartContinuedForEntry = entryId
             val firstNew = c.mediaItemCount
-            c.addMediaItems(more.map { it.toMediaItem() })
             queueSource = "Smart continue"
+            c.addMediaItems(more.map { it.toMediaItem() })
             c.seekTo(firstNew, 0L)
             c.prepare()
             c.play()
@@ -542,25 +538,7 @@ class PlayerController(private val context: Context) {
             .apply()
     }
 
-    fun savedSession(): SavedSession? {
-        // Filter out any negative external-file ids an older
-        // build may have saved; they are not in the library.
-        val ids = sessionPrefs.getString("queue_ids", null)
-            ?.split(",")?.mapNotNull { it.toLongOrNull()?.takeIf { id -> id > 0 } }
-            .orEmpty()
-        if (ids.isEmpty()) return null
-        return SavedSession(
-            queueSongIds = ids,
-            currentSongId = sessionPrefs.getLong("current_song_id", -1L).takeIf { it > 0 },
-            queueIndex = sessionPrefs.getInt("queue_index", 0)
-                .coerceIn(ids.indices),
-            positionMs = sessionPrefs.getLong("position_ms", 0L),
-            shuffle = sessionPrefs.getBoolean("shuffle", false),
-            repeatMode = sessionPrefs.getInt("repeat_mode", Player.REPEAT_MODE_OFF),
-            speed = sessionPrefs.getFloat("speed", 1f),
-            queueSource = sessionPrefs.getString("queue_source", null)
-        )
-    }
+    fun savedSession(): SavedSession? = SessionRestore.read(sessionPrefs)
 
     /**
      * Restore the previous session paused at the saved position, so the mini
@@ -570,8 +548,13 @@ class PlayerController(private val context: Context) {
     fun restoreSession(songs: List<Song>, session: SavedSession): Boolean {
         val c = controller ?: return false
         if (songs.isEmpty() || c.mediaItemCount > 0) return false
-        val index = songs.indexOfFirst { it.id == session.currentSongId }
-            .takeIf { it >= 0 }
+        val index = session.queueIndex
+            .takeIf {
+                it in songs.indices &&
+                    songs[it].id == session.currentSongId
+            }
+            ?: songs.indexOfFirst { it.id == session.currentSongId }
+                .takeIf { it >= 0 }
             ?: session.queueIndex.coerceIn(songs.indices)
         restoring = true
         queueGeneration++
@@ -580,8 +563,18 @@ class PlayerController(private val context: Context) {
         lastRecordedSongId = songs[index].id
         c.shuffleModeEnabled = session.shuffle
         c.repeatMode = session.repeatMode
-        c.playbackParameters = PlaybackParameters(session.speed.coerceIn(0.5f, 2f))
-        c.setMediaItems(songs.map { it.toMediaItem() }, index, session.positionMs)
+        c.playbackParameters = PlaybackParameters(
+            session.speed.takeIf { it.isFinite() }
+                ?.coerceIn(0.5f, 2f) ?: 1f
+        )
+        // Saved position only applies to the saved song itself,
+        // and a position at/past the end restarts it instead of
+        // instantly ending (2.0.31).
+        val startPosition = if (songs[index].id == session.currentSongId &&
+            (songs[index].durationMs <= 0 ||
+                session.positionMs < songs[index].durationMs)
+        ) session.positionMs.coerceAtLeast(0L) else 0L
+        c.setMediaItems(songs.map { it.toMediaItem() }, index, startPosition)
         c.prepare()
         c.pause()
         refresh(c)
@@ -590,6 +583,12 @@ class PlayerController(private val context: Context) {
 
     private fun refresh(player: Player) {
         val item = player.currentMediaItem
+        // A queue resumed by the service (headset/Bluetooth)
+        // carries its source in the item extras; adopt it so
+        // the label shows and saveSession does not overwrite
+        // the saved source with null (2.0.31).
+        item?.mediaMetadata?.extras?.getString("queueSource")
+            ?.let { queueSource = it }
         val meta = item?.mediaMetadata
         val queue = (0 until player.mediaItemCount).map { i ->
             val mi = player.getMediaItemAt(i)
@@ -687,33 +686,8 @@ class PlayerController(private val context: Context) {
         )
     }
 
-    private fun Song.toMediaItem(): MediaItem {
-        val extras = Bundle().apply {
-            putLong("songId", id)
-            // Per-song artwork identity for notification/widgets: the
-            // embedded cover in this file wins over the shared album
-            // art in artworkUri (same album tag, different covers).
-            putString("songUri", uri.toString())
-            putLong("songSize", sizeBytes)
-            putLong("songModified", dateModifiedSec)
-            putLong("songDurationMs", durationMs)
-            putLong("queueEntryId", nextQueueEntryId.incrementAndGet())
-        }
-        return MediaItem.Builder()
-            .setMediaId(id.toString())
-            .setUri(uri)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(title)
-                    .setArtist(artist)
-                    .setAlbumTitle(album)
-                    .setArtworkUri(albumArtUri)
-                    .setTrackNumber(if (track > 0) track else null)
-                    .setExtras(extras)
-                    .build()
-            )
-            .build()
-    }
+    private fun Song.toMediaItem(): MediaItem =
+        SessionRestore.mediaItem(this, queueSource)
 
     /** Play [songs] as the new queue, starting at [startIndex]. */
     fun playSongs(
@@ -728,12 +702,14 @@ class PlayerController(private val context: Context) {
         // Save the outgoing song's exact position before switching, so it
         // resumes there later even if it drops out of Continue listening.
         if (c.mediaItemCount > 0) reportPosition(c)
+        // Set the source before building items: it is carried
+        // in their extras for service resumption (2.0.31).
+        queueSource = source ?: if (songs.size == 1) "Single song" else "Library"
         val items = songs.map { it.toMediaItem() }
         val start = if (shuffle) songs.indices.random() else startIndex.coerceIn(songs.indices)
         lastRecordedSongId = null
         queueGeneration++
         lastRemoved = null
-        queueSource = source ?: if (songs.size == 1) "Single song" else "Library"
         smartContinuedForEntry = -1L
         c.shuffleModeEnabled = shuffle
         c.setMediaItems(items, start, if (shuffle) 0L else startPositionMs.coerceAtLeast(0))

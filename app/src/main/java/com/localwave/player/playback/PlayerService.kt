@@ -11,7 +11,19 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
+import com.localwave.player.data.MusicRepository
+import com.localwave.player.util.filteredQueueIndex
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -33,6 +45,17 @@ class PlayerService : MediaSessionService() {
     private var lastWidgetKey: String? = null
     private var lastWidgetThemeKey: String? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
+    // Playback-resumption work (saved-queue lookup) runs here,
+    // never on the main thread and never as a raw thread per
+    // headset press (2.0.31).
+    private val serviceScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // One resumption at a time: a double headset press returns
+    // the same future instead of rebuilding (and resetting)
+    // the queue twice. Main-thread only.
+    private var resumptionFuture: SettableFuture<
+        MediaSession.MediaItemsWithStartPosition>? = null
+    @Volatile private var destroyed = false
     lateinit var player: ExoPlayer
         private set
 
@@ -74,6 +97,7 @@ class PlayerService : MediaSessionService() {
         )
 
         mediaSession = MediaSession.Builder(this, player)
+            .setCallback(sessionCallback)
             .setSessionActivity(openApp)
             // Notification/lock-screen art: per-song embedded cover
             // first, shared album art fallback (see SongBitmapLoader).
@@ -85,6 +109,14 @@ class PlayerService : MediaSessionService() {
         // the widget icon/title went stale and taps looked unresponsive.
         player.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
+                // Media3 calls prepare()+play() even after an
+                // empty/failed resumption; with no items that
+                // leaves playWhenReady true on a blank player
+                // (pause icon, stale widget). No legitimate flow
+                // sets playWhenReady before items exist.
+                if (player.mediaItemCount == 0 && player.playWhenReady) {
+                    player.pause()
+                }
                 val item = player.currentMediaItem
                 val title = item?.mediaMetadata?.title?.toString().orEmpty()
                 val artist = item?.mediaMetadata?.artist?.toString().orEmpty()
@@ -149,6 +181,134 @@ class PlayerService : MediaSessionService() {
             DefaultMediaNotificationProvider.Builder(this).build().apply {
                 setSmallIcon(R.drawable.ic_notification)
             }
+        )
+    }
+
+    /**
+     * Headset/Bluetooth playback resumption (2.0.31): pressing
+     * play when the app process is gone asks the session to
+     * rebuild the last queue. Without this handler Media3
+     * returns a failed future and nothing plays.
+     *
+     * The queue is rebuilt through the same shared code the UI
+     * restore uses ([SessionRestore]), with shuffle, repeat,
+     * speed and queue source applied, and only the saved
+     * queue's songs are queried — not the whole library. No
+     * saved queue, a revoked media permission, or every saved
+     * song deleted resolves to an empty result (play does
+     * nothing) rather than an exception.
+     */
+    private val sessionCallback = object : MediaSession.Callback {
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controllerInfo: MediaSession.ControllerInfo,
+            // Plain MediaSession always passes true here; the
+            // false (preload) form is MediaLibrary-only.
+            isForPlayback: Boolean
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            // A queue is already loaded: abort rather than hand
+            // back a snapshot, which Media3 would setMediaItems
+            // again (timeline reset/rebuffer) before playing.
+            if (player.mediaItemCount > 0) {
+                return Futures.immediateFailedFuture(
+                    IllegalStateException("Queue already loaded")
+                )
+            }
+            resumptionFuture?.let { return it }
+            val future = SettableFuture.create<
+                MediaSession.MediaItemsWithStartPosition>()
+            resumptionFuture = future
+            serviceScope.launch {
+                val result = try {
+                    resumedQueue()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    // Revoked permission, provider failure, etc.:
+                    // resolve empty, never clear the saved
+                    // session (granting later must still work).
+                    null
+                }
+                // Player state is main-thread only, and the
+                // queue may have been restored by the UI while
+                // the lookup ran: abort instead of overwriting
+                // or clearing it.
+                widgetHandler.post {
+                    resumptionFuture = null
+                    if (destroyed) {
+                        future.setException(
+                            IllegalStateException("Service destroyed")
+                        )
+                    } else if (player.mediaItemCount > 0) {
+                        future.setException(
+                            IllegalStateException("Queue already loaded")
+                        )
+                    } else if (result == null) {
+                        future.set(emptyResumption())
+                    } else {
+                        player.shuffleModeEnabled =
+                            result.session.shuffle
+                        player.repeatMode = result.session.repeatMode
+                        player.playbackParameters =
+                            PlaybackParameters(result.session.speed)
+                        future.set(
+                            MediaSession.MediaItemsWithStartPosition(
+                                result.items,
+                                result.startIndex,
+                                result.startPositionMs
+                            )
+                        )
+                    }
+                }
+            }
+            return future
+        }
+    }
+
+    private class ResumedQueue(
+        val session: SavedSession,
+        val items: List<androidx.media3.common.MediaItem>,
+        val startIndex: Int,
+        val startPositionMs: Long
+    )
+
+    // Start index -1 is Media3's INDEX_UNSET: an explicit
+    // "nothing to resume" without an error log.
+    private fun emptyResumption() =
+        MediaSession.MediaItemsWithStartPosition(emptyList(), -1, 0L)
+
+    /** Rebuild the saved queue, or null when nothing can resume. */
+    private suspend fun resumedQueue(): ResumedQueue? {
+        val session = SessionRestore.read(
+            SessionRestore.prefs(this)
+        ) ?: return null
+        // Targeted query for the saved ids only. A revoked
+        // media permission throws here and is caught by the
+        // caller, resolving to an empty resumption.
+        val songs = MusicRepository(applicationContext)
+            .loadSongsByIds(session.queueSongIds)
+        val byId = songs.associateBy { it.id }
+        val queue = session.queueSongIds.mapNotNull { byId[it] }
+        if (queue.isEmpty()) return null
+        val startIndex = filteredQueueIndex(
+            session.queueSongIds, byId.keys,
+            session.queueIndex, session.currentSongId
+        ).takeIf { it >= 0 } ?: return null
+        // Saved position only applies to the saved song itself;
+        // a fallback neighbour starts at 0, and a position
+        // at/past the end restarts instead of instantly ending.
+        val current = queue[startIndex]
+        val startPosition = if (current.id == session.currentSongId &&
+            (current.durationMs <= 0 ||
+                session.positionMs < current.durationMs)
+        ) session.positionMs.coerceAtLeast(0L) else 0L
+        return ResumedQueue(
+            session = session,
+            items = queue.map {
+                SessionRestore.mediaItem(it, session.queueSource)
+            },
+            startIndex = startIndex,
+            startPositionMs = startPosition
         )
     }
 
@@ -337,7 +497,9 @@ class PlayerService : MediaSessionService() {
                     ?.unregisterAudioDeviceCallback(callback)
             }
         }
+        destroyed = true
         widgetHandler.removeCallbacksAndMessages(null)
+        serviceScope.cancel()
         LocalWaveWidgets.setPlaying(this, false)
         mediaSession?.run {
             player.release()

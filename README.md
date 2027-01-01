@@ -3,7 +3,7 @@
 A full-featured, completely offline music player for the audio files already
 stored on your phone. No account, no streaming, no internet permission.
 
-**Package:** `com.localwave.player` · **Version:** 2.0.30 (build 76) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
+**Package:** `com.localwave.player` · **Version:** 2.0.31 (build 77) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
 
 ## Screenshots
 
@@ -223,6 +223,21 @@ text. The libraries it is built with (AndroidX, Media3, Kotlin,
 kotlinx.coroutines and Guava) are used under the Apache License,
 Version 2.0; their full licence text is in the app under
 Settings → About → Open-source licenses.
+
+### New in 2.0.31
+
+- Multi-disc albums play in the right order: Disc 1 finishes
+  before Disc 2 starts, and song details show the disc number.
+- Folders with the same name in different places (for example
+  "Music" and "Download/Music", or the same folder on an SD
+  card) are now separate folders, labelled so they can be told
+  apart. Folders with a unique name are unchanged.
+- Pressing play on a headset or Bluetooth device after the app
+  was closed now resumes the saved queue at the saved position,
+  with shuffle, repeat, speed and queue source restored.
+- Continuous integration (GitHub Actions) runs the unit tests
+  and a debug build on every push and pull request, with a
+  lint report.
 
 ### New in 2.0.30
 

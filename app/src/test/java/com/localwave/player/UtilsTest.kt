@@ -29,6 +29,13 @@ import com.localwave.player.util.isLibrarySongId
 import com.localwave.player.util.libraryScanErrorMessage
 import com.localwave.player.util.EditedSongOverride
 import com.localwave.player.util.editedOverrideStillNeeded
+import com.localwave.player.util.DiscTrack
+import com.localwave.player.util.discAndTrack
+import com.localwave.player.util.displayTrackNumber
+import com.localwave.player.util.folderKey
+import com.localwave.player.util.folderLeaf
+import com.localwave.player.util.folderDisplayLabels
+import com.localwave.player.util.filteredQueueIndex
 import com.localwave.player.util.jsonEscape
 import com.localwave.player.util.DuplicateInput
 import com.localwave.player.util.LyricLine
@@ -1685,6 +1692,132 @@ class UtilsTest {
             editedOverrideStillNeeded(
                 edited, EditedSongOverride("Other", "A", "B", 101L)
             )
+        )
+    }
+
+    @Test
+    fun multiDiscTrackDecoding() {
+        // Plain track numbers are disc 1.
+        assertEquals(DiscTrack(1, 5), discAndTrack(5))
+        assertEquals(DiscTrack(1, 5), discAndTrack(1005))
+        assertEquals(DiscTrack(2, 1), discAndTrack(2001))
+        assertEquals(DiscTrack(3, 12), discAndTrack(3012))
+        // Unknown / malformed values stay unknown, never crash.
+        assertEquals(DiscTrack(0, 0), discAndTrack(0))
+        assertEquals(DiscTrack(0, 0), discAndTrack(-2001))
+        assertEquals(DiscTrack(2, 0), discAndTrack(2000))
+        // Display strips the disc part.
+        assertEquals(1, displayTrackNumber(2001))
+        assertEquals(5, displayTrackNumber(5))
+        assertEquals(0, displayTrackNumber(0))
+        // Disc 1 plain numbers order before Disc 2, and a plain
+        // Disc 1 track 12 still precedes Disc 2 track 1.
+        val order = listOf(2001, 12, 1002, 1, 2002)
+            .map { discAndTrack(it) }
+            .sortedWith(compareBy({ it.disc }, { it.track }))
+        assertEquals(
+            listOf(
+                DiscTrack(1, 1), DiscTrack(1, 2), DiscTrack(1, 12),
+                DiscTrack(2, 1), DiscTrack(2, 2)
+            ),
+            order
+        )
+    }
+
+    @Test
+    fun folderIdentityAndLabels() {
+        // Internal absolute paths canonicalise to relative, so
+        // mixed DATA/RELATIVE_PATH rows share one folder.
+        assertEquals(
+            "Download/Music",
+            folderKey(
+                "Download/Music/",
+                "/storage/emulated/0/Download/Music/song.mp3"
+            )
+        )
+        assertEquals(
+            "Download/Music",
+            folderKey("Download/Music/", null)
+        )
+        assertEquals(
+            "Music",
+            folderKey(null, "/storage/self/primary/Music/song.mp3")
+        )
+        // SD card keeps its absolute identity: same relative
+        // path, different folder.
+        assertEquals(
+            "/storage/1234-5678/Music",
+            folderKey("Music/", "/storage/1234-5678/Music/song.mp3")
+        )
+        // Volume name separates SD from phone even with no
+        // absolute path; external_primary is the phone itself.
+        assertEquals(
+            "/storage/1234-5678/Music",
+            folderKey("Music/", null, "1234-5678")
+        )
+        assertEquals(
+            "Music", folderKey("Music/", null, "external_primary")
+        )
+        assertEquals("", folderKey(null, null))
+        assertEquals("", folderKey("", ""))
+        assertEquals("Music", folderLeaf("Download/Music"))
+        assertEquals("Music", folderLeaf("/storage/1234-5678/Music"))
+
+        // Unique leaves are shown unchanged.
+        assertEquals(
+            mapOf("Podcasts" to "Podcasts", "Download/Music" to "Music"),
+            folderDisplayLabels(listOf("Podcasts", "Download/Music"))
+        )
+        // Clashing leaves gain their parent; no empty brackets
+        // for a root-level folder.
+        val labels = folderDisplayLabels(
+            listOf("Music", "Download/Music", "/storage/1234-5678/Music")
+        )
+        assertEquals("Music (Internal storage)", labels["Music"])
+        assertEquals("Music (Download)", labels["Download/Music"])
+        assertEquals(
+            "Music (SD card)", labels["/storage/1234-5678/Music"]
+        )
+        // Parents clash too (Download/Music on phone and SD):
+        // labels must still differ.
+        val deep = folderDisplayLabels(
+            listOf(
+                "Download/Music",
+                "/storage/1234-5678/Download/Music"
+            )
+        )
+        assertEquals(2, deep.values.distinct().size)
+        assertTrue(deep.values.none { it.contains("()") })
+        // Case-only difference still counts as a clash.
+        val cased = folderDisplayLabels(listOf("Music", "music"))
+        assertEquals(2, cased.values.distinct().size)
+    }
+
+    @Test
+    fun savedQueueRestoreIndexMapping() {
+        val queue = listOf(10L, 20L, 30L, 20L)
+        val all = setOf(10L, 20L, 30L)
+        // Exact saved entry wins, including a duplicated song.
+        assertEquals(3, filteredQueueIndex(queue, all, 3, 20L))
+        assertEquals(1, filteredQueueIndex(queue, all, 1, 20L))
+        // A deleted song before the current one shifts the index.
+        assertEquals(
+            2, filteredQueueIndex(queue, setOf(20L, 30L), 3, 20L)
+        )
+        // Saved entry deleted: first surviving copy of the song.
+        assertEquals(
+            0, filteredQueueIndex(queue, setOf(20L, 30L), 0, 20L)
+        )
+        // Current song gone entirely: clamped saved position.
+        assertEquals(
+            1, filteredQueueIndex(queue, setOf(10L, 30L), 3, 20L)
+        )
+        // Nothing survives.
+        assertEquals(
+            -1, filteredQueueIndex(queue, emptySet(), 0, 10L)
+        )
+        assertEquals(
+            -1, filteredQueueIndex(emptyList(), all, 0, null)
         )
     }
 }

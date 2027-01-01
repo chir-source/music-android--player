@@ -369,7 +369,9 @@ private sealed interface Detail {
     // Album/Artist/Folder object kept showing it until manual refresh.
     data class AlbumDetail(val albumId: Long, val albumName: String) : Detail
     data class ArtistDetail(val artistName: String) : Detail
-    data class FolderDetail(val folderName: String) : Detail
+    // Keyed by folder path identity, not label: same-name
+    // folders must open separately (2.0.31).
+    data class FolderDetail(val folderKey: String) : Detail
     data class PlaylistDetail(val playlistId: Long) : Detail
     data object Folders : Detail
     data object Favorites : Detail
@@ -1459,7 +1461,7 @@ private fun LocalWaveAppContent(
                     }
                     is Detail.FolderDetail -> {
                         val folder = vm.folders(songs)
-                            .firstOrNull { it.name == d.folderName }
+                            .firstOrNull { it.identity == d.folderKey }
                         if (folder == null) {
                             LaunchedEffect(Unit) { detail = null }
                         } else {
@@ -1535,7 +1537,7 @@ private fun LocalWaveAppContent(
                         DetailHeader("Folders") { detail = null }
                         FoldersScreen(
                             vm.folders(songs),
-                            { detail = Detail.FolderDetail(it.name) },
+                            { detail = Detail.FolderDetail(it.identity) },
                             play,
                             onAddToPlaylist = { folder ->
                                 requestAddAllToPlaylist(folder.name, folder.songs)
@@ -1798,7 +1800,7 @@ private fun LocalWaveAppContent(
                     // already titles it "Folders".
                     Tab.FOLDERS -> FoldersScreen(
                         vm.folders(songs),
-                        { detail = Detail.FolderDetail(it.name) },
+                        { detail = Detail.FolderDetail(it.identity) },
                         play,
                         onAddToPlaylist = { folder ->
                             requestAddAllToPlaylist(folder.name, folder.songs)
@@ -2357,7 +2359,12 @@ private fun LocalWaveAppContent(
                 Column {
                     DetailLine("Artist", song.artist)
                     DetailLine("Album", song.album)
-                    if (song.track > 0) DetailLine("Track", song.track.toString())
+                    if (song.track > 0) DetailLine(
+                        "Track",
+                        if (song.disc > 1) {
+                            "Disc ${song.disc} \u2022 ${song.track}"
+                        } else song.track.toString()
+                    )
                     if (song.year > 0) DetailLine("Year", song.year.toString())
                     song.genre?.let { DetailLine("Genre", it) }
                     DetailLine("Duration", formatDuration(song.durationMs))

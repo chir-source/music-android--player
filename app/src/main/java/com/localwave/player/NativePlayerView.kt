@@ -67,6 +67,8 @@ import com.localwave.player.data.AppDatabase
 import com.localwave.player.data.ArtShape
 import com.localwave.player.data.FavoriteEntity
 import com.localwave.player.data.Song
+import com.localwave.player.util.discAndTrack
+import com.localwave.player.util.folderKey
 import com.localwave.player.data.SongArtworkLoader
 import com.localwave.player.playback.PlayerController
 import com.localwave.player.playback.PlayerService
@@ -2932,7 +2934,8 @@ class NativePlayerView(
             MediaStore.Audio.Media.DATA,
             MediaStore.Audio.Media.MIME_TYPE,
             MediaStore.Audio.Media.SIZE,
-            MediaStore.Audio.Media.DATE_MODIFIED
+            MediaStore.Audio.Media.DATE_MODIFIED,
+            MediaStore.Audio.Media.TRACK
         )
         return runCatching {
             context.contentResolver.query(uri, projection, null, null, null)
@@ -2950,6 +2953,9 @@ class NativePlayerView(
                             cursor.getLong(i)
                         } else 0L
                     }
+                    val discTrack = discAndTrack(
+                        lng(MediaStore.Audio.Media.TRACK).toInt()
+                    )
                     Song(
                         id = id,
                         title = str(MediaStore.Audio.Media.TITLE)
@@ -2965,12 +2971,16 @@ class NativePlayerView(
                         path = str(MediaStore.Audio.Media.DATA),
                         dateAddedSec = 0,
                         sizeBytes = lng(MediaStore.Audio.Media.SIZE),
-                        track = 0,
+                        track = discTrack.track,
                         year = 0,
                         genre = null,
                         mimeType = str(MediaStore.Audio.Media.MIME_TYPE),
                         dateModifiedSec =
-                            lng(MediaStore.Audio.Media.DATE_MODIFIED)
+                            lng(MediaStore.Audio.Media.DATE_MODIFIED),
+                        disc = discTrack.disc,
+                        folderPath = folderKey(
+                            null, str(MediaStore.Audio.Media.DATA)
+                        )
                     )
                 }
         }.getOrNull()

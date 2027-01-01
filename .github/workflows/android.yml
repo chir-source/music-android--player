@@ -1,0 +1,60 @@
+name: Android CI
+
+# Unit tests + debug build on every push/PR (2.0.31, from the
+# external code review, hardened: read-only token, Gradle cache,
+# timeout, superseded runs cancelled, lint report uploaded).
+# Lint is reported but not blocking yet: it has never run on
+# this codebase, so its first findings need triage before it
+# can gate merges. Remove continue-on-error once it is clean.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      # gradlew may lose its executable bit in some archives.
+      - name: Unit tests
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Lint (report only for now)
+        continue-on-error: true
+        run: ./gradlew lintDebug --stacktrace
+
+      - name: Debug build
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Upload test and lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports
+          path: |
+            app/build/reports/tests/
+            app/build/reports/lint-results-debug.html
+            app/build/reports/lint-results-debug.txt
+          if-no-files-found: ignore
+          retention-days: 14

@@ -20,7 +20,15 @@ data class Song(
     val year: Int,
     val genre: String?,
     val mimeType: String?,
-    val dateModifiedSec: Long = 0L
+    val dateModifiedSec: Long = 0L,
+    // Disc number decoded from MediaStore's disc*1000+track
+    // encoding (2.0.31); [track] itself is the plain track
+    // number. 0 = unknown, 1 = first/plain disc.
+    val disc: Int = 0,
+    // Stable folder identity (path), so same-name folders in
+    // different places stay separate (2.0.31). [folder] remains
+    // the leaf name for display/search. "" = unknown.
+    val folderPath: String = ""
 ) {
     val albumArtUri: Uri?
         get() = if (albumId > 0) Uri.parse("content://media/external/audio/albumart/$albumId") else null
@@ -83,9 +91,16 @@ data class Artist(
 }
 
 data class Folder(
+    // Display label: leaf name, qualified when another folder
+    // shares it, e.g. "Music (Download)" (2.0.31).
     val name: String,
-    val songs: List<Song>
-)
+    val songs: List<Song>,
+    // Stable identity (folder path); navigation keys on this,
+    // never on the label. "" falls back to [name].
+    val key: String = ""
+) {
+    val identity: String get() = key.ifEmpty { name }
+}
 
 enum class SortOrder(val label: String) {
     TITLE("Title A–Z"),
@@ -156,15 +171,15 @@ fun List<Artist>.sortedArtists(order: ArtistSortOrder): List<Artist> = when (ord
     ArtistSortOrder.ALBUMS -> sortedWith(compareByDescending<Artist> { it.albumCount }.thenBy { it.name.lowercase() })
 }
 fun List<Folder>.sortedFolders(order: FolderSortOrder): List<Folder> = when (order) {
-    FolderSortOrder.NAME -> sortedBy { it.name.lowercase() }
+    FolderSortOrder.NAME -> sortedWith(compareBy({ it.name.lowercase() }, { it.identity.lowercase() }))
     FolderSortOrder.SONGS -> sortedWith(compareByDescending<Folder> { it.songs.size }.thenBy { it.name.lowercase() })
     FolderSortOrder.DURATION -> sortedWith(compareByDescending<Folder> { it.songs.sumOf { s -> s.durationMs } }.thenBy { it.name.lowercase() })
 }
 
 fun List<Song>.sortedBy(order: SortOrder): List<Song> = when (order) {
     SortOrder.TITLE -> sortedBy { it.title.lowercase() }
-    SortOrder.ARTIST -> sortedWith(compareBy({ it.artist.lowercase() }, { it.album.lowercase() }, { it.track }, { it.title.lowercase() }))
-    SortOrder.ALBUM -> sortedWith(compareBy({ it.album.lowercase() }, { it.track }, { it.title.lowercase() }))
+    SortOrder.ARTIST -> sortedWith(compareBy({ it.artist.lowercase() }, { it.album.lowercase() }, { it.disc }, { it.track }, { it.title.lowercase() }))
+    SortOrder.ALBUM -> sortedWith(compareBy({ it.album.lowercase() }, { it.disc }, { it.track }, { it.title.lowercase() }))
     SortOrder.DATE_ADDED -> sortedByDescending { it.dateAddedSec }
     SortOrder.DURATION -> sortedByDescending { it.durationMs }
     SortOrder.YEAR -> sortedByDescending { it.year }

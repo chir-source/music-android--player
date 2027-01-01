@@ -1108,7 +1108,7 @@ fun FoldersScreen(
             SortMenu(FolderSortOrder.entries, sortOrder, { it.label }, "Sort folders") { sortOrder = it }
         }
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-        items(sortedFolders, key = { it.name }) { folder ->
+        items(sortedFolders, key = { it.identity }) { folder ->
             ListItem(
                 modifier = Modifier.clickable { onOpen(folder) },
                 headlineContent = { Text(folder.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },

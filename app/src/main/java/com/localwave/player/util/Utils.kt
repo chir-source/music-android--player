@@ -2122,3 +2122,164 @@ fun validatedBackupSetting(key: String, value: Any?): Any? {
         }
     }
 }
+
+// ---- Multi-disc track numbers (2.0.31) --------------------------
+
+/** Disc + track decoded from a MediaStore TRACK value. */
+data class DiscTrack(val disc: Int, val track: Int)
+
+/**
+ * MediaStore encodes a multi-disc track as disc * 1000 + track
+ * (Disc 2, Track 1 = 2001). The old scan kept only `raw % 1000`,
+ * so Disc 2 Track 1 sorted before Disc 1 Track 2. A plain track
+ * number (no disc encoded) is treated as disc 1, so an album
+ * mixing plain Disc 1 numbers with 2xxx Disc 2 numbers still
+ * orders correctly. Unknown/malformed values (<= 0) decode to
+ * disc 0 / track 0 and keep their old first-by-title position.
+ */
+fun discAndTrack(raw: Int): DiscTrack = when {
+    raw <= 0 -> DiscTrack(0, 0)
+    raw >= 1000 -> DiscTrack(raw / 1000, raw % 1000)
+    else -> DiscTrack(1, raw)
+}
+
+/** Track number for display/metadata: disc part stripped. */
+fun displayTrackNumber(raw: Int): Int = discAndTrack(raw).track
+
+// ---- Folder identity and labels (2.0.31) ------------------------
+
+/**
+ * Stable identity for the folder containing a song. Folders used
+ * to be grouped by leaf name only, so "Music" on the phone and
+ * "Download/Music" merged into one folder. The absolute parent
+ * path wins when MediaStore provides it (it also separates the
+ * same relative path on internal storage and an SD card); the
+ * relative path is the fallback. Returns "" when neither is
+ * known, in which case callers fall back to the leaf name.
+ */
+fun folderKey(
+    relativePath: String?,
+    absolutePath: String?,
+    volumeName: String? = null
+): String {
+    val parent = absolutePath?.trim()?.replace('\\', '/')
+        ?.substringBeforeLast('/', "")
+        ?.trimEnd('/')
+        .orEmpty()
+    if (parent.isNotEmpty()) {
+        // Canonicalise internal storage to its relative form so
+        // a song whose row only has RELATIVE_PATH still lands in
+        // the same folder as its absolute-path neighbours. Other
+        // volumes (SD card) keep their absolute key, so the same
+        // relative path there stays a separate folder.
+        for (root in listOf("/storage/emulated/0", "/storage/self/primary")) {
+            if (parent == root) return ""
+            if (parent.startsWith("$root/")) {
+                return parent.removePrefix("$root/")
+            }
+        }
+        return parent
+    }
+    val relative = relativePath?.trim()?.replace('\\', '/')
+        ?.trim('/')
+        .orEmpty()
+    // No absolute path: the volume name still separates an SD
+    // card folder from the same relative path on the phone.
+    val volume = volumeName?.trim().orEmpty()
+    if (volume.isNotEmpty() && volume != "external_primary") {
+        return if (relative.isEmpty()) "/storage/$volume"
+        else "/storage/$volume/$relative"
+    }
+    return relative
+}
+
+/** Last path segment of a folder key ("" for an empty key). */
+fun folderLeaf(key: String): String =
+    key.trimEnd('/').substringAfterLast('/')
+
+private fun folderParentLabel(segment: String): String = when {
+    segment.isEmpty() -> "Internal storage"
+    segment == "0" -> "Phone"
+    // SD-card volume ids look like "1234-5678".
+    segment.matches(Regex("[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}")) -> "SD card"
+    segment == "emulated" -> "Phone"
+    else -> segment
+}
+
+/**
+ * Display label per folder key. A leaf name that occurs once is
+ * shown unchanged ("Music"); clashing leaves gain their parent
+ * ("Music (Download)", "Music (Phone)"), and if parents clash
+ * too (Download/Music on both phone and SD card) more of the
+ * path is prepended until labels differ. Labels are therefore
+ * unique for distinct keys, except for keys that differ only by
+ * a leading slash, which callers should not produce.
+ */
+fun folderDisplayLabels(keys: Collection<String>): Map<String, String> {
+    val distinct = keys.distinct()
+    val byLeaf = distinct.groupBy { folderLeaf(it).lowercase() }
+    val labels = mutableMapOf<String, String>()
+    for (key in distinct) {
+        val leaf = folderLeaf(key).ifEmpty { "Internal storage" }
+        if ((byLeaf[leaf.lowercase()]?.size ?: 0) <= 1) {
+            labels[key] = leaf
+            continue
+        }
+        val segments = key.trim('/').split('/').filter { it.isNotEmpty() }
+        // Parent segment, or "" when the folder sits at a root.
+        val parent = if (segments.size >= 2) segments[segments.size - 2] else ""
+        labels[key] = "$leaf (${folderParentLabel(parent)})"
+    }
+    // Second pass: disambiguate any labels that still clash by
+    // prepending more path segments (Download/Music on phone
+    // and SD card both start as "Music (Download)").
+    val clashing = labels.entries.groupBy { it.value.lowercase() }
+        .filterValues { it.size > 1 }.keys
+    if (clashing.isNotEmpty()) {
+        for ((key, label) in labels.entries.toList()) {
+            if (label.lowercase() !in clashing) continue
+            val segments = key.trim('/').split('/')
+                .filter { it.isNotEmpty() }
+            val leaf = folderLeaf(key).ifEmpty { "Internal storage" }
+            val ancestors = segments.dropLast(1)
+                .map { folderParentLabel(it) }
+                .filter { it != "storage" }
+            val qualifier = ancestors.takeLast(2)
+                .joinToString(" / ").ifEmpty { "Internal storage" }
+            labels[key] = "$leaf ($qualifier)"
+        }
+    }
+    return labels
+}
+
+// ---- Saved-queue restore mapping (2.0.31) -----------------------
+
+/**
+ * Index of the saved current entry within the queue after songs
+ * that no longer exist are filtered out. [queueSongIds] is the
+ * saved queue (duplicates allowed), [availableIds] the ids that
+ * still exist, [savedIndex] the saved position in the original
+ * queue and [currentSongId] the saved current song. The exact
+ * saved entry wins when it survives (so a duplicated song
+ * resumes at the right copy); otherwise the first surviving
+ * copy of the current song; otherwise the saved position
+ * clamped into the filtered queue. Returns -1 when nothing
+ * survives.
+ */
+fun filteredQueueIndex(
+    queueSongIds: List<Long>,
+    availableIds: Set<Long>,
+    savedIndex: Int,
+    currentSongId: Long?
+): Int {
+    val surviving = queueSongIds.withIndex()
+        .filter { it.value in availableIds }
+    if (surviving.isEmpty()) return -1
+    val exact = surviving.indexOfFirst { it.index == savedIndex }
+    if (exact >= 0) return exact
+    if (currentSongId != null) {
+        val bySong = surviving.indexOfFirst { it.value == currentSongId }
+        if (bySong >= 0) return bySong
+    }
+    return savedIndex.coerceIn(surviving.indices)
+}
