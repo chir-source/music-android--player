@@ -7,9 +7,13 @@ import android.media.MediaFormat
 import android.net.Uri
 import com.localwave.player.util.approxLoudnessGainDb
 import com.localwave.player.util.parseReplayGainDb
+import com.localwave.player.util.rewriteId3
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.channels.FileChannel
+import java.util.Locale
 import kotlin.math.log10
 import kotlin.math.sqrt
 
@@ -141,16 +145,24 @@ object Loudness {
 }
 
 /**
- * Tag editor writer (1.9.0). MP3 ID3v2 title/artist/album/cover
- * are rewritten in place, preserving other frames. Other formats
- * are reported unsupported for file writing (the UI still updates
- * MediaStore display fields where Android allows); no silent
- * partial writes.
+ * Tag editor writer. MP3 ID3v2 title/artist/album/cover are
+ * rewritten in place by the pure, abort-on-anything-unsafe
+ * [rewriteId3]; other formats are reported unsupported for file
+ * writing (the UI still updates MediaStore display fields where
+ * Android allows). No silent partial writes: the new bytes are
+ * built and verified in memory before the file is truncated, and
+ * any failure during the write attempts to restore the original
+ * bytes before the error is reported.
  */
 object TagEditor {
+    private val MP3_MIME_TYPES = setOf(
+        "audio/mpeg", "audio/mp3", "audio/x-mp3"
+    )
+
     fun isMp3(song: Song): Boolean =
-        song.mimeType?.contains("mpeg") == true ||
-            song.path?.lowercase()?.endsWith(".mp3") == true
+        song.mimeType?.trim()?.lowercase(Locale.ROOT)
+            ?.let { it in MP3_MIME_TYPES } == true ||
+            song.path?.lowercase(Locale.ROOT)?.endsWith(".mp3") == true
 
     fun writeMp3Tags(
         context: Context, song: Song,
@@ -161,112 +173,132 @@ object TagEditor {
             .openFileDescriptor(song.uri, "rw")
             ?: error("Could not open the file for writing")
         descriptor.use { pfd ->
-            val channel = java.io.FileInputStream(pfd.fileDescriptor).channel
-            val size = channel.size()
-            require(size in 1..200_000_000L) { "File is too large to edit safely" }
-            val original = ByteArray(size.toInt())
-            val buffer = ByteBuffer.wrap(original)
-            var readTotal = 0
-            while (buffer.hasRemaining()) {
-                val read = channel.read(buffer, readTotal.toLong())
-                if (read < 0) break
-                readTotal += read
-            }
-            val updated = rewriteId3(
-                original.copyOf(readTotal), title, artist, album, cover
-            )
-            val outChannel = java.io.FileOutputStream(
+            val readChannel = java.io.FileInputStream(
                 pfd.fileDescriptor
             ).channel
-            outChannel.truncate(0)
-            val outBuffer = ByteBuffer.wrap(updated)
-            var written = 0L
-            while (outBuffer.hasRemaining()) {
-                written += outChannel.write(outBuffer, written)
+            val writeChannel = java.io.FileOutputStream(
+                pfd.fileDescriptor
+            ).channel
+            val size = readChannel.size()
+            if (size <= 0L) {
+                throw IllegalArgumentException(
+                    "This file is empty; nothing was changed"
+                )
             }
-            outChannel.force(true)
-        }
-    }
-
-    internal fun rewriteId3(
-        file: ByteArray, title: String, artist: String,
-        album: String, cover: ByteArray?
-    ): ByteArray {
-        var audioStart = 0
-        val kept = mutableListOf<Pair<String, ByteArray>>()
-        if (file.size >= 10 && file[0] == 'I'.code.toByte() &&
-            file[1] == 'D'.code.toByte() && file[2] == '3'.code.toByte()
-        ) {
-            val major = file[3].toInt() and 0xFF
-            val tagSize = synchsafe(file, 6)
-            audioStart = (10 + tagSize).coerceAtMost(file.size)
-            var pos = 10
-            while (pos + 10 <= audioStart) {
-                val id = String(file, pos, 4, Charsets.ISO_8859_1)
-                if (!id.all { it.isLetterOrDigit() }) break
-                val frameSize = if (major >= 4) synchsafe(file, pos + 4)
-                else int32(file, pos + 4)
-                if (frameSize < 0 || pos + 10 + frameSize > audioStart) break
-                if (id !in setOf("TIT2", "TPE1", "TALB", "APIC")) {
-                    kept += id to file.copyOfRange(
-                        pos + 10, pos + 10 + frameSize
+            if (size > 200_000_000L) {
+                throw IllegalArgumentException(
+                    "File is too large to edit safely; nothing was changed"
+                )
+            }
+            // Read the whole file exactly; a short read aborts
+            // before anything is written. The array is used as-is
+            // (no copy) as both the rewrite input and the restore
+            // image if the write later fails.
+            val original = ByteArray(size.toInt())
+            val readBuffer = ByteBuffer.wrap(original)
+            var readTotal = 0L
+            while (readBuffer.hasRemaining()) {
+                val read = readChannel.read(readBuffer, readTotal)
+                if (read < 0) break
+                if (read == 0) {
+                    throw IOException(
+                        "Could not read the whole file; " +
+                            "nothing was changed"
                     )
                 }
-                pos += 10 + frameSize
+                readTotal += read
+            }
+            if (readTotal != size) {
+                throw IOException(
+                    "Could not read the whole file; nothing was changed"
+                )
+            }
+
+            // Build and verify the replacement entirely in memory.
+            // rewriteId3 throws on any unsafe input, and rewriting
+            // its own output with the same values must reproduce it
+            // byte-for-byte; either failure leaves the file untouched.
+            val updated = rewriteId3(original, title, artist, album, cover)
+            val reverified = rewriteId3(updated, title, artist, album, cover)
+            if (!reverified.contentEquals(updated)) {
+                throw IllegalStateException(
+                    "The new tags did not verify; nothing was changed"
+                )
+            }
+
+            try {
+                writeAll(writeChannel, updated)
+                verifyChannel(readChannel, updated)
+            } catch (failure: Exception) {
+                // The file may now be truncated or half-written:
+                // put the original bytes back before reporting.
+                val restoreFailure = runCatching {
+                    writeAll(writeChannel, original)
+                    verifyChannel(readChannel, original)
+                }.exceptionOrNull()
+                if (restoreFailure == null) throw failure
+                throw IllegalStateException(
+                    (failure.message ?: "Saving tags failed") +
+                        " The original file could not be restored " +
+                        "and may be damaged.",
+                    failure
+                ).apply { addSuppressed(restoreFailure) }
             }
         }
-        fun textFrame(id: String, value: String): Pair<String, ByteArray> =
-            id to (byteArrayOf(3) + value.toByteArray(Charsets.UTF_8))
-        val frames = mutableListOf<Pair<String, ByteArray>>()
-        if (title.isNotBlank()) frames += textFrame("TIT2", title.trim())
-        if (artist.isNotBlank()) frames += textFrame("TPE1", artist.trim())
-        if (album.isNotBlank()) frames += textFrame("TALB", album.trim())
-        if (cover != null && cover.isNotEmpty()) {
-            val mime = if (cover.size >= 8 &&
-                cover[0] == 0x89.toByte()
-            ) "image/png" else "image/jpeg"
-            val payload = ByteArrayOutputStream().apply {
-                write(3)
-                write(mime.toByteArray(Charsets.ISO_8859_1)); write(0)
-                write(3) // front cover
-                write(0) // empty description
-                write(cover)
-            }.toByteArray()
-            frames += "APIC" to payload
-        }
-        frames += kept
-        val body = ByteArrayOutputStream()
-        for ((id, payload) in frames) {
-            body.write(id.toByteArray(Charsets.ISO_8859_1))
-            body.write(synchsafeBytes(payload.size))
-            body.write(byteArrayOf(0, 0))
-            body.write(payload)
-        }
-        val bodyBytes = body.toByteArray()
-        val header = ByteArrayOutputStream().apply {
-            write("ID3".toByteArray(Charsets.ISO_8859_1))
-            write(byteArrayOf(4, 0, 0))
-            write(synchsafeBytes(bodyBytes.size))
-        }.toByteArray()
-        return header + bodyBytes + file.copyOfRange(audioStart, file.size)
     }
 
-    private fun synchsafe(bytes: ByteArray, offset: Int): Int =
-        ((bytes[offset].toInt() and 0x7F) shl 21) or
-            ((bytes[offset + 1].toInt() and 0x7F) shl 14) or
-            ((bytes[offset + 2].toInt() and 0x7F) shl 7) or
-            (bytes[offset + 3].toInt() and 0x7F)
+    /** Truncate, write every byte (zero progress is a failure), fsync. */
+    private fun writeAll(channel: FileChannel, bytes: ByteArray) {
+        channel.truncate(0)
+        val buffer = ByteBuffer.wrap(bytes)
+        var written = 0L
+        while (buffer.hasRemaining()) {
+            val count = channel.write(buffer, written)
+            if (count <= 0) {
+                throw IOException("Writing the file made no progress")
+            }
+            written += count
+        }
+        channel.force(true)
+    }
 
-    private fun int32(bytes: ByteArray, offset: Int): Int =
-        ((bytes[offset].toInt() and 0xFF) shl 24) or
-            ((bytes[offset + 1].toInt() and 0xFF) shl 16) or
-            ((bytes[offset + 2].toInt() and 0xFF) shl 8) or
-            (bytes[offset + 3].toInt() and 0xFF)
-
-    private fun synchsafeBytes(value: Int): ByteArray = byteArrayOf(
-        ((value shr 21) and 0x7F).toByte(),
-        ((value shr 14) and 0x7F).toByte(),
-        ((value shr 7) and 0x7F).toByte(),
-        (value and 0x7F).toByte()
-    )
+    /**
+     * Re-read the file in chunks and compare it byte-for-byte with
+     * [expected], so a short or corrupted write is caught while the
+     * original bytes are still in memory for restore.
+     */
+    private fun verifyChannel(channel: FileChannel, expected: ByteArray) {
+        if (channel.size() != expected.size.toLong()) {
+            throw IOException(
+                "The written file has the wrong size; " +
+                    "the original will be restored"
+            )
+        }
+        val chunk = ByteArray(64 * 1024)
+        var offset = 0
+        while (offset < expected.size) {
+            val wanted = minOf(chunk.size, expected.size - offset)
+            val buffer = ByteBuffer.wrap(chunk, 0, wanted)
+            var got = 0
+            while (got < wanted) {
+                val count = channel.read(buffer, (offset + got).toLong())
+                if (count <= 0) {
+                    throw IOException(
+                        "The written file could not be read back; " +
+                            "the original will be restored"
+                    )
+                }
+                got += count
+            }
+            for (i in 0 until wanted) {
+                if (chunk[i] != expected[offset + i]) {
+                    throw IOException(
+                        "The written file did not match the new tags; " +
+                            "the original will be restored"
+                    )
+                }
+            }
+            offset += wanted
+        }
+    }
 }

@@ -49,10 +49,16 @@ class MusicRepository(private val context: Context) {
         val sortOrder = "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
 
         val songs = mutableListOf<Song>()
-        context.contentResolver.query(collection, projection.toTypedArray(), selection, null, sortOrder)
-            ?.use { cursor ->
+        // A null cursor is a provider failure, not an empty
+        // library: throw so the caller keeps the previous
+        // library and shows a retryable error (P3, 2.0.30).
+        val cursor = context.contentResolver.query(
+            collection, projection.toTypedArray(), selection, null, sortOrder
+        ) ?: throw IllegalStateException("MediaStore returned no result")
+        cursor.use { cursor ->
                 fun idx(name: String) = cursor.getColumnIndex(name)
                 val idCol = idx(MediaStore.Audio.Media._ID)
+                require(idCol >= 0) { "MediaStore result has no song id" }
                 val titleCol = idx(MediaStore.Audio.Media.TITLE)
                 val artistCol = idx(MediaStore.Audio.Media.ARTIST)
                 val albumCol = idx(MediaStore.Audio.Media.ALBUM)
@@ -82,9 +88,9 @@ class MusicRepository(private val context: Context) {
                     val folder = folderName(relative, path)
                     songs += Song(
                         id = id,
-                        title = clean(cursor.getString(titleCol), "Unknown title"),
-                        artist = clean(cursor.getString(artistCol), "Unknown artist"),
-                        album = clean(cursor.getString(albumCol), "Unknown album"),
+                        title = clean(if (titleCol >= 0) cursor.getString(titleCol) else null, "Unknown title"),
+                        artist = clean(if (artistCol >= 0) cursor.getString(artistCol) else null, "Unknown artist"),
+                        album = clean(if (albumCol >= 0) cursor.getString(albumCol) else null, "Unknown album"),
                         albumId = if (albumIdCol >= 0) cursor.getLong(albumIdCol) else -1L,
                         durationMs = duration,
                         uri = ContentUris.withAppendedId(collection, id),

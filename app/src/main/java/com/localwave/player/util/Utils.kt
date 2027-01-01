@@ -376,6 +376,22 @@ fun shouldMinimisePull(pullPx: Float, velocityYPxPerSec: Float, thresholdPx: Flo
     pullPx >= thresholdPx ||
         (pullPx >= thresholdPx * 0.3f && velocityYPxPerSec >= 700f)
 
+/**
+ * Whether releasing a pulled-down queue sheet should close it to
+ * the player underneath, using the same rule as the player /
+ * mini-player pull ([shouldMinimisePull], threshold 72dp at the
+ * call sites). A sheet that was never pulled (offset 0) never
+ * closes, so a pure scroll fling that merely arrives at the top
+ * of the queue list cannot dismiss the sheet.
+ */
+fun queueSheetShouldClose(
+    offsetPx: Float,
+    velocityYPxPerSec: Float,
+    thresholdPx: Float
+): Boolean =
+    offsetPx > 0f &&
+        shouldMinimisePull(offsetPx, velocityYPxPerSec, thresholdPx)
+
 /** Which axis a drag on the artwork has locked onto. */
 enum class GestureAxis { NONE, HORIZONTAL, VERTICAL }
 
@@ -1961,3 +1977,148 @@ fun jsonEscape(text: String): String = buildString {
 fun isMusicBackup(text: String): Boolean =
     text.contains("\"app\"") && text.contains("com.localwave.player") &&
         text.contains("\"backupVersion\"")
+
+// ---------------------------------------------------------------------------
+// 2.0.30 audit logic (P3/P4/P8). Pure functions, unit-tested on the JVM.
+// ---------------------------------------------------------------------------
+
+/** Plain message for a failed library scan (P3). */
+fun libraryScanErrorMessage(isSecurityError: Boolean, detail: String?): String =
+    if (isSecurityError) {
+        "Music could not read your library. Check the music " +
+            "permission in Settings, then tap Retry."
+    } else {
+        "Music could not scan your library" +
+            (detail?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: "") +
+            ". Your previous library is still shown. Tap Retry to try again."
+    }
+
+/** External-file ids are negative; library ids are positive (P6/P8). */
+fun isLibrarySongId(songId: Long): Boolean = songId > 0L
+
+data class EditedSongOverride(
+    val title: String,
+    val artist: String,
+    val album: String,
+    val dateModifiedSec: Long
+)
+
+/**
+ * Keep a tag-edit override only while MediaStore is still stale.
+ * Once the scanned song shows the edited values, or a newer
+ * external change appears, the override is evicted so it cannot
+ * mask later edits forever.
+ */
+fun editedOverrideStillNeeded(
+    edited: EditedSongOverride,
+    scanned: EditedSongOverride
+): Boolean =
+    scanned.dateModifiedSec <= edited.dateModifiedSec &&
+        (scanned.title != edited.title ||
+            scanned.artist != edited.artist ||
+            scanned.album != edited.album)
+
+enum class BackupSettingKind { STRING, BOOLEAN, INT, STRING_SET }
+
+data class BackupSettingSpec(
+    val kind: BackupSettingKind,
+    val allowedStrings: Set<String>? = null,
+    val allowedInts: Set<Int>? = null,
+    val maxLength: Int = 2_000
+)
+
+/**
+ * The only settings a backup may restore, with exact types and
+ * allowed values (P8). Anything else in a backup file — unknown
+ * keys, wrong types, out-of-range values — is skipped, never
+ * written to SharedPreferences, so a crafted backup cannot
+ * type-poison a setting and crash every launch.
+ */
+val BACKUP_SETTING_SPECS: Map<String, BackupSettingSpec> = mapOf(
+    "sort" to BackupSettingSpec(
+        BackupSettingKind.STRING,
+        allowedStrings = setOf(
+            "TITLE", "ARTIST", "ALBUM", "DATE_ADDED", "DURATION", "YEAR"
+        )
+    ),
+    "theme" to BackupSettingSpec(
+        BackupSettingKind.STRING,
+        allowedStrings = setOf("SYSTEM", "LIGHT", "DARK")
+    ),
+    "accent" to BackupSettingSpec(
+        BackupSettingKind.STRING,
+        allowedStrings = setOf(
+            "DYNAMIC", "PURPLE", "TEAL", "SUNSET", "ROSE", "OCEAN",
+            "FOREST", "MONO", "WHITE"
+        )
+    ),
+    "art_shape" to BackupSettingSpec(
+        BackupSettingKind.STRING,
+        allowedStrings = setOf("SQUARE", "ROUND", "ORIGINAL", "FULL_SCREEN")
+    ),
+    "playlist_entry_order" to BackupSettingSpec(
+        BackupSettingKind.STRING, maxLength = 20_000
+    ),
+    "pinned_playlists" to BackupSettingSpec(BackupSettingKind.STRING_SET),
+    "hide_short" to BackupSettingSpec(BackupSettingKind.BOOLEAN),
+    "resume_position" to BackupSettingSpec(BackupSettingKind.BOOLEAN),
+    "next_resume" to BackupSettingSpec(BackupSettingKind.BOOLEAN),
+    "swipe_artwork" to BackupSettingSpec(BackupSettingKind.BOOLEAN),
+    "show_volume_slider" to BackupSettingSpec(BackupSettingKind.BOOLEAN),
+    "player_slide_gestures" to BackupSettingSpec(BackupSettingKind.BOOLEAN),
+    "smart_continue" to BackupSettingSpec(BackupSettingKind.BOOLEAN),
+    "gapless" to BackupSettingSpec(BackupSettingKind.BOOLEAN),
+    "normalization" to BackupSettingSpec(BackupSettingKind.BOOLEAN),
+    "auto_resume_headphones" to BackupSettingSpec(BackupSettingKind.BOOLEAN),
+    "auto_pause_disconnect" to BackupSettingSpec(BackupSettingKind.BOOLEAN),
+    "double_tap_seek_sec" to BackupSettingSpec(
+        BackupSettingKind.INT, allowedInts = setOf(0, 5, 10, 15, 30)
+    ),
+    "crossfade_sec" to BackupSettingSpec(
+        BackupSettingKind.INT, allowedInts = setOf(0, 2, 4, 6)
+    )
+)
+
+/**
+ * Validate one backup setting value. Returns the normalized
+ * value to store (String / Boolean / Int / Set<String>), or
+ * null to skip this setting.
+ */
+fun validatedBackupSetting(key: String, value: Any?): Any? {
+    val spec = BACKUP_SETTING_SPECS[key] ?: return null
+    return when (spec.kind) {
+        BackupSettingKind.STRING -> {
+            val text = value as? String ?: return null
+            if (text.length > spec.maxLength) return null
+            if (spec.allowedStrings != null &&
+                text !in spec.allowedStrings
+            ) return null
+            text
+        }
+        BackupSettingKind.BOOLEAN -> value as? Boolean
+        BackupSettingKind.INT -> {
+            val number = when (value) {
+                is Int -> value
+                is Long -> value.takeIf {
+                    it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()
+                }?.toInt() ?: return null
+                else -> return null
+            }
+            if (spec.allowedInts != null &&
+                number !in spec.allowedInts
+            ) return null
+            number
+        }
+        BackupSettingKind.STRING_SET -> {
+            val items = value as? List<*> ?: return null
+            if (items.size > 1_000) return null
+            val out = LinkedHashSet<String>()
+            for (item in items) {
+                val text = item as? String ?: return null
+                if (text.length > 200) return null
+                out += text
+            }
+            out
+        }
+    }
+}

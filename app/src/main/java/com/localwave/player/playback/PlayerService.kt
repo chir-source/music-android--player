@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.content.res.Configuration
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -56,8 +57,10 @@ class PlayerService : MediaSessionService() {
         // in PlayerController.setGapless.
         val startPrefs = getSharedPreferences("localwave_settings", MODE_PRIVATE)
         player.setSkipSilenceEnabled(
-            startPrefs.getBoolean("gapless", true) &&
-                startPrefs.getInt("crossfade_sec", 0) == 0
+            runCatching { startPrefs.getBoolean("gapless", true) }
+                .getOrDefault(true) &&
+                runCatching { startPrefs.getInt("crossfade_sec", 0) }
+                    .getOrDefault(0) == 0
         )
         registerAudioDeviceCallback()
 
@@ -120,7 +123,8 @@ class PlayerService : MediaSessionService() {
                 val prefs = getSharedPreferences(
                     "localwave_settings", MODE_PRIVATE
                 )
-                if (!prefs.getBoolean("next_resume", true)) return
+                if (!runCatching { prefs.getBoolean("next_resume", true) }
+                    .getOrDefault(true)) return
                 val songId = mediaItem?.mediaId?.toLongOrNull() ?: return
                 val saved = com.localwave.player.data.AppDatabase
                     .get(this@PlayerService).musicDao()
@@ -164,8 +168,12 @@ class PlayerService : MediaSessionService() {
         artwork: com.localwave.player.data.ArtworkSource?
     ) {
         val prefs = getSharedPreferences("localwave_settings", MODE_PRIVATE)
-        val accentName = prefs.getString("accent", "DYNAMIC") ?: "DYNAMIC"
-        val themeName = prefs.getString("theme", "SYSTEM") ?: "SYSTEM"
+        val accentName = runCatching {
+            prefs.getString("accent", "DYNAMIC")
+        }.getOrNull() ?: "DYNAMIC"
+        val themeName = runCatching {
+            prefs.getString("theme", "SYSTEM")
+        }.getOrNull() ?: "SYSTEM"
         val dark = when (themeName) {
             "DARK" -> true
             "LIGHT" -> false
@@ -231,7 +239,9 @@ class PlayerService : MediaSessionService() {
                 val prefs = getSharedPreferences(
                     "localwave_settings", MODE_PRIVATE
                 )
-                if (!prefs.getBoolean("auto_resume_headphones", false)) return
+                if (!runCatching {
+                        prefs.getBoolean("auto_resume_headphones", false)
+                    }.getOrDefault(false)) return
                 if (added.none { relevant(it) }) return
                 if (player.mediaItemCount > 0 && !player.playWhenReady &&
                     player.playbackState != Player.STATE_ENDED) {
@@ -242,7 +252,9 @@ class PlayerService : MediaSessionService() {
                 val prefs = getSharedPreferences(
                     "localwave_settings", MODE_PRIVATE
                 )
-                if (!prefs.getBoolean("auto_pause_disconnect", false)) return
+                if (!runCatching {
+                        prefs.getBoolean("auto_pause_disconnect", false)
+                    }.getOrDefault(false)) return
                 if (removed.none { relevant(it) }) return
                 if (player.playWhenReady) player.pause()
             }
@@ -298,8 +310,10 @@ class PlayerService : MediaSessionService() {
         // Bluetooth/headset buttons, Android Auto) may connect. Without
         // this, any installed app could connect to the exported session,
         // see what is playing, control playback, or queue its own media
-        // to play with this app's permissions.
-        val allowed = controllerInfo.packageName == packageName ||
+        // to play with this app's permissions. Package name alone is
+        // not proof of identity, so our own app must also match our uid.
+        val allowed = (controllerInfo.packageName == packageName &&
+            controllerInfo.uid == Process.myUid()) ||
             controllerInfo.isTrusted
         return if (allowed) mediaSession else null
     }

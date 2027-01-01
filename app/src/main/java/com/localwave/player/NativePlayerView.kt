@@ -84,6 +84,7 @@ import com.localwave.player.util.nativeQueueGestureOutcome
 import com.localwave.player.util.nativeQueueCommitOrder
 import com.localwave.player.util.nativeQueueSectionSwap
 import com.localwave.player.util.pagerSlotIndex
+import com.localwave.player.util.queueSheetShouldClose
 import com.localwave.player.util.vividArtStop
 import com.localwave.player.util.dynamicAccentArgb
 import kotlinx.coroutines.CoroutineScope
@@ -210,6 +211,22 @@ class NativePlayerView(
 
     private fun dp(v: Int): Int =
         (v * resources.displayMetrics.density).toInt()
+
+    /**
+     * Feed a velocity tracker with raw screen coordinates. The
+     * queue sheet follows the finger while it is pulled, so
+     * coordinates local to the sheet barely move and would report
+     * near-zero velocity however fast the release fling was.
+     */
+    private fun addRawMovement(
+        tracker: VelocityTracker,
+        event: MotionEvent
+    ) {
+        val copy = MotionEvent.obtain(event)
+        copy.setLocation(event.rawX, event.rawY)
+        tracker.addMovement(copy)
+        copy.recycle()
+    }
 
     /**
      * Neighbour shown / reached by artwork swipe on this route.
@@ -1875,34 +1892,97 @@ class NativePlayerView(
             })
         }
         queueOverlay = body
+        // One sheet drag + settle shared by the header drag and
+        // by continue-scrolling the list at its top (phase 4 in
+        // QueueListView). Release rule unified with the player /
+        // mini-player pull: close past 72dp, or on a fast
+        // downward fling after a shorter pull; a cancelled drag
+        // always snaps back and never closes.
+        fun dragQueueSheetBy(deltaY: Float): Float {
+            body.animate().cancel()
+            val before = body.translationY
+            body.translationY = (before + deltaY).coerceIn(
+                0f, height.toFloat().coerceAtLeast(0f)
+            )
+            return body.translationY - before
+        }
+        fun settleQueueSheet(velocityY: Float, cancelled: Boolean) {
+            if (!cancelled && queueSheetShouldClose(
+                    body.translationY, velocityY, dp(72).toFloat()
+                )
+            ) {
+                body.animate().translationY(height.toFloat())
+                    .setDuration(280)
+                    .withEndAction { closeQueue() }
+                    .start()
+            } else {
+                body.animate().translationY(0f)
+                    .setDuration(240).start()
+            }
+        }
+        list.onSheetDrag = { deltaY -> dragQueueSheetBy(deltaY) }
+        list.onSheetRelease = { velocityY, cancelled ->
+            settleQueueSheet(velocityY, cancelled)
+        }
         // Drag upper part (header) down: sheet follows finger,
-        // release past 22% smoothly transitions to the player
-        // underneath, otherwise snaps back.
+        // release settles through the shared rule above.
         var queueSheetDownY = 0f
-        var queueSheetStartY = 0f
+        var queueSheetLastY = 0f
+        var queueSheetDragged = false
+        var queueSheetMoved = false
+        var queueSheetTracker: VelocityTracker? = null
+        val queueSheetSlop = ViewConfiguration.get(context)
+            .scaledTouchSlop.toFloat()
         header.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     queueSheetDownY = event.rawY
-                    queueSheetStartY = body.translationY
+                    queueSheetLastY = event.rawY
+                    queueSheetDragged = false
+                    queueSheetMoved = false
+                    queueSheetTracker?.recycle()
+                    queueSheetTracker = VelocityTracker.obtain()
+                        .also { addRawMovement(it, event) }
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    body.translationY = (queueSheetStartY +
-                        event.rawY - queueSheetDownY)
-                        .coerceIn(0f, height.toFloat())
+                    queueSheetTracker?.let {
+                        addRawMovement(it, event)
+                    }
+                    val deltaY = event.rawY - queueSheetLastY
+                    queueSheetLastY = event.rawY
+                    if (abs(event.rawY - queueSheetDownY) >
+                        queueSheetSlop
+                    ) queueSheetDragged = true
+                    if (deltaY != 0f) queueSheetMoved = true
+                    dragQueueSheetBy(deltaY)
                     true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (body.translationY > height * 0.22f) {
-                        body.animate().translationY(height.toFloat())
-                            .setDuration(280)
-                            .withEndAction { closeQueue() }
-                            .start()
-                    } else {
-                        body.animate().translationY(0f)
-                            .setDuration(240).start()
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_CANCEL -> {
+                    val cancelled = event.actionMasked ==
+                        MotionEvent.ACTION_CANCEL
+                    val tracker = queueSheetTracker
+                    queueSheetTracker = null
+                    when {
+                        queueSheetDragged -> {
+                            var velocityY = 0f
+                            if (tracker != null) {
+                                addRawMovement(tracker, event)
+                                tracker.computeCurrentVelocity(1000)
+                                velocityY = tracker.yVelocity
+                            }
+                            settleQueueSheet(velocityY, cancelled)
+                        }
+                        // A tap / jitter that disturbed the
+                        // sheet (e.g. during its entry slide)
+                        // must not close it: snap back. A tap
+                        // that never moved it leaves any running
+                        // animation alone.
+                        queueSheetMoved ->
+                            settleQueueSheet(0f, cancelled = true)
                     }
+                    tracker?.recycle()
                     true
                 }
                 else -> false
@@ -1934,6 +2014,16 @@ class NativePlayerView(
      * long-press timeout on a draggable row = drag reorder.
      * The overflow button keeps its own taps because it consumes
      * its touch before this view's onTouchEvent runs.
+     *
+     * Continue-scrolling at the top pulls the queue sheet closed
+     * (phase 4): downward finger travel once the list is at its
+     * top — including reaching the top mid-gesture — drags the
+     * sheet with the finger via [onSheetDrag], pushing back up
+     * returns it and any leftover resumes list scrolling, and
+     * release settles via [onSheetRelease] (the same settle as
+     * the header drag). Finger drags only: a pure fling that
+     * merely arrives at the top never enters phase 4, and phase 4
+     * is never entered from the reorder phase (3).
      */
     private inner class QueueListView(context: Context) :
         ListView(context) {
@@ -1942,14 +2032,28 @@ class NativePlayerView(
         var onDragStart: ((Int) -> Boolean)? = null
         var onDragMove: ((Float) -> Unit)? = null
         var onDragEnd: ((Boolean) -> Unit)? = null
+        // Sheet pull delta; returns the amount actually consumed
+        // (clamped at closed / fully open), so push-back leftover
+        // can resume scrolling the list.
+        var onSheetDrag: ((Float) -> Float)? = null
+        // Release velocity (px/s, raw coordinates) + cancelled.
+        var onSheetRelease: ((Float, Boolean) -> Unit)? = null
 
-        // Touch phases: 0 idle, 1 pressed, 2 scrolling, 3 dragging.
+        // Touch phases: 0 idle, 1 pressed, 2 scrolling,
+        // 3 drag-reorder, 4 sheet-drag at the top.
         private var phase = 0
         private var activePointerId = MotionEvent.INVALID_POINTER_ID
         private var downX = 0f
         private var downY = 0f
+        private var downRawY = 0f
+        private var lastRawY = 0f
         private var downTime = 0L
         private var downPosition = -1
+        private var sheetTracker: VelocityTracker? = null
+        // Phase 4 pushed back past closed and handed the gesture
+        // back to ListView scrolling; its UP must go to ListView
+        // (fling), never to the tap outcome.
+        private var resumedScroll = false
         private val slop =
             ViewConfiguration.get(context).scaledTouchSlop.toFloat()
         private val longPressMs = 350L
@@ -1985,19 +2089,84 @@ class NativePlayerView(
             phase = 0
             activePointerId = MotionEvent.INVALID_POINTER_ID
             downPosition = -1
+            resumedScroll = false
+            sheetTracker?.recycle()
+            sheetTracker = null
             parent?.requestDisallowInterceptTouchEvent(false)
+        }
+
+        private fun isAtTop(): Boolean {
+            if (firstVisiblePosition != 0) return false
+            val first = getChildAt(0) ?: return true
+            return first.top >= paddingTop
+        }
+
+        /** Pixels the list can still scroll up to its top. */
+        private fun topScrollRemainingPx(): Float {
+            val first = getChildAt(0) ?: return 0f
+            return (paddingTop - first.top)
+                .coerceAtLeast(0).toFloat()
+        }
+
+        private fun enterSheetDrag(initialDeltaY: Float) {
+            removeCallbacks(longPressRunnable)
+            phase = 4
+            resumedScroll = false
+            parent?.requestDisallowInterceptTouchEvent(true)
+            // Reset ListView's internal touch mode so it does
+            // not also scroll/fling from this gesture.
+            cancelSuperTouch()
+            if (initialDeltaY != 0f) {
+                onSheetDrag?.invoke(initialDeltaY)
+            }
+        }
+
+        /**
+         * Pushed back past closed: give the gesture back to
+         * ListView scrolling with a synthetic DOWN at the
+         * finger, so continuing upward scrolls the list in the
+         * same gesture (after ListView's own touch slop).
+         */
+        private fun resumeListScroll(
+            event: MotionEvent,
+            x: Float,
+            y: Float
+        ) {
+            phase = 2
+            resumedScroll = true
+            val down = MotionEvent.obtain(
+                event.eventTime, event.eventTime,
+                MotionEvent.ACTION_DOWN, x, y, 0
+            )
+            super.onTouchEvent(down)
+            down.recycle()
+        }
+
+        private fun sheetReleaseVelocityY(
+            event: MotionEvent
+        ): Float {
+            val tracker = sheetTracker ?: return 0f
+            addRawMovement(tracker, event)
+            tracker.computeCurrentVelocity(1000)
+            return tracker.yVelocity
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    if (phase == 3) return true
+                    if (phase == 3 || phase == 4) return true
                     activePointerId = event.getPointerId(0)
                     downX = event.x; downY = event.y
+                    downRawY = event.rawY
+                    lastRawY = event.rawY
                     downTime = event.eventTime
                     downPosition = pointToPosition(
                         event.x.toInt(), event.y.toInt()
                     )
+                    resumedScroll = false
+                    sheetTracker?.recycle()
+                    sheetTracker = VelocityTracker.obtain()
+                        .also { addRawMovement(it, event) }
                     phase = 1
                     super.onTouchEvent(event)
                     postDelayed(longPressRunnable, longPressMs)
@@ -2005,24 +2174,79 @@ class NativePlayerView(
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val idx = event.findPointerIndex(activePointerId)
-                    if (idx < 0) return phase == 3
+                    if (idx < 0) return phase == 3 || phase == 4
                     val x = event.getX(idx); val y = event.getY(idx)
+                    // Raw delta: once the sheet follows the
+                    // finger, local Y barely moves.
+                    val rawDeltaY = event.rawY - lastRawY
+                    lastRawY = event.rawY
+                    sheetTracker?.let { addRawMovement(it, event) }
                     when (phase) {
                         3 -> {
+                            // Drag-reorder owns the gesture; the
+                            // sheet is never pulled from here.
                             onDragMove?.invoke(y)
                             return true
                         }
+                        4 -> {
+                            val consumed = onSheetDrag
+                                ?.invoke(rawDeltaY) ?: 0f
+                            if (rawDeltaY - consumed < 0f) {
+                                // Pushed back past closed.
+                                resumeListScroll(event, x, y)
+                            }
+                            return true
+                        }
                         1 -> {
-                            if (abs(x - downX) > slop ||
-                                abs(y - downY) > slop
+                            val totalDx = x - downX
+                            val totalDy = event.rawY - downRawY
+                            if (abs(totalDx) > slop ||
+                                abs(totalDy) > slop
                             ) {
-                                removeCallbacks(longPressRunnable)
+                                removeCallbacks(
+                                    longPressRunnable
+                                )
+                                if (!queueDragging &&
+                                    totalDy > slop &&
+                                    totalDy >= abs(totalDx) &&
+                                    isAtTop()
+                                ) {
+                                    // Downward at the top:
+                                    // pull the sheet instead
+                                    // of overscrolling. The
+                                    // slop itself is not
+                                    // applied, so no jump.
+                                    enterSheetDrag(totalDy - slop)
+                                    return true
+                                }
                                 phase = 2
                             }
                             return super.onTouchEvent(event)
                         }
-                        2 ->
+                        2 -> {
+                            if (!queueDragging &&
+                                rawDeltaY > 0f &&
+                                firstVisiblePosition == 0
+                            ) {
+                                val remaining =
+                                    topScrollRemainingPx()
+                                if (rawDeltaY > remaining) {
+                                    // Reaching the top
+                                    // mid-gesture: ListView
+                                    // consumes the rest of
+                                    // its scroll, the sheet
+                                    // takes the overshoot, so
+                                    // one continuous scroll
+                                    // becomes a sheet pull.
+                                    super.onTouchEvent(event)
+                                    enterSheetDrag(
+                                        rawDeltaY - remaining
+                                    )
+                                    return true
+                                }
+                            }
                             return super.onTouchEvent(event)
+                        }
                         else -> return super.onTouchEvent(event)
                     }
                 }
@@ -2031,6 +2255,19 @@ class NativePlayerView(
                     val x = if (idx >= 0) event.getX(idx) else downX
                     val y = if (idx >= 0) event.getY(idx) else downY
                     val wasPhase = phase
+                    if (wasPhase == 4) {
+                        val velocityY =
+                            sheetReleaseVelocityY(event)
+                        reset()
+                        onSheetRelease?.invoke(velocityY, false)
+                        return true
+                    }
+                    if (resumedScroll) {
+                        // Pushed back to closed, then scrolled:
+                        // ListView gets the UP and its fling.
+                        reset()
+                        return super.onTouchEvent(event)
+                    }
                     val outcome = nativeQueueGestureOutcome(
                         downPosition = downPosition,
                         upPosition = pointToPosition(
@@ -2068,8 +2305,14 @@ class NativePlayerView(
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     val wasDragging = phase == 3
+                    val wasSheetDrag = phase == 4
                     reset()
                     if (wasDragging) onDragEnd?.invoke(false)
+                    if (wasSheetDrag) {
+                        // Cancelled: snap back, never close.
+                        onSheetRelease?.invoke(0f, true)
+                        return true
+                    }
                     return super.onTouchEvent(event)
                 }
                 MotionEvent.ACTION_POINTER_UP -> {
@@ -2077,14 +2320,21 @@ class NativePlayerView(
                         activePointerId
                     ) {
                         val wasDragging = phase == 3
+                        val wasSheetDrag = phase == 4
+                        val velocityY = if (wasSheetDrag) {
+                            sheetReleaseVelocityY(event)
+                        } else 0f
                         reset()
                         if (wasDragging) onDragEnd?.invoke(true)
+                        if (wasSheetDrag) {
+                            onSheetRelease?.invoke(velocityY, false)
+                        }
                         cancelSuperTouch()
                         return true
                     }
-                    return phase == 3
+                    return phase == 3 || phase == 4
                 }
-                else -> return phase == 3 ||
+                else -> return phase == 3 || phase == 4 ||
                     super.onTouchEvent(event)
             }
         }
@@ -2092,6 +2342,9 @@ class NativePlayerView(
         override fun onDetachedFromWindow() {
             removeCallbacks(longPressRunnable)
             if (phase == 3) onDragEnd?.invoke(false)
+            if (phase == 4) onSheetRelease?.invoke(0f, true)
+            sheetTracker?.recycle()
+            sheetTracker = null
             phase = 0
             super.onDetachedFromWindow()
         }

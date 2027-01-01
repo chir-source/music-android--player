@@ -4,7 +4,12 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import com.localwave.player.util.BulkPlaylistAdd
@@ -128,26 +133,66 @@ class MusicDao(context: Context) {
     private val playStatsFlow = MutableStateFlow<List<PlayStatEntity>>(emptyList())
     private val positionsFlow = MutableStateFlow<List<PlaybackPositionEntity>>(emptyList())
 
+    // All database work runs on IO (P4, 2.0.30): construction
+    // happens on the main thread (ViewModel), so the first open,
+    // backfill and full refresh are deferred to a background
+    // scope instead of blocking the first frame. Flows start
+    // empty and fill in when the initial load lands; writes are
+    // synchronized with refreshes, so an early write cannot be
+    // overwritten by the initial load.
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     init {
-        // Defensive backfill (1.9.2): any played row must count at
-        // least once, whatever build wrote it.
-        runCatching {
-            db.execSQL(
-                "UPDATE play_stats SET playCount = 1 " +
-                    "WHERE playCount <= 0 AND lastPlayedAt > 0"
-            )
+        ioScope.launch {
+            runCatching {
+                synchronized(this@MusicDao) {
+                    // Defensive backfill (1.9.2): any played row
+                    // must count at least once, whatever build
+                    // wrote it.
+                    runCatching {
+                        db.execSQL(
+                            "UPDATE play_stats SET playCount = 1 " +
+                                "WHERE playCount <= 0 AND lastPlayedAt > 0"
+                        )
+                    }
+                }
+                refreshAll()
+            }
         }
-        refreshAll()
+    }
+
+    /** Run a database operation off the caller's thread. */
+    private suspend fun <T> io(block: () -> T): T =
+        withContext(Dispatchers.IO) { block() }
+
+    private fun refreshPlaylists() {
+        synchronized(this) { playlistsFlow.value = queryPlaylists() }
+    }
+
+    private fun refreshPlaylistSongs() {
+        synchronized(this) {
+            playlistSongsFlow.value = queryPlaylistSongs()
+        }
+    }
+
+    private fun refreshFavorites() {
+        synchronized(this) { favoritesFlow.value = queryFavorites() }
+    }
+
+    private fun refreshPlayStats() {
+        synchronized(this) { playStatsFlow.value = queryPlayStats() }
+    }
+
+    private fun refreshPositions() {
+        synchronized(this) { positionsFlow.value = queryPositions() }
     }
 
     private fun refreshAll() {
-        synchronized(this) {
-            playlistsFlow.value = queryPlaylists()
-            playlistSongsFlow.value = queryPlaylistSongs()
-            favoritesFlow.value = queryFavorites()
-            playStatsFlow.value = queryPlayStats()
-            positionsFlow.value = queryPositions()
-        }
+        refreshPlaylists()
+        refreshPlaylistSongs()
+        refreshFavorites()
+        refreshPlayStats()
+        refreshPositions()
     }
 
     private fun queryPlaylists(): List<PlaylistEntity> {
@@ -218,7 +263,9 @@ class MusicDao(context: Context) {
      * partial (see resumablePosition) clear any saved position instead, so
      * finished songs start from the beginning next time.
      */
-    suspend fun savePlaybackPosition(songId: Long, positionMs: Long, durationMs: Long) {
+    suspend fun savePlaybackPosition(songId: Long, positionMs: Long, durationMs: Long) = io {
+        // External files (negative ids) never write positions.
+        if (songId > 0) {
         val resumable = com.localwave.player.util.resumablePosition(positionMs, durationMs)
         synchronized(this) {
             if (resumable == null) {
@@ -246,54 +293,55 @@ class MusicDao(context: Context) {
                 }
             }
         }
-        refreshAll()
+        refreshPositions()
+        }
     }
 
     // ---- Playlists ---------------------------------------------------------
 
     fun observePlaylists(): Flow<List<PlaylistEntity>> = playlistsFlow
 
-    suspend fun insertPlaylist(playlist: PlaylistEntity): Long {
+    suspend fun insertPlaylist(playlist: PlaylistEntity): Long = io {
         val id = synchronized(this) {
             db.insert("playlists", null, ContentValues().apply {
                 put("name", playlist.name)
                 put("createdAt", playlist.createdAt)
             })
         }
-        refreshAll()
-        return id
+        refreshPlaylists()
+        id
     }
 
-    suspend fun renamePlaylist(id: Long, name: String) {
+    suspend fun renamePlaylist(id: Long, name: String) = io {
         synchronized(this) {
             db.update("playlists", ContentValues().apply { put("name", name) },
                 "id = ?", arrayOf(id.toString()))
         }
-        refreshAll()
+        refreshPlaylists()
     }
 
-    suspend fun deletePlaylist(id: Long) {
+    suspend fun deletePlaylist(id: Long) = io {
         synchronized(this) {
             db.delete("playlists", "id = ?", arrayOf(id.toString()))
         }
-        refreshAll()
+        refreshPlaylists()
     }
 
-    suspend fun deletePlaylistSongs(id: Long) {
+    suspend fun deletePlaylistSongs(id: Long) = io {
         synchronized(this) {
             db.delete("playlist_songs", "playlistId = ?", arrayOf(id.toString()))
         }
-        refreshAll()
+        refreshPlaylistSongs()
     }
 
     fun observePlaylistSongs(): Flow<List<PlaylistSongEntity>> = playlistSongsFlow
 
-    suspend fun maxPosition(playlistId: Long): Int = synchronized(this) {
+    suspend fun maxPosition(playlistId: Long): Int = io { synchronized(this) {
         db.rawQuery(
             "SELECT COALESCE(MAX(position), -1) FROM playlist_songs WHERE playlistId = ?",
             arrayOf(playlistId.toString())
         ).use { c -> if (c.moveToFirst()) c.getInt(0) else -1 }
-    }
+    } }
 
     private fun insertPlaylistSongRow(playlistId: Long, songId: Long, position: Int) {
         db.insert("playlist_songs", null, ContentValues().apply {
@@ -303,11 +351,11 @@ class MusicDao(context: Context) {
         })
     }
 
-    suspend fun insertPlaylistSong(entry: PlaylistSongEntity) {
+    suspend fun insertPlaylistSong(entry: PlaylistSongEntity) = io {
         synchronized(this) {
             insertPlaylistSongRow(entry.playlistId, entry.songId, entry.position)
         }
-        refreshAll()
+        refreshPlaylistSongs()
     }
 
     /**
@@ -315,7 +363,7 @@ class MusicDao(context: Context) {
      * single refresh (.m3u import). Order and duplicates in [songIds]
      * are preserved. Returns the new playlist id.
      */
-    suspend fun insertPlaylistWithSongs(name: String, songIds: List<Long>): Long {
+    suspend fun insertPlaylistWithSongs(name: String, songIds: List<Long>): Long = io {
         val id = synchronized(this) {
             db.beginTransaction()
             try {
@@ -332,8 +380,9 @@ class MusicDao(context: Context) {
                 db.endTransaction()
             }
         }
-        refreshAll()
-        return id
+        refreshPlaylists()
+        refreshPlaylistSongs()
+        id
     }
 
     /**
@@ -346,7 +395,7 @@ class MusicDao(context: Context) {
     suspend fun addSongsToPlaylist(
         playlistId: Long,
         songIds: List<Long>
-    ): BulkPlaylistAdd {
+    ): BulkPlaylistAdd = io {
         val plan = synchronized(this) {
             val existing = mutableListOf<Long>()
             var nextPosition = 0
@@ -376,12 +425,12 @@ class MusicDao(context: Context) {
             }
             planned
         }
-        if (plan.songIdsToAdd.isNotEmpty()) refreshAll()
-        return plan
+        if (plan.songIdsToAdd.isNotEmpty()) refreshPlaylistSongs()
+        plan
     }
 
     /** Replace a playlist's entries with [songIds] in order (reorder). */
-    suspend fun replacePlaylistSongs(playlistId: Long, songIds: List<Long>) {
+    suspend fun replacePlaylistSongs(playlistId: Long, songIds: List<Long>) = io {
         synchronized(this) {
             db.beginTransaction()
             try {
@@ -397,11 +446,11 @@ class MusicDao(context: Context) {
                 db.endTransaction()
             }
         }
-        refreshAll()
+        refreshPlaylistSongs()
     }
 
     /** Remove ONE occurrence of a song (the earliest in the playlist). */
-    suspend fun removePlaylistSong(playlistId: Long, songId: Long) {
+    suspend fun removePlaylistSong(playlistId: Long, songId: Long) = io {
         synchronized(this) {
             db.execSQL(
                 "DELETE FROM playlist_songs WHERE id = (" +
@@ -411,15 +460,15 @@ class MusicDao(context: Context) {
                 arrayOf(playlistId.toString(), songId.toString())
             )
         }
-        refreshAll()
+        refreshPlaylistSongs()
     }
 
     /** Remove one exact playlist entry by row id. */
-    suspend fun removePlaylistSongById(entryId: Long) {
+    suspend fun removePlaylistSongById(entryId: Long) = io {
         synchronized(this) {
             db.delete("playlist_songs", "id = ?", arrayOf(entryId.toString()))
         }
-        refreshAll()
+        refreshPlaylistSongs()
     }
 
     /**
@@ -428,7 +477,7 @@ class MusicDao(context: Context) {
      */
     suspend fun insertPlaylistSongAt(
         playlistId: Long, songId: Long, position: Int
-    ) {
+    ) = io {
         synchronized(this) {
             db.beginTransaction()
             try {
@@ -443,12 +492,12 @@ class MusicDao(context: Context) {
                 db.endTransaction()
             }
         }
-        refreshAll()
+        refreshPlaylistSongs()
     }
 
     /** Remove exact playlist entries by row id (batch select). */
-    suspend fun removePlaylistSongsByIds(entryIds: List<Long>) {
-        if (entryIds.isEmpty()) return
+    suspend fun removePlaylistSongsByIds(entryIds: List<Long>) = io {
+        if (entryIds.isNotEmpty()) {
         synchronized(this) {
             db.beginTransaction()
             try {
@@ -463,11 +512,12 @@ class MusicDao(context: Context) {
                 db.endTransaction()
             }
         }
-        refreshAll()
+        refreshPlaylistSongs()
+        }
     }
 
     /** Set positions by entry row id, one transaction + refresh. */
-    suspend fun updatePlaylistSongPositions(positions: List<Pair<Long, Int>>) {
+    suspend fun updatePlaylistSongPositions(positions: List<Pair<Long, Int>>) = io {
         synchronized(this) {
             db.beginTransaction()
             try {
@@ -483,11 +533,11 @@ class MusicDao(context: Context) {
                 db.endTransaction()
             }
         }
-        refreshAll()
+        refreshPlaylistSongs()
     }
 
     /** Drop every local reference to a song deleted from the device. */
-    suspend fun removeSongReferences(songId: Long) {
+    suspend fun removeSongReferences(songId: Long) = io {
         synchronized(this) {
             val args = arrayOf(songId.toString())
             db.delete("playlist_songs", "songId = ?", args)
@@ -505,29 +555,30 @@ class MusicDao(context: Context) {
     fun isFavorite(songId: Long): Boolean =
         favoritesFlow.value.any { it.songId == songId }
 
-    suspend fun addFavorite(favorite: FavoriteEntity) {
-        synchronized(this) {
+    suspend fun addFavorite(favorite: FavoriteEntity) = io {
+        if (favorite.songId > 0) synchronized(this) {
             db.insertWithOnConflict("favorites", null, ContentValues().apply {
                 put("songId", favorite.songId)
                 put("addedAt", favorite.addedAt)
             }, SQLiteDatabase.CONFLICT_IGNORE)
         }
-        refreshAll()
+        refreshFavorites()
     }
 
-    suspend fun removeFavorite(songId: Long) {
+    suspend fun removeFavorite(songId: Long) = io {
         synchronized(this) {
             db.delete("favorites", "songId = ?", arrayOf(songId.toString()))
         }
-        refreshAll()
+        refreshFavorites()
     }
 
     // ---- Play stats ------------------------------------------------------------
 
     fun observePlayStats(): Flow<List<PlayStatEntity>> = playStatsFlow
 
-    suspend fun recordPlay(songId: Long, now: Long = System.currentTimeMillis()) {
-        synchronized(this) {
+    suspend fun recordPlay(songId: Long, now: Long = System.currentTimeMillis()) = io {
+        // External files (negative ids) never write play stats.
+        if (songId > 0) synchronized(this) {
             // Insert-or-ignore then increment, in one transaction,
             // and refresh the flows before releasing the lock so
             // Most/Recently can never observe a half-written row
@@ -554,13 +605,13 @@ class MusicDao(context: Context) {
             } finally {
                 db.endTransaction()
             }
-            refreshAll()
+            refreshPlayStats()
         }
     }
 
     /** Backup restore: keep the higher of existing/restored counts. */
-    suspend fun restorePlayStat(songId: Long, count: Int) {
-        if (count <= 0) return
+    suspend fun restorePlayStat(songId: Long, count: Int) = io {
+        if (count > 0 && songId > 0) {
         synchronized(this) {
             val updated = db.compileStatement(
                 "UPDATE play_stats SET playCount = MAX(playCount, ?) " +
@@ -578,7 +629,93 @@ class MusicDao(context: Context) {
                 )
             }
         }
+        refreshPlayStats()
+        }
+    }
+
+    /**
+     * Backup restore in ONE transaction (P8, 2.0.30): playlists
+     * (name to matched song ids, duplicates preserved),
+     * favourites and play counts are applied together or not at
+     * all, then every flow refreshes once. Input must already be
+     * validated/matched by the caller.
+     */
+    suspend fun restoreBackupData(
+        playlists: List<Pair<String, List<Long>>>,
+        favouriteIds: Collection<Long>,
+        playCounts: Map<Long, Int>
+    ) = io {
+        synchronized(this) {
+            db.beginTransaction()
+            try {
+                for ((name, songIds) in playlists) {
+                    val playlistId = db.insert(
+                        "playlists", null, ContentValues().apply {
+                            put("name", name)
+                            put("createdAt", System.currentTimeMillis())
+                        }
+                    )
+                    songIds.forEachIndexed { index, songId ->
+                        insertPlaylistSongRow(playlistId, songId, index)
+                    }
+                }
+                for (songId in favouriteIds) {
+                    if (songId <= 0) continue
+                    db.insertWithOnConflict(
+                        "favorites", null, ContentValues().apply {
+                            put("songId", songId)
+                            put("addedAt", System.currentTimeMillis())
+                        }, SQLiteDatabase.CONFLICT_IGNORE
+                    )
+                }
+                for ((songId, count) in playCounts) {
+                    if (songId <= 0 || count <= 0) continue
+                    val updated = db.compileStatement(
+                        "UPDATE play_stats SET playCount = MAX(playCount, ?) " +
+                            "WHERE songId = ?"
+                    ).use { st ->
+                        st.bindLong(1, count.toLong())
+                        st.bindLong(2, songId)
+                        st.executeUpdateDelete()
+                    }
+                    if (updated == 0) {
+                        db.insertWithOnConflict(
+                            "play_stats", null, ContentValues().apply {
+                                put("songId", songId)
+                                put("playCount", count)
+                                put(
+                                    "lastPlayedAt",
+                                    System.currentTimeMillis()
+                                )
+                            }, SQLiteDatabase.CONFLICT_IGNORE
+                        )
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
         refreshAll()
+    }
+
+    /** Delete a playlist and its entries in one transaction. */
+    suspend fun deletePlaylistWithSongs(id: Long) = io {
+        synchronized(this) {
+            db.beginTransaction()
+            try {
+                db.delete(
+                    "playlist_songs", "playlistId = ?",
+                    arrayOf(id.toString())
+                )
+                db.delete("playlists", "id = ?", arrayOf(id.toString()))
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
+        refreshPlaylists()
+        refreshPlaylistSongs()
     }
 }
 

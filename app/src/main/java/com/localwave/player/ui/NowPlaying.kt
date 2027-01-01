@@ -5,7 +5,6 @@ import android.media.AudioManager
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -163,6 +162,7 @@ import com.localwave.player.util.sheetTravelPx
 import com.localwave.player.util.artScaleForExpand
 import com.localwave.player.util.artTransitionDirection
 import com.localwave.player.util.shouldMinimisePull
+import com.localwave.player.util.queueSheetShouldClose
 import com.localwave.player.util.swipeArtAction
 import com.localwave.player.util.pagerDragOffset
 import com.localwave.player.util.pagerReleaseAction
@@ -1124,7 +1124,12 @@ private fun PlayerArtworkSection(
                     // mini-player thumbnail at the bottom.
                     val artScale =
                         artScaleForExpand(expandProgress())
-                    alpha = if (artExpanded) 0f else 1f
+                    // No alpha here: the Full-screen cover is
+                    // the background layer behind the column,
+                    // and only the pager strip below is hidden
+                    // in that shape. Hiding this whole Box also
+                    // hid the double-tap seek bubble, which is
+                    // a sibling of the strip inside it.
                     scaleX = artScale
                     scaleY = artScale
                     transformOrigin = TransformOrigin(0.5f, 1f)
@@ -1360,6 +1365,11 @@ private fun PlayerArtworkSection(
                     .then(if (plainPlayerTransition) Modifier
                     else Modifier.graphicsLayer {
                         translationX = pagerOffsetPx()
+                        // Full screen: the background layer
+                        // shows the cover, so hide only this
+                        // strip. The seek bubble sits outside
+                        // the strip and stays visible.
+                        alpha = if (artExpanded) 0f else 1f
                     })
             ) {
                 // Centre cover drawn last, on top: an
@@ -2200,6 +2210,227 @@ private fun QueueSectionHeader(title: String, count: Int) {
 // ---------------------------------------------------------------------------
 
 /**
+ * Queue sheet offset + settle, shared by the header drag and by
+ * continue-scrolling the list at its top. Extracted from
+ * QueueScreen (which is large; NowPlayingScreen already hit the
+ * DEX register limit once) so neither drag adds registers there.
+ *
+ * The offset is plain snapshot state updated synchronously in
+ * [dragBy], NOT an Animatable: nested-scroll callbacks must
+ * consume and apply a delta in the same frame, and launching a
+ * coroutine per move to snapTo() queued stale offsets. Only the
+ * settle / open / close animations run in a coroutine, and a new
+ * finger drag cancels whichever is running and continues from
+ * the current offset.
+ */
+private class QueueSheetState(
+    private val scope: kotlinx.coroutines.CoroutineScope,
+    initialOffsetPx: Float,
+    private val heightPx: () -> Float,
+    private val thresholdPx: () -> Float,
+    private val onClosed: () -> Unit
+) {
+    var offset by mutableFloatStateOf(initialOffsetPx)
+        private set
+    private var animationJob: Job? = null
+    private var closing = false
+
+    /** Apply a finger delta now; returns the amount consumed. */
+    fun dragBy(deltaPx: Float): Float {
+        animationJob?.cancel()
+        animationJob = null
+        closing = false
+        val before = offset
+        offset = (before + deltaPx)
+            .coerceIn(0f, heightPx().coerceAtLeast(0f))
+        return offset - before
+    }
+
+    /**
+     * Release rule, unified with the player / mini-player pull:
+     * close past the 72dp threshold, or on a fast downward fling
+     * after a shorter pull; otherwise snap back. Header drag and
+     * list continue-scroll both settle through here.
+     */
+    fun settle(velocityYPxPerSec: Float) {
+        if (offset <= 0f) return
+        if (queueSheetShouldClose(
+                offset, velocityYPxPerSec, thresholdPx()
+            )
+        ) close() else animateTo(0f, 240, closeAfter = false)
+    }
+
+    /** A cancelled drag never closes the sheet. */
+    fun cancelDrag() {
+        if (offset > 0f) animateTo(0f, 240, closeAfter = false)
+    }
+
+    fun close() {
+        if (closing) return
+        animateTo(heightPx(), 280, closeAfter = true)
+    }
+
+    fun open() {
+        animateTo(0f, 320, closeAfter = false)
+    }
+
+    private fun animateTo(
+        targetPx: Float,
+        durationMs: Int,
+        closeAfter: Boolean
+    ) {
+        animationJob?.cancel()
+        closing = closeAfter
+        val startPx = offset
+        animationJob = scope.launch {
+            animate(
+                initialValue = startPx,
+                targetValue = targetPx,
+                animationSpec = tween(
+                    durationMs, easing = FastOutSlowInEasing
+                )
+            ) { value, _ -> offset = value }
+            if (closeAfter) onClosed()
+        }
+    }
+
+    /** Dragging the sheet's upper part (handle / header row). */
+    fun headerDragModifier(): Modifier =
+        Modifier.pointerInput(this) {
+            var totalDy = 0f
+            val tracker = VelocityTracker()
+            detectVerticalDragGestures(
+                onDragStart = {
+                    totalDy = 0f
+                    tracker.resetTracking()
+                },
+                onVerticalDrag = { change, amount ->
+                    change.consume()
+                    totalDy += amount
+                    tracker.addPosition(
+                        change.uptimeMillis, Offset(0f, totalDy)
+                    )
+                    dragBy(amount)
+                },
+                onDragEnd = {
+                    settle(tracker.calculateVelocity().y)
+                },
+                onDragCancel = { cancelDrag() }
+            )
+        }
+}
+
+@Composable
+private fun rememberQueueSheetState(
+    heightPx: Float,
+    thresholdPx: Float,
+    onClosed: () -> Unit
+): QueueSheetState {
+    val scope = rememberCoroutineScope()
+    val currentHeightPx by rememberUpdatedState(heightPx)
+    val currentThresholdPx by rememberUpdatedState(thresholdPx)
+    val currentOnClosed by rememberUpdatedState(onClosed)
+    val sheet = remember {
+        QueueSheetState(
+            scope = scope,
+            initialOffsetPx = currentHeightPx,
+            heightPx = { currentHeightPx },
+            thresholdPx = { currentThresholdPx },
+            onClosed = { currentOnClosed() }
+        )
+    }
+    // Slide up over the player on open.
+    LaunchedEffect(sheet) { sheet.open() }
+    return sheet
+}
+
+/**
+ * Continue-scroll-at-the-top closes the queue sheet: once the
+ * list is at its top, further downward finger travel pulls the
+ * sheet down with the finger instead of overscrolling, and
+ * pushing back up returns it (any leftover then scrolls the
+ * list). Finger drags only: a pure fling that merely arrives at
+ * the top (offset still 0) never closes the sheet, and nothing
+ * is consumed while a drag-reorder is active. Horizontal
+ * swipe-to-delete and taps produce no vertical nested-scroll
+ * delta, so they are untouched.
+ */
+private class QueueSheetNestedScrollConnection(
+    private val sheet: QueueSheetState,
+    private val reorderActive: () -> Boolean,
+    private val listAtTop: () -> Boolean
+) : NestedScrollConnection {
+
+    override fun onPreScroll(
+        available: Offset,
+        source: NestedScrollSource
+    ): Offset {
+        if (source != NestedScrollSource.UserInput ||
+            reorderActive()
+        ) return Offset.Zero
+        val pullingDownAtTop = available.y > 0f &&
+            (sheet.offset > 0f || listAtTop())
+        val pushingBackUp = available.y < 0f && sheet.offset > 0f
+        if (!pullingDownAtTop && !pushingBackUp) return Offset.Zero
+        // Consume only what the sheet actually moved, so pushing
+        // back past closed hands the leftover to the list.
+        return Offset(0f, sheet.dragBy(available.y))
+    }
+
+    override fun onPostScroll(
+        consumed: Offset,
+        available: Offset,
+        source: NestedScrollSource
+    ): Offset {
+        if (source != NestedScrollSource.UserInput ||
+            reorderActive()
+        ) return Offset.Zero
+        // Leftover downward travel after the list reached its top
+        // mid-gesture: the sheet takes it from here, so one
+        // continuous scroll becomes a sheet pull with no stop.
+        if (available.y <= 0f ||
+            (sheet.offset <= 0f && !listAtTop())
+        ) return Offset.Zero
+        return Offset(0f, sheet.dragBy(available.y))
+    }
+
+    override suspend fun onPreFling(
+        available: Velocity
+    ): Velocity {
+        // Offset 0: the sheet was never pulled, so this is a
+        // plain list fling (possibly arriving at the top) and
+        // must not close anything; let the list have it.
+        if (reorderActive() || sheet.offset <= 0f) {
+            return Velocity.Zero
+        }
+        sheet.settle(available.y)
+        // Consume the fling so the list does not also scroll
+        // while the sheet settles.
+        return available
+    }
+
+    // onPostFling is deliberately not overridden: leftover fling
+    // velocity at the top is not a pull and never closes.
+}
+
+@Composable
+private fun rememberQueueSheetNestedScroll(
+    sheet: QueueSheetState,
+    reorderActive: () -> Boolean,
+    listAtTop: () -> Boolean
+): NestedScrollConnection {
+    val currentReorderActive by rememberUpdatedState(reorderActive)
+    val currentListAtTop by rememberUpdatedState(listAtTop)
+    return remember(sheet) {
+        QueueSheetNestedScrollConnection(
+            sheet = sheet,
+            reorderActive = { currentReorderActive() },
+            listAtTop = { currentListAtTop() }
+        )
+    }
+}
+
+/**
  * Play queue (1.6.4, professional model like YouTube Music /
  * Spotify, after Sathi asked to think professionally about the
  * queue and the now-playing drag kept ghosting/jumping):
@@ -2281,26 +2512,21 @@ fun QueueScreen(
         androidx.compose.ui.platform.LocalConfiguration.current
             .screenHeightDp.dp.toPx()
     }
-    val queueOffset = remember { Animatable(queueHeightPx) }
-    val queueScope2 = rememberCoroutineScope()
-    LaunchedEffect(Unit) {
-        queueOffset.animateTo(0f, tween(320, easing = FastOutSlowInEasing))
-    }
-    fun closeQueueSheet() {
-        queueScope2.launch {
-            queueOffset.animateTo(
-                queueHeightPx, tween(280, easing = FastOutSlowInEasing)
-            )
-            onBack()
-        }
-    }
+    // Synchronous offset + shared settle (header drag and
+    // continue-scroll at the list top); 72dp release threshold,
+    // the same as the player / mini-player pull.
+    val queueSheet = rememberQueueSheetState(
+        heightPx = queueHeightPx,
+        thresholdPx = with(queueDensity) { 72.dp.toPx() },
+        onClosed = onBack
+    )
     // Box wrapper so the Undo snackbar stays composed even when
     // deleting the only song empties the queue (2.0.25).
     Box(
         Modifier.fillMaxSize()
             .graphicsLayer {
-                translationY = queueOffset.value
-                val corner = if (queueOffset.value > 0f) 24.dp.toPx() else 0f
+                translationY = queueSheet.offset
+                val corner = if (queueSheet.offset > 0f) 24.dp.toPx() else 0f
                 shape = RoundedCornerShape(
                     topStart = corner, topEnd = corner
                 )
@@ -2312,37 +2538,7 @@ fun QueueScreen(
         // Drag handle + header: the upper part drags the sheet.
         Box(
             Modifier.fillMaxWidth()
-                .pointerInput(Unit) {
-                    detectVerticalDragGestures(
-                        onVerticalDrag = { change, amount ->
-                            change.consume()
-                            queueScope2.launch {
-                                queueOffset.snapTo(
-                                    (queueOffset.value + amount)
-                                        .coerceIn(0f, queueHeightPx)
-                                )
-                            }
-                        },
-                        onDragEnd = {
-                            if (queueOffset.value > queueHeightPx * 0.22f) {
-                                closeQueueSheet()
-                            } else queueScope2.launch {
-                                queueOffset.animateTo(
-                                    0f,
-                                    tween(240, easing = FastOutSlowInEasing)
-                                )
-                            }
-                        },
-                        onDragCancel = {
-                            queueScope2.launch {
-                                queueOffset.animateTo(
-                                    0f,
-                                    tween(240, easing = FastOutSlowInEasing)
-                                )
-                            }
-                        }
-                    )
-                }
+                .then(queueSheet.headerDragModifier())
                 .padding(vertical = 8.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -2357,41 +2553,11 @@ fun QueueScreen(
         }
         Row(
             Modifier.fillMaxWidth()
-                .pointerInput(Unit) {
-                    detectVerticalDragGestures(
-                        onVerticalDrag = { change, amount ->
-                            change.consume()
-                            queueScope2.launch {
-                                queueOffset.snapTo(
-                                    (queueOffset.value + amount)
-                                        .coerceIn(0f, queueHeightPx)
-                                )
-                            }
-                        },
-                        onDragEnd = {
-                            if (queueOffset.value > queueHeightPx * 0.22f) {
-                                closeQueueSheet()
-                            } else queueScope2.launch {
-                                queueOffset.animateTo(
-                                    0f,
-                                    tween(240, easing = FastOutSlowInEasing)
-                                )
-                            }
-                        },
-                        onDragCancel = {
-                            queueScope2.launch {
-                                queueOffset.animateTo(
-                                    0f,
-                                    tween(240, easing = FastOutSlowInEasing)
-                                )
-                            }
-                        }
-                    )
-                }
+                .then(queueSheet.headerDragModifier())
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = { closeQueueSheet() }) {
+            IconButton(onClick = { queueSheet.close() }) {
                 Icon(
                     Icons.Filled.KeyboardArrowDown,
                     contentDescription = "Back",
@@ -2644,9 +2810,22 @@ fun QueueScreen(
             deleteWithUndo(item, liveIndex)
         }
 
+        // Continue-scrolling at the top pulls the sheet closed
+        // (same settle as the header drag); gated while a
+        // drag-reorder is active, whose edge auto-scroll is
+        // programmatic and never reaches this connection as
+        // user input.
+        val queueSheetScroll = rememberQueueSheetNestedScroll(
+            sheet = queueSheet,
+            reorderActive = { draggingOriginal != null },
+            listAtTop = {
+                listState.firstVisibleItemIndex == 0 &&
+                    listState.firstVisibleItemScrollOffset == 0
+            }
+        )
         Box(Modifier.fillMaxSize()) {
             LazyColumn(
-                Modifier.fillMaxSize(),
+                Modifier.fillMaxSize().nestedScroll(queueSheetScroll),
                 state = listState,
                 // Scroll locked while dragging (edge auto-scroll
                 // above is programmatic) so the list can never

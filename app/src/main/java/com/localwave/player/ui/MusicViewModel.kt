@@ -35,6 +35,13 @@ import com.localwave.player.util.DatedSong
 import com.localwave.player.util.recentlyAddedIds
 import com.localwave.player.util.jsonEscape
 import com.localwave.player.util.isMusicBackup
+import com.localwave.player.util.validatedBackupSetting
+import com.localwave.player.util.BACKUP_SETTING_SPECS
+import com.localwave.player.util.libraryScanErrorMessage
+import com.localwave.player.util.isLibrarySongId
+import com.localwave.player.util.EditedSongOverride
+import com.localwave.player.util.editedOverrideStillNeeded
+import kotlinx.coroutines.CancellationException
 import com.localwave.player.util.loadSidecarLyrics
 import com.localwave.player.util.lyricSnippet
 import com.localwave.player.data.Loudness
@@ -68,6 +75,21 @@ data class PlaylistUi(
 class MusicViewModel(app: Application) : AndroidViewModel(app) {
 
     private val prefs = app.getSharedPreferences("localwave_settings", Context.MODE_PRIVATE)
+
+    // Type-safe preference reads (P8, 2.0.30): a backup restored
+    // by an older build could have written a wrong-typed value;
+    // getBoolean/getInt/... would then throw ClassCastException
+    // on every launch. These fall back to the default instead.
+    private fun safeBoolean(key: String, default: Boolean): Boolean =
+        runCatching { prefs.getBoolean(key, default) }.getOrDefault(default)
+    private fun safeInt(key: String, default: Int): Int =
+        runCatching { prefs.getInt(key, default) }.getOrDefault(default)
+    private fun safeString(key: String, default: String?): String? =
+        runCatching { prefs.getString(key, default) }.getOrDefault(default)
+    private fun safeStringSet(key: String): Set<String> =
+        runCatching {
+            prefs.getStringSet(key, emptySet())?.toSet() ?: emptySet()
+        }.getOrDefault(emptySet())
     private val repository = MusicRepository(app)
     private val dao = AppDatabase.get(app).musicDao()
 
@@ -82,21 +104,29 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     private val _loadedOnce = MutableStateFlow(false)
     val loadedOnce: StateFlow<Boolean> = _loadedOnce.asStateFlow()
 
+    /** Last library-scan failure, shown with Retry (P3, 2.0.30). */
+    private val _libraryError = MutableStateFlow<String?>(null)
+    val libraryError: StateFlow<String?> = _libraryError.asStateFlow()
+
+    fun dismissLibraryError() {
+        _libraryError.value = null
+    }
+
     private val _sortOrder = MutableStateFlow(
-        runCatching { SortOrder.valueOf(prefs.getString("sort", SortOrder.TITLE.name)!!) }
+        runCatching { SortOrder.valueOf(safeString("sort", SortOrder.TITLE.name)!!) }
             .getOrDefault(SortOrder.TITLE)
     )
     val sortOrder: StateFlow<SortOrder> = _sortOrder.asStateFlow()
 
     private val _themeMode = MutableStateFlow(
-        runCatching { ThemeMode.valueOf(prefs.getString("theme", ThemeMode.SYSTEM.name)!!) }
+        runCatching { ThemeMode.valueOf(safeString("theme", ThemeMode.SYSTEM.name)!!) }
             .getOrDefault(ThemeMode.SYSTEM)
     )
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
     private val _accentTheme = MutableStateFlow(
         runCatching {
-            AccentTheme.valueOf(prefs.getString("accent", AccentTheme.DYNAMIC.name)!!)
+            AccentTheme.valueOf(safeString("accent", AccentTheme.DYNAMIC.name)!!)
         }.getOrDefault(AccentTheme.DYNAMIC)
     )
     val accentTheme: StateFlow<AccentTheme> = _accentTheme.asStateFlow()
@@ -104,18 +134,18 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     /** Album-art shape in the player (square rounded corners, or round). */
     private val _artShape = MutableStateFlow(
         runCatching {
-            ArtShape.valueOf(prefs.getString("art_shape", ArtShape.SQUARE.name)!!)
+            ArtShape.valueOf(safeString("art_shape", ArtShape.SQUARE.name)!!)
         }.getOrDefault(ArtShape.SQUARE)
     )
     val artShape: StateFlow<ArtShape> = _artShape.asStateFlow()
 
     /** Hide voice notes / ringtones shorter than 30 seconds. */
-    private val _hideShort = MutableStateFlow(prefs.getBoolean("hide_short", true))
+    private val _hideShort = MutableStateFlow(safeBoolean("hide_short", true))
     val hideShort: StateFlow<Boolean> = _hideShort.asStateFlow()
 
     /** Seconds jumped by double-tapping the left/right of the artwork. */
     private val _doubleTapSeekSec = MutableStateFlow(
-        prefs.getInt("double_tap_seek_sec", 10).takeIf { it in DOUBLE_TAP_SEEK_OPTIONS } ?: 10
+        safeInt("double_tap_seek_sec", 10).takeIf { it in DOUBLE_TAP_SEEK_OPTIONS } ?: 10
     )
     val doubleTapSeekSec: StateFlow<Int> = _doubleTapSeekSec.asStateFlow()
 
@@ -123,19 +153,19 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
      * When on, tapping a partially played song resumes it where it was
      * paused instead of starting from the beginning.
      */
-    private val _resumePosition = MutableStateFlow(prefs.getBoolean("resume_position", true))
+    private val _resumePosition = MutableStateFlow(safeBoolean("resume_position", true))
     val resumePosition: StateFlow<Boolean> = _resumePosition.asStateFlow()
 
-    private val _nextResume = MutableStateFlow(prefs.getBoolean("next_resume", true))
+    private val _nextResume = MutableStateFlow(safeBoolean("next_resume", true))
     val nextResume: StateFlow<Boolean> = _nextResume.asStateFlow()
 
     /** Swipe the player artwork left/right for next/previous song. */
-    private val _swipeArtwork = MutableStateFlow(prefs.getBoolean("swipe_artwork", true))
+    private val _swipeArtwork = MutableStateFlow(safeBoolean("swipe_artwork", true))
     val swipeArtwork: StateFlow<Boolean> = _swipeArtwork.asStateFlow()
 
     /** Volume slider on the player screen (2.0.25, default on). */
     private val _showVolumeSlider =
-        MutableStateFlow(prefs.getBoolean("show_volume_slider", true))
+        MutableStateFlow(safeBoolean("show_volume_slider", true))
     val showVolumeSlider: StateFlow<Boolean> = _showVolumeSlider.asStateFlow()
 
     /**
@@ -143,7 +173,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
      * slide up anywhere to open the queue (2.0.25, default on).
      */
     private val _playerSlideGestures =
-        MutableStateFlow(prefs.getBoolean("player_slide_gestures", true))
+        MutableStateFlow(safeBoolean("player_slide_gestures", true))
     val playerSlideGestures: StateFlow<Boolean> =
         _playerSlideGestures.asStateFlow()
 
@@ -154,14 +184,13 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
      * entry can be moved and the order persists here.
      */
     private val _playlistEntryOrder = MutableStateFlow(
-        parsePlaylistEntryOrder(prefs.getString("playlist_entry_order", null))
+        parsePlaylistEntryOrder(safeString("playlist_entry_order", null))
     )
     val playlistEntryOrder: StateFlow<List<String>> =
         _playlistEntryOrder.asStateFlow()
 
     private val _pinnedPlaylists = MutableStateFlow(
-        prefs.getStringSet("pinned_playlists", emptySet())?.toSet()
-            ?: emptySet()
+        safeStringSet("pinned_playlists")
     )
     val pinnedPlaylists: StateFlow<Set<String>> =
         _pinnedPlaylists.asStateFlow()
@@ -173,7 +202,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun boolFlow(key: String, default: Boolean) =
-        MutableStateFlow(prefs.getBoolean(key, default))
+        MutableStateFlow(safeBoolean(key, default))
     private val _gapless = boolFlow("gapless", true)
     val gapless: StateFlow<Boolean> = _gapless.asStateFlow()
     private val _normalization = boolFlow("normalization", false)
@@ -211,7 +240,8 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             val gain = withContext(Dispatchers.IO) {
                 val key = "loudness_${song.id}_${song.sizeBytes}"
                 if (prefs.contains(key)) {
-                    prefs.getFloat(key, 0f).takeIf { it != 999f }
+                    runCatching { prefs.getFloat(key, 0f) }.getOrDefault(0f)
+                        .takeIf { it != 999f }
                 } else {
                     val computed = Loudness.gainDb(getApplication(), song)
                     prefs.edit().putFloat(key, computed ?: 999f).apply()
@@ -232,12 +262,12 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Smart continue (1.8.0): opt-in, default OFF. */
     private val _smartContinue = MutableStateFlow(
-        prefs.getBoolean("smart_continue", false)
+        safeBoolean("smart_continue", false)
     )
     val smartContinue: StateFlow<Boolean> = _smartContinue.asStateFlow()
 
     private val _crossfadeSec = MutableStateFlow(
-        prefs.getInt("crossfade_sec", 0).takeIf { it in CROSSFADE_OPTIONS } ?: 0
+        safeInt("crossfade_sec", 0).takeIf { it in CROSSFADE_OPTIONS } ?: 0
     )
     val crossfadeSec: StateFlow<Int> = _crossfadeSec.asStateFlow()
 
@@ -338,11 +368,18 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         player.onTrackStarted = { songId ->
-            viewModelScope.launch { dao.recordPlay(songId) }
-            prepareNormalization(songId)
+            // External files (negative ids) write no stats.
+            if (isLibrarySongId(songId)) {
+                viewModelScope.launch { dao.recordPlay(songId) }
+                prepareNormalization(songId)
+            }
         }
         player.onPositionChanged = { songId, positionMs, durationMs ->
-            viewModelScope.launch { dao.savePlaybackPosition(songId, positionMs, durationMs) }
+            if (isLibrarySongId(songId)) {
+                viewModelScope.launch {
+                    dao.savePlaybackPosition(songId, positionMs, durationMs)
+                }
+            }
         }
         player.setCrossfadeSeconds(_crossfadeSec.value)
         player.smartContinueEnabled = _smartContinue.value
@@ -425,15 +462,43 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         if (_loading.value) return
         _loading.value = true
         viewModelScope.launch {
-            runCatching {
-                repository.loadSongs(if (_hideShort.value) 30_000L else 0L)
-            }.onSuccess { loaded ->
+            try {
+                val loaded = repository.loadSongs(
+                    if (_hideShort.value) 30_000L else 0L
+                )
+                // Evict tag-edit overrides MediaStore has caught
+                // up with (or a newer external edit superseded),
+                // so they cannot mask later changes forever.
+                val loadedById = loaded.associateBy { it.id }
+                editedSongs.entries.removeAll { (id, edited) ->
+                    val scanned = loadedById[id] ?: return@removeAll false
+                    !editedOverrideStillNeeded(
+                        EditedSongOverride(
+                            edited.title, edited.artist, edited.album,
+                            edited.dateModifiedSec
+                        ),
+                        EditedSongOverride(
+                            scanned.title, scanned.artist, scanned.album,
+                            scanned.dateModifiedSec
+                        )
+                    )
+                }
                 _songs.value = loaded.filter { it.id !in deletedSongIds }
                     .map { editedSongs[it.id] ?: it }
+                _libraryError.value = null
+                _loadedOnce.value = true
                 tryRestoreSession()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // Keep the previous library; never mark a failed
+                // scan as loaded (P3, 2.0.30).
+                _libraryError.value = libraryScanErrorMessage(
+                    error is SecurityException, error.message
+                )
+            } finally {
+                _loading.value = false
             }
-            _loading.value = false
-            _loadedOnce.value = true
         }
     }
 
@@ -449,6 +514,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     fun onSongsDeleted(songIds: List<Long>) {
         val distinct = songIds.distinct()
         deletedSongIds += distinct
+        distinct.forEach { editedSongs.remove(it) }
         _songs.value = _songs.value.filter { it.id !in distinct }
         distinct.forEach { player.removeSongFromQueue(it) }
         viewModelScope.launch {
@@ -461,7 +527,11 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             title = title.trim(), artist = artist.trim(), album = album.trim(),
             dateModifiedSec = System.currentTimeMillis() / 1000
         )
+        editedSongs.remove(updated.id)
         editedSongs[updated.id] = updated
+        while (editedSongs.size > 100) {
+            editedSongs.remove(editedSongs.keys.first())
+        }
         _songs.value = com.localwave.player.util.replaceById(
             _songs.value, updated.id, { it.id }, updated
         )
@@ -552,9 +622,10 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         val clean = name.trim()
         if (clean.isEmpty()) return
         viewModelScope.launch {
-            val id = dao.insertPlaylist(PlaylistEntity(name = clean))
             if (firstSong != null) {
-                dao.insertPlaylistSong(PlaylistSongEntity(id, firstSong.id, 0))
+                dao.insertPlaylistWithSongs(clean, listOf(firstSong.id))
+            } else {
+                dao.insertPlaylist(PlaylistEntity(name = clean))
             }
         }
     }
@@ -565,10 +636,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deletePlaylist(id: Long) {
-        viewModelScope.launch {
-            dao.deletePlaylistSongs(id)
-            dao.deletePlaylist(id)
-        }
+        viewModelScope.launch { dao.deletePlaylistWithSongs(id) }
     }
 
     fun addToPlaylist(playlistId: Long, song: Song) {
@@ -737,32 +805,73 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             })
         }
         root.put("playCounts", stats)
+        // Only allowlisted settings are exported (P8, 2.0.30),
+        // so a backup can never carry loudness caches or
+        // unknown/future keys into a restore.
         val settings = JSONObject()
         for ((key, value) in prefs.all) {
-            if (key.startsWith("loudness_")) continue
-            when (value) {
-                is String -> settings.put(key, value)
-                is Boolean -> settings.put(key, value)
-                is Int -> settings.put(key, value)
-                is Long -> settings.put(key, value)
-                is Float -> settings.put(key, value.toDouble())
-                is Set<*> -> settings.put(
-                    key, JSONArray(value.map { it.toString() })
-                )
+            if (key !in BACKUP_SETTING_SPECS) continue
+            val raw: Any? = when (value) {
+                is Set<*> -> value.map { it.toString() }
+                else -> value
+            }
+            when (val valid = validatedBackupSetting(key, raw)) {
+                is String -> settings.put(key, valid)
+                is Boolean -> settings.put(key, valid)
+                is Int -> settings.put(key, valid)
+                is Set<*> -> settings.put(key, JSONArray(valid.toList()))
             }
         }
         root.put("settings", settings)
         return root.toString(2)
     }
 
-    /** Restore by merging; returns a plain report. Validates first. */
+    /**
+     * Restore by merging; returns a plain report.
+     *
+     * Validate-first (P8, 2.0.30): the whole file is parsed,
+     * type-checked, size-capped and matched against the library
+     * before anything is written. Structural problems reject
+     * the backup with existing data untouched. Settings are
+     * allowlisted with exact types/values; unknown or
+     * wrong-typed settings are skipped and counted, never
+     * written. Database changes then apply in one transaction.
+     */
     suspend fun restoreBackupJson(text: String): String {
         require(text.length <= 20_000_000) { "Backup file is too large" }
         require(isMusicBackup(text)) { "Not a Music backup file" }
-        val root = JSONObject(text)
-        require(root.optInt("backupVersion", -1) == 1) {
-            "Unsupported backup version"
+        val root = try {
+            JSONObject(text)
+        } catch (error: Exception) {
+            throw IllegalArgumentException("Backup file is damaged")
         }
+        require(root.opt("app") == "com.localwave.player") {
+            "Not a Music backup file"
+        }
+        val version = root.opt("backupVersion")
+        require(
+            (version is Int || version is Long) &&
+                (version as Number).toLong() == 1L
+        ) { "Unsupported backup version" }
+
+        fun bad(): Nothing =
+            throw IllegalArgumentException("Backup file is damaged")
+        fun optArray(key: String): JSONArray {
+            val value = root.opt(key) ?: return JSONArray()
+            return value as? JSONArray ?: bad()
+        }
+        fun integral(value: Any?): Long? = when (value) {
+            is Int -> value.toLong()
+            is Long -> value
+            else -> null
+        }
+        fun optText(obj: JSONObject, key: String, max: Int): String {
+            val value = obj.opt(key) ?: return ""
+            val textValue = value as? String ?: bad()
+            if (textValue.length > max) bad()
+            return textValue
+        }
+
         val byId = _songs.value.associateBy { it.id }
         val byPath = _songs.value.mapNotNull { s ->
             s.path?.let { it to s }
@@ -770,111 +879,172 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         val byTitleArtist = _songs.value.associateBy {
             it.title.lowercase() + "|" + it.artist.lowercase()
         }
-        fun match(obj: JSONObject): Song? =
-            byId[obj.optLong("id", -1)] ?:
-            byPath[obj.optString("path")] ?:
-            byTitleArtist[
-                obj.optString("title").lowercase() + "|" +
-                    obj.optString("artist").lowercase()
-            ]
-        var playlistCount = 0
-        var songCount = 0
-        val lists = root.optJSONArray("playlists") ?: JSONArray()
+
+        // ---- Validate + match playlists (no writes yet) ----
+        val lists = optArray("playlists")
+        require(lists.length() <= 1_000) { "Backup file is too large" }
+        val plannedPlaylists = mutableListOf<Pair<String, List<Long>>>()
+        var totalPlaylistSongs = 0
         val existingNames = playlists.value.map { it.name }.toMutableList()
         for (i in 0 until lists.length()) {
-            val obj = lists.optJSONObject(i) ?: continue
-            val arr = obj.optJSONArray("songs") ?: JSONArray()
-            val matched = (0 until arr.length()).mapNotNull { j ->
-                arr.optJSONObject(j)?.let { match(it) }
+            val obj = lists.opt(i) as? JSONObject ?: bad()
+            val rawName = optText(obj, "name", 200).trim()
+            val arrValue = obj.opt("songs")
+            val arr = when (arrValue) {
+                null -> JSONArray()
+                is JSONArray -> arrValue
+                else -> bad()
             }
-            if (matched.isEmpty()) continue
+            require(arr.length() <= 20_000) {
+                "Backup file is too large"
+            }
+            totalPlaylistSongs += arr.length()
+            require(totalPlaylistSongs <= 100_000) {
+                "Backup file is too large"
+            }
+            val matchedIds = mutableListOf<Long>()
+            for (j in 0 until arr.length()) {
+                val songObj = arr.opt(j) as? JSONObject ?: bad()
+                val idValue = songObj.opt("id")
+                val id = if (idValue == null) -1L
+                    else integral(idValue) ?: bad()
+                val path = optText(songObj, "path", 4_096)
+                val title = optText(songObj, "title", 1_000)
+                val artist = optText(songObj, "artist", 1_000)
+                val song = byId[id] ?: byPath[path]
+                    ?: byTitleArtist[
+                        title.lowercase() + "|" + artist.lowercase()
+                    ]
+                if (song != null) matchedIds += song.id
+            }
+            if (matchedIds.isEmpty()) continue
             val name = com.localwave.player.util.uniquePlaylistName(
-                obj.optString("name", "Restored playlist"), existingNames
+                rawName.ifEmpty { "Restored playlist" }, existingNames
             )
             existingNames += name
-            dao.insertPlaylistWithSongs(name, matched.map { it.id })
-            playlistCount++; songCount += matched.size
+            plannedPlaylists += name to matchedIds
         }
-        var favCount = 0
-        val favs = root.optJSONArray("favourites") ?: JSONArray()
+
+        // ---- Validate favourites + play counts ----
+        val favs = optArray("favourites")
+        require(favs.length() <= 100_000) { "Backup file is too large" }
+        val plannedFavourites = LinkedHashSet<Long>()
         for (i in 0 until favs.length()) {
-            val id = favs.optLong(i, -1)
-            if (id in byId) {
-                dao.addFavorite(FavoriteEntity(id)); favCount++
-            }
+            val id = integral(favs.opt(i)) ?: bad()
+            if (id in byId) plannedFavourites += id
         }
-        var historyCount = 0
-        val counts = root.optJSONArray("playCounts") ?: JSONArray()
+        val counts = optArray("playCounts")
+        require(counts.length() <= 100_000) {
+            "Backup file is too large"
+        }
+        val plannedCounts = mutableMapOf<Long, Int>()
         for (i in 0 until counts.length()) {
-            val obj = counts.optJSONObject(i) ?: continue
-            val id = obj.optLong("id", -1)
-            val count = obj.optInt("count", 0)
+            val obj = counts.opt(i) as? JSONObject ?: bad()
+            val id = integral(obj.opt("id")) ?: bad()
+            val count = integral(obj.opt("count")) ?: bad()
+            require(count in 0..10_000_000L) {
+                "Backup file is damaged"
+            }
             if (id in byId && count > 0) {
-                dao.restorePlayStat(id, count); historyCount++
+                val existing = plannedCounts[id] ?: 0
+                plannedCounts[id] = maxOf(existing, count.toInt())
             }
         }
-        val settings = root.optJSONObject("settings")
+
+        // ---- Validate settings (allowlist; skip + count bad) ----
+        val settingsValue = root.opt("settings")
+        val settings = when (settingsValue) {
+            null -> null
+            is JSONObject -> settingsValue
+            else -> bad()
+        }
+        val plannedSettings = mutableMapOf<String, Any>()
+        var skippedSettings = 0
         if (settings != null) {
-            val editor = prefs.edit()
+            require(settings.length() <= 200) {
+                "Backup file is too large"
+            }
             val keys = settings.keys()
             while (keys.hasNext()) {
                 val key = keys.next()
-                when (val value = settings.get(key)) {
+                val raw = settings.opt(key)
+                val rawValue: Any? = if (raw is JSONArray) {
+                    (0 until raw.length()).map { raw.opt(it) }
+                } else raw
+                val valid = validatedBackupSetting(key, rawValue)
+                if (valid == null) skippedSettings++
+                else plannedSettings[key] = valid
+            }
+        }
+
+        // ---- Apply: database in one transaction, then settings ----
+        dao.restoreBackupData(
+            plannedPlaylists, plannedFavourites, plannedCounts
+        )
+        var settingsApplied = false
+        if (plannedSettings.isNotEmpty()) {
+            val editor = prefs.edit()
+            for ((key, value) in plannedSettings) {
+                when (value) {
                     is String -> editor.putString(key, value)
                     is Boolean -> editor.putBoolean(key, value)
                     is Int -> editor.putInt(key, value)
-                    is Long -> editor.putLong(key, value)
-                    is Double -> editor.putFloat(key, value.toFloat())
-                    is JSONArray -> editor.putStringSet(
-                        key,
-                        (0 until value.length()).map {
-                            value.optString(it)
-                        }.toSet()
+                    is Set<*> -> editor.putStringSet(
+                        key, value.map { it.toString() }.toSet()
                     )
                 }
             }
-            editor.apply()
-            reloadSettingsFromPrefs()
+            settingsApplied = editor.commit()
+            if (settingsApplied) reloadSettingsFromPrefs()
         }
-        return "Restored $playlistCount playlists ($songCount songs) " +
-            "and $favCount favourites, $historyCount history entries. " +
-            "Settings applied."
+        val songCount = plannedPlaylists.sumOf { it.second.size }
+        return "Restored ${plannedPlaylists.size} playlists " +
+            "($songCount songs) and ${plannedFavourites.size} " +
+            "favourites, ${plannedCounts.size} history entries." +
+            when {
+                plannedSettings.isEmpty() -> ""
+                settingsApplied -> " Settings applied."
+                else -> " Settings could not be saved."
+            } +
+            if (skippedSettings > 0) {
+                " $skippedSettings invalid setting(s) skipped."
+            } else ""
     }
 
     private fun reloadSettingsFromPrefs() {
         _themeMode.value = runCatching {
-            ThemeMode.valueOf(prefs.getString("theme", "SYSTEM")!!)
+            ThemeMode.valueOf(safeString("theme", "SYSTEM")!!)
         }.getOrDefault(ThemeMode.SYSTEM)
         _accentTheme.value = runCatching {
-            AccentTheme.valueOf(prefs.getString("accent", "DYNAMIC")!!)
+            AccentTheme.valueOf(safeString("accent", "DYNAMIC")!!)
         }.getOrDefault(AccentTheme.DYNAMIC)
         _artShape.value = runCatching {
-            ArtShape.valueOf(prefs.getString("art_shape", "SQUARE")!!)
+            ArtShape.valueOf(safeString("art_shape", "SQUARE")!!)
         }.getOrDefault(ArtShape.SQUARE)
-        _hideShort.value = prefs.getBoolean("hide_short", true)
-        _resumePosition.value = prefs.getBoolean("resume_position", true)
-        _nextResume.value = prefs.getBoolean("next_resume", true)
-        _swipeArtwork.value = prefs.getBoolean("swipe_artwork", true)
-        _showVolumeSlider.value = prefs.getBoolean("show_volume_slider", true)
+        _hideShort.value = safeBoolean("hide_short", true)
+        _resumePosition.value = safeBoolean("resume_position", true)
+        _nextResume.value = safeBoolean("next_resume", true)
+        _swipeArtwork.value = safeBoolean("swipe_artwork", true)
+        _showVolumeSlider.value = safeBoolean("show_volume_slider", true)
         _playerSlideGestures.value =
-            prefs.getBoolean("player_slide_gestures", true)
-        _smartContinue.value = prefs.getBoolean("smart_continue", false)
+            safeBoolean("player_slide_gestures", true)
+        _smartContinue.value = safeBoolean("smart_continue", false)
         player.smartContinueEnabled = _smartContinue.value
-        _crossfadeSec.value = prefs.getInt("crossfade_sec", 0)
+        _crossfadeSec.value = safeInt("crossfade_sec", 0)
+            .takeIf { it in CROSSFADE_OPTIONS } ?: 0
         player.setCrossfadeSeconds(_crossfadeSec.value)
-        _gapless.value = prefs.getBoolean("gapless", true)
+        _gapless.value = safeBoolean("gapless", true)
         player.setGapless(_gapless.value)
-        _normalization.value = prefs.getBoolean("normalization", false)
+        _normalization.value = safeBoolean("normalization", false)
         player.setNormalization(_normalization.value)
         _autoResume.value =
-            prefs.getBoolean("auto_resume_headphones", false)
+            safeBoolean("auto_resume_headphones", false)
         _autoPause.value =
-            prefs.getBoolean("auto_pause_disconnect", false)
+            safeBoolean("auto_pause_disconnect", false)
         _pinnedPlaylists.value =
-            prefs.getStringSet("pinned_playlists", emptySet())?.toSet()
-                ?: emptySet()
+            safeStringSet("pinned_playlists")
         _playlistEntryOrder.value = parsePlaylistEntryOrder(
-            prefs.getString("playlist_entry_order", null)
+            safeString("playlist_entry_order", null)
         )
     }
 

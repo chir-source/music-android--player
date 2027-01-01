@@ -3,7 +3,7 @@
 A full-featured, completely offline music player for the audio files already
 stored on your phone. No account, no streaming, no internet permission.
 
-**Package:** `com.localwave.player` · **Version:** 2.0.28 (build 74) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
+**Package:** `com.localwave.player` · **Version:** 2.0.30 (build 76) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
 
 ## Screenshots
 
@@ -210,7 +210,10 @@ Music has **no internet permission** and collects nothing. Playlists,
 favourites and play counts live in a local SQLite database on the phone.
 The only permissions are reading audio files, showing the playback
 notification, running the foreground playback service, and opening the
-system equalizer.
+system equalizer. Android system backup / device transfer includes
+the local database (playlists, favourites, play counts, positions)
+and settings/session/widget preferences; song files and crash logs
+are not included.
 
 ## Licence
 
@@ -220,6 +223,37 @@ text. The libraries it is built with (AndroidX, Media3, Kotlin,
 kotlinx.coroutines and Guava) are used under the Apache License,
 Version 2.0; their full licence text is in the app under
 Settings → About → Open-source licenses.
+
+### New in 2.0.30
+
+- Library scan failures are now visible with a Retry option;
+  the previous library stays on screen and a failed scan is
+  never treated as an empty library.
+- Database work runs in the background instead of on the main
+  thread, and playback-position saves refresh only positions.
+- Backup restore validates the whole file first, applies
+  database changes in one transaction, and only restores
+  known settings with correct types and values — a damaged or
+  crafted backup cannot corrupt data or crash the app.
+- Files opened from a file manager no longer write play
+  counts or resume positions; tag-edit overrides clear once
+  the library catches up.
+
+### New in 2.0.29
+
+- Tag editor safety: editing title/artist/album no longer deletes
+  embedded cover art; unsafe or unusual MP3 tags are refused with
+  the file unchanged; failed writes try to restore the original.
+  Cover picks must be PNG/JPEG. Tag-save errors are reported
+  honestly instead of always saying "Tags saved".
+- Double-tap seek time now shows in Full screen artwork.
+- Queue: scroll to the top and keep pulling to close the queue
+  smoothly back to the player (both phones).
+- Reliability: external files opened from a file manager get
+  stable distinct identities and no longer overwrite the saved
+  library session; volume automation and position saving do far
+  less background work; crossfade is a single-player fade-out /
+  fade-in (tracks do not overlap).
 
 ### New in 2.0.28
 

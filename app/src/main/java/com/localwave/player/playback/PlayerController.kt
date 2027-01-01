@@ -113,6 +113,11 @@ class PlayerController(private val context: Context) {
     private var controller: MediaController? = null
     private var sleepJob: Job? = null
     private var volumeJob: Job? = null
+    private var positionJob: Job? = null
+    // Last volume target applyVolume() settled on (-1 = unknown,
+    // e.g. just connected). Lets applyVolume() fast-path return
+    // without touching the controller when nothing can change it.
+    @Volatile private var lastAppliedTarget: Float = -1f
 
     // ---- Volume automation (1.6.0): ONE owner for player volume.
     // Crossfade (pseudo: fade out end / fade in start on the single
@@ -240,6 +245,15 @@ class PlayerController(private val context: Context) {
             if (id != abSongId) { abStartMs = null; abEndMs = null; abSongId = id }
             normalizationGainDb = if (normalizationEnabled)
                 normalizationProvider?.invoke(id) else null
+            // Apply the new track's fade-in / normalization gain
+            // now, not on the volume loop's next tick, and restart
+            // the loop so the fade-in ramp ticks every 100ms from
+            // the start instead of after a 1s idle delay.
+            applyVolume()
+            if (crossfadeMs > 0L && controller != null) {
+                volumeJob?.cancel(); volumeJob = null
+                startVolumeAutomation()
+            }
             if (restoring) {
                 // Restoring the previous session is not a new play.
                 lastRecordedSongId = id
@@ -266,28 +280,59 @@ class PlayerController(private val context: Context) {
         future.addListener({
             runCatching { future.get() }.onSuccess { c ->
                 controller = c
+                // The service player may still carry a faded volume
+                // from before; force one full applyVolume() pass.
+                lastAppliedTarget = -1f
                 c.addListener(listener)
                 refresh(c)
                 startPositionTicker()
                 startVolumeAutomation()
+            }.onFailure {
+                // Allow a later connect() to retry.
+                if (controllerFuture === future) controllerFuture = null
             }
         }, MoreExecutors.directExecutor())
     }
 
     fun release() {
-        sleepJob?.cancel()
-        volumeJob?.cancel()
-        runCatching { controller?.volume = 1f }
+        // Cancel AND null every job, so a later connect() can
+        // start them again (the start functions guard on null).
+        sleepJob?.cancel(); sleepJob = null
+        volumeJob?.cancel(); volumeJob = null
+        positionJob?.cancel(); positionJob = null
+        // The sleep countdown is gone with its job; clear its
+        // state too, or a reconnect would fade volume towards a
+        // deadline nothing will ever act on.
+        sleepDeadlineMs = 0L
+        sleepTotalMs = 0L
+        sleepMode = SleepMode.OFF
+        fadeInMs = 0L
+        _state.value = _state.value.copy(
+            sleepRemainingSec = null, sleepMode = SleepMode.OFF
+        )
+        val reset = runCatching {
+            controller?.volume = 1f
+            controller != null
+        }.getOrDefault(false)
+        lastAppliedTarget = if (reset) 1f else -1f
         controller?.removeListener(listener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
         controller = null
     }
 
-    /** Crossfade length in seconds (0 = off), from Settings. */
+    /**
+     * Crossfade length in seconds (0 = off), from Settings.
+     * Pseudo-crossfade only: there is a single ExoPlayer, so
+     * tracks never overlap — the end of one fades down and the
+     * start of the next fades up (see applyVolume()).
+     */
     fun setCrossfadeSeconds(seconds: Int) {
         crossfadeMs = seconds.coerceIn(0, 12) * 1000L
         if (crossfadeMs == 0L) fadeInMs = 0L
+        // Skip-silence (gapless) is disabled while crossfade is
+        // on, so re-apply it whenever crossfade toggles.
+        setGapless(gaplessEnabled)
         applyVolume()
     }
 
@@ -295,10 +340,51 @@ class PlayerController(private val context: Context) {
         if (volumeJob != null) return
         volumeJob = scope.launch {
             while (true) {
-                delay(100)
+                // 100ms ticks only while a volume effect is active
+                // or about to enter its window; 1s otherwise. The
+                // setters and refresh() call applyVolume() directly,
+                // so enabling an effect or pausing/seeking/changing
+                // track still takes effect immediately, and this
+                // loop picks up the 100ms cadence within a second.
+                delay(if (volumeEffectActiveOrNear()) 100L else 1_000L)
                 applyVolume()
             }
         }
+    }
+
+    /** True when volume can change soon enough to need 100ms ticks. */
+    private fun volumeEffectActiveOrNear(): Boolean {
+        if (normalizationEnabled) return true
+        if (sleepDeadlineMs > 0L) {
+            val remaining = sleepDeadlineMs - System.currentTimeMillis()
+            val window = minOf(60_000L, (sleepTotalMs * 0.10).toLong())
+                .coerceAtLeast(1L)
+            // +1s margin so the cadence speeds up before the
+            // fade window starts, not after.
+            if (remaining <= window + 1_000L) return true
+        }
+        val endMode = sleepMode == SleepMode.END_OF_SONG ||
+            sleepMode == SleepMode.END_OF_QUEUE
+        if (crossfadeMs == 0L && !endMode) return false
+        val c = controller ?: return false
+        if (!c.playWhenReady) return false
+        val duration = c.duration
+        val position = c.currentPosition.coerceAtLeast(0)
+        if (crossfadeMs > 0L && c.repeatMode != Player.REPEAT_MODE_ONE) {
+            if (fadeInMs > 0L && position < fadeInMs) return true
+            if (duration > 0 && duration - position <= crossfadeMs + 1_000L)
+                return true
+        }
+        if (endMode && duration > 0) {
+            val isLast = c.currentMediaItemIndex >= c.mediaItemCount - 1
+            if (sleepMode == SleepMode.END_OF_SONG || isLast) {
+                val total = minOf(duration, 600_000L)
+                val window = minOf(60_000L, (total * 0.10).toLong())
+                    .coerceAtLeast(1L)
+                if (duration - position <= window + 1_000L) return true
+            }
+        }
+        return false
     }
 
     /**
@@ -307,7 +393,31 @@ class PlayerController(private val context: Context) {
      * full volume so pressing play is never silent.
      */
     private fun applyVolume() {
+        // Fast path: no crossfade, no sleep deadline or end mode,
+        // no normalization, and volume already settled at full —
+        // nothing can change it, so don't touch the controller.
+        // Toggling any of those features calls applyVolume() from
+        // its setter, and a faded lastAppliedTarget (!= 1f) also
+        // defeats this path until volume is restored.
+        if (crossfadeMs == 0L && sleepDeadlineMs == 0L &&
+            sleepMode != SleepMode.END_OF_SONG &&
+            sleepMode != SleepMode.END_OF_QUEUE &&
+            !normalizationEnabled && lastAppliedTarget == 1f
+        ) return
         val c = controller ?: return
+        // Once the fade-in window has completed, clear it so
+        // seeking back to the start does not fade in again. The
+        // effective window matches crossfadeVolumeFactor():
+        // at most a quarter of a short track.
+        if (fadeInMs > 0L) {
+            val position = c.currentPosition.coerceAtLeast(0)
+            val duration = c.duration
+            val effectiveFadeInMs = if (duration > 0) {
+                minOf(fadeInMs, crossfadeMs, duration / 4)
+                    .coerceAtLeast(0L)
+            } else fadeInMs
+            if (position >= effectiveFadeInMs) fadeInMs = 0L
+        }
         val sleepFactor = if (sleepDeadlineMs > 0L) {
             sleepFadeFactor(
                 (sleepDeadlineMs - System.currentTimeMillis()).coerceAtLeast(0L),
@@ -341,10 +451,12 @@ class PlayerController(private val context: Context) {
         if (kotlin.math.abs(c.volume - target) > 0.005f) {
             c.volume = target
         }
+        lastAppliedTarget = target
     }
 
     private fun startPositionTicker() {
-        scope.launch {
+        if (positionJob != null) return
+        positionJob = scope.launch {
             var ticks = 0
             while (true) {
                 delay(500)
@@ -396,17 +508,32 @@ class PlayerController(private val context: Context) {
 
     private fun saveSession(player: Player, force: Boolean = false) {
         if (player.mediaItemCount == 0) return
+        // Files opened from outside the library carry negative
+        // ids and cannot be restored from the library; never let
+        // one overwrite the previous library session.
+        val currentId = player.currentMediaItem?.mediaId
+            ?.toLongOrNull()?.takeIf { it > 0 } ?: return
         val now = System.currentTimeMillis()
         if (!force && now - lastSessionSaveAt < 1_500) return
         lastSessionSaveAt = now
-        val ids = (0 until player.mediaItemCount).mapNotNull {
-            player.getMediaItemAt(it).mediaId.toLongOrNull()
+        // Keep only library ids, remembering where the current
+        // entry lands in the filtered queue.
+        val indexedIds = (0 until player.mediaItemCount).mapNotNull { i ->
+            player.getMediaItemAt(i).mediaId.toLongOrNull()
+                ?.takeIf { it > 0 }?.let { i to it }
         }
-        if (ids.isEmpty()) return
+        if (indexedIds.isEmpty()) return
+        val queueIndex = indexedIds.indexOfFirst {
+            it.first == player.currentMediaItemIndex
+        }
+        if (queueIndex < 0) return
         sessionPrefs.edit()
-            .putString("queue_ids", ids.joinToString(","))
-            .putLong("current_song_id", player.currentMediaItem?.mediaId?.toLongOrNull() ?: -1L)
-            .putInt("queue_index", player.currentMediaItemIndex)
+            .putString(
+                "queue_ids",
+                indexedIds.joinToString(",") { it.second.toString() }
+            )
+            .putLong("current_song_id", currentId)
+            .putInt("queue_index", queueIndex)
             .putLong("position_ms", player.currentPosition.coerceAtLeast(0))
             .putBoolean("shuffle", player.shuffleModeEnabled)
             .putInt("repeat_mode", player.repeatMode)
@@ -416,14 +543,17 @@ class PlayerController(private val context: Context) {
     }
 
     fun savedSession(): SavedSession? {
+        // Filter out any negative external-file ids an older
+        // build may have saved; they are not in the library.
         val ids = sessionPrefs.getString("queue_ids", null)
-            ?.split(",")?.mapNotNull { it.toLongOrNull() }
+            ?.split(",")?.mapNotNull { it.toLongOrNull()?.takeIf { id -> id > 0 } }
             .orEmpty()
         if (ids.isEmpty()) return null
         return SavedSession(
             queueSongIds = ids,
-            currentSongId = sessionPrefs.getLong("current_song_id", -1L).takeIf { it >= 0 },
-            queueIndex = sessionPrefs.getInt("queue_index", 0),
+            currentSongId = sessionPrefs.getLong("current_song_id", -1L).takeIf { it > 0 },
+            queueIndex = sessionPrefs.getInt("queue_index", 0)
+                .coerceIn(ids.indices),
             positionMs = sessionPrefs.getLong("position_ms", 0L),
             shuffle = sessionPrefs.getBoolean("shuffle", false),
             repeatMode = sessionPrefs.getInt("repeat_mode", Player.REPEAT_MODE_OFF),
@@ -535,6 +665,13 @@ class PlayerController(private val context: Context) {
                 reportPosition(player)
             }
         }
+        // Pause/seek/track-change/repeat changes land here via
+        // onEvents: restore or re-apply volume promptly instead
+        // of waiting for the volume loop's next tick. A volume
+        // write re-enters refresh() through onEvents, but the
+        // second pass computes the same target and writes
+        // nothing, so it cannot loop.
+        applyVolume()
     }
 
     /** Per-song artwork identity carried by a media item. */
@@ -961,6 +1098,7 @@ class PlayerController(private val context: Context) {
         sleepTotalMs = totalSec * 1000L
         sleepDeadlineMs = System.currentTimeMillis() + sleepTotalMs
         _state.value = _state.value.copy(sleepRemainingSec = totalSec)
+        applyVolume()
         sleepJob = scope.launch {
             var remaining = totalSec
             while (remaining > 0) {

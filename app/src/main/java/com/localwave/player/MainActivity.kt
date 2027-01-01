@@ -35,6 +35,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -289,6 +290,79 @@ internal fun navLabelFontSp(widthDp: Float): Float = when {
     else -> 9f
 }
 
+/**
+ * Stable id for a file opened from outside the library. MediaStore
+ * ids are positive and -1 is the "no album" sentinel, so external
+ * songs live in negative space well away from both: 64-bit FNV-1a
+ * over the URI string, masked to 62 bits, offset by 2, negated.
+ * The result is always <= -2, never 0 or -1, and the same URI
+ * always maps to the same id (the old 32-bit hashCode collided
+ * far too easily and could produce -1 itself).
+ */
+internal fun externalSongId(uriString: String): Long {
+    var hash = 0xcbf29ce484222325uL.toLong() // FNV offset basis
+    for (byte in uriString.toByteArray(Charsets.UTF_8)) {
+        hash = hash xor (byte.toLong() and 0xFFL)
+        hash *= 0x100000001b3L // FNV prime
+    }
+    return -((hash and ((1L shl 62) - 1L)) + 2L)
+}
+
+/**
+ * Read at most [maxBytes] from [input], stopping as soon as the
+ * limit is exceeded instead of loading the whole stream first
+ * (a picked "cover" or "backup" could be gigabytes). Throws
+ * [IllegalArgumentException] with [tooLargeMessage] when over.
+ */
+private fun readBoundedBytes(
+    input: java.io.InputStream,
+    maxBytes: Int,
+    tooLargeMessage: String
+): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    var total = 0
+    while (true) {
+        val read = input.read(buffer)
+        if (read < 0) break
+        total += read
+        require(total <= maxBytes) { tooLargeMessage }
+        out.write(buffer, 0, read)
+    }
+    return out.toByteArray()
+}
+
+/** PNG or JPEG magic bytes; anything else is rejected as a cover. */
+private fun isPngOrJpeg(bytes: ByteArray): Boolean {
+    val png = bytes.size >= 8 &&
+        bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+        bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte() &&
+        bytes[4] == 0x0D.toByte() && bytes[5] == 0x0A.toByte() &&
+        bytes[6] == 0x1A.toByte() && bytes[7] == 0x0A.toByte()
+    val jpeg = bytes.size >= 3 &&
+        bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() &&
+        bytes[2] == 0xFF.toByte()
+    return png || jpeg
+}
+
+/**
+ * Read a picked cover image: bounded to 2 MB while streaming and
+ * checked to really be PNG/JPEG before it is used. Throws with a
+ * plain message the caller can show as-is.
+ */
+private fun readCoverImage(
+    context: android.content.Context,
+    uri: Uri
+): ByteArray {
+    val bytes = context.contentResolver.openInputStream(uri)?.use {
+        readBoundedBytes(it, 2_000_000, "Cover image is too large (max 2 MB)")
+    } ?: error("Could not read that cover image")
+    require(isPngOrJpeg(bytes)) {
+        "That image is not a PNG or JPEG. Please choose another cover."
+    }
+    return bytes
+}
+
 private sealed interface Detail {
     // Keys, not snapshots: detail lists are re-derived from the live
     // library, so a deleted song disappears at once. A captured
@@ -404,6 +478,7 @@ private fun LocalWaveAppContent(
     val songs by vm.songs.collectAsState()
     val loading by vm.loading.collectAsState()
     val loadedOnce by vm.loadedOnce.collectAsState()
+    val libraryError by vm.libraryError.collectAsState()
     val favorites by vm.favoriteSongs.collectAsState()
     val favoriteIds by vm.favoriteIds.collectAsState()
     val recentlyPlayed by vm.recentlyPlayed.collectAsState()
@@ -896,7 +971,7 @@ private fun LocalWaveAppContent(
                 ?.use { if (it.moveToFirst()) it.getString(0) else null }
         }.getOrNull() ?: uri.lastPathSegment ?: "Audio file"
         val song = Song(
-            id = -(uri.toString().hashCode().toLong().coerceAtLeast(1)),
+            id = externalSongId(uri.toString()),
             title = name.substringBeforeLast('.'),
             artist = "Unknown artist",
             album = "Unknown album",
@@ -912,8 +987,15 @@ private fun LocalWaveAppContent(
             genre = null,
             mimeType = context.contentResolver.getType(uri)
         )
-        // Give the media controller a moment to connect.
-        kotlinx.coroutines.delay(600)
+        // Wait for the media controller to actually connect
+        // (playSongs silently does nothing before that) instead
+        // of guessing with one fixed delay; ~3 s at most, then
+        // try anyway so a slow connect never eats the open.
+        var waitedMs = 0
+        while (!vm.player.state.value.connected && waitedMs < 3_000) {
+            kotlinx.coroutines.delay(50)
+            waitedMs += 50
+        }
         vm.player.playSongs(listOf(song), source = "Opened file")
         openPlayer()
         onExternalConsumed()
@@ -1086,10 +1168,11 @@ private fun LocalWaveAppContent(
                         kotlinx.coroutines.Dispatchers.IO
                     ) {
                         context.contentResolver.openInputStream(uri)?.use {
-                            val bytes = it.readBytes()
-                            require(bytes.size <= 20_000_000) {
-                                "Backup file is too large"
-                            }
+                            // Bounded while streaming: an oversized
+                            // pick is rejected without loading it all.
+                            val bytes = readBoundedBytes(
+                                it, 20_000_000, "Backup file is too large"
+                            )
                             String(bytes, Charsets.UTF_8)
                         } ?: error("Could not open backup")
                     }
@@ -1142,6 +1225,19 @@ private fun LocalWaveAppContent(
             }
         )
         return
+    }
+
+    // Library scan failure (P3, 2.0.30): visible, retryable,
+    // previous library stays behind the dialog.
+    libraryError?.let { message ->
+        LibraryErrorDialog(
+            message = message,
+            onRetry = {
+                vm.dismissLibraryError()
+                vm.refreshLibrary()
+            },
+            onDismiss = { vm.dismissLibraryError() }
+        )
     }
 
     val play: (List<Song>, Int, Boolean, String) -> Unit =
@@ -2240,10 +2336,10 @@ private fun LocalWaveAppContent(
         TagEditorDialog(
             song = song,
             onDismiss = { tagSong = null },
-            onSaved = { title, artist, album ->
+            onSaved = { title, artist, album, warning ->
                 vm.onTagsSaved(song, title, artist, album)
                 tagSong = null
-                toast("Tags saved")
+                toast(warning ?: "Tags saved")
             },
             onError = { message -> toast(message) }
         )
@@ -2362,6 +2458,92 @@ private fun PermissionScreen(onGrant: () -> Unit) {
     }
 }
 
+/** Tag save failed; [recoverable] carries the API 29 consent
+ *  intent when Android offers one, [fileSaved] says the MP3 file
+ *  itself was already written before the failure. */
+private class TagSaveFailure(
+    message: String,
+    val recoverable: RecoverableSecurityException? = null,
+    val fileSaved: Boolean = false
+) : Exception(message)
+
+/**
+ * Write tags and update the MediaStore row, honestly: returns a
+ * warning when the MP3 file was saved but the library row could
+ * not be updated, null on full success, and throws
+ * [TagSaveFailure] when nothing (or only the file, with an API 29
+ * consent retry available) was saved. A MediaStore update that
+ * touches 0 rows or throws is never reported as success.
+ * Runs on the caller's IO dispatcher.
+ */
+private fun saveTags(
+    context: android.content.Context,
+    song: Song,
+    isMp3: Boolean,
+    title: String,
+    artist: String,
+    album: String,
+    cover: ByteArray?
+): String? {
+    var fileSaved = false
+    try {
+        if (isMp3) {
+            com.localwave.player.data.TagEditor.writeMp3Tags(
+                context, song, title, artist, album, cover
+            )
+            fileSaved = true
+        }
+        // Update MediaStore display fields so lists refresh even
+        // before a rescan. For non-MP3 this is the whole save.
+        val values = android.content.ContentValues().apply {
+            put(MediaStore.Audio.Media.TITLE, title.trim())
+            put(MediaStore.Audio.Media.ARTIST, artist.trim())
+            put(MediaStore.Audio.Media.ALBUM, album.trim())
+        }
+        val rows = try {
+            context.contentResolver.update(song.uri, values, null, null)
+        } catch (e: SecurityException) {
+            throw e // outer catch: consent retry / plain message
+        } catch (e: Exception) {
+            if (fileSaved) return LIBRARY_UPDATE_WARNING
+            throw TagSaveFailure(
+                "Could not update this song in the library. " +
+                    "Tags were not saved."
+            )
+        }
+        if (rows <= 0) {
+            if (fileSaved) return LIBRARY_UPDATE_WARNING
+            throw TagSaveFailure(
+                "Could not update this song in the library. " +
+                    "Tags were not saved."
+            )
+        }
+        return null
+    } catch (e: RecoverableSecurityException) {
+        // API 29: Android offers a one-time consent dialog.
+        throw TagSaveFailure(
+            "Permission to edit this file was not given",
+            recoverable = e,
+            fileSaved = fileSaved
+        )
+    } catch (e: SecurityException) {
+        if (fileSaved) return LIBRARY_UPDATE_WARNING
+        throw TagSaveFailure(
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                "Editing tags of files Music does not own is not " +
+                    "supported on this Android version. " +
+                    "Tags were not saved."
+            } else {
+                "Permission to edit this file was not given. " +
+                    "Tags were not saved."
+            }
+        )
+    }
+}
+
+private const val LIBRARY_UPDATE_WARNING =
+    "Tags saved in the file, but the library could not be updated"
+
 /**
  * Tag editor (1.9.0): title/artist/album/cover.
  * MP3 files get real ID3v2 writing; other formats update the
@@ -2372,7 +2554,9 @@ private fun PermissionScreen(onGrant: () -> Unit) {
 private fun TagEditorDialog(
     song: Song,
     onDismiss: () -> Unit,
-    onSaved: (String, String, String) -> Unit,
+    // Fourth value: warning when the file saved but the library
+    // row did not (null = fully saved).
+    onSaved: (String, String, String, String?) -> Unit,
     onError: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -2384,65 +2568,83 @@ private fun TagEditorDialog(
     var saving by remember { mutableStateOf(false) }
     val isMp3 = com.localwave.player.data.TagEditor.isMp3(song)
 
-    fun doSave() {
+    // Assigned once the consent launcher exists below; doSave
+    // (declared first, as the launcher callback calls it) uses
+    // this to launch the API 29 recoverable-consent intent.
+    var launchRecoverableConsent:
+        (RecoverableSecurityException) -> Unit = {}
+    fun doSave(afterConsent: Boolean = false) {
         saving = true
         scope.launch {
             val result = runCatching {
                 kotlinx.coroutines.withContext(
                     kotlinx.coroutines.Dispatchers.IO
                 ) {
-                    if (isMp3) {
-                        com.localwave.player.data.TagEditor.writeMp3Tags(
-                            context, song, title, artist, album, cover
-                        )
-                    }
-                    // Update MediaStore display fields so lists
-                    // refresh even before a rescan.
-                    val values = android.content.ContentValues().apply {
-                        put(MediaStore.Audio.Media.TITLE, title.trim())
-                        put(MediaStore.Audio.Media.ARTIST, artist.trim())
-                        put(MediaStore.Audio.Media.ALBUM, album.trim())
-                    }
-                    runCatching {
-                        context.contentResolver.update(song.uri, values, null, null)
-                    }
+                    saveTags(
+                        context, song, isMp3,
+                        title, artist, album, cover
+                    )
                 }
             }
             saving = false
-            if (result.isSuccess) onSaved(title, artist, album)
-            else onError(
-                result.exceptionOrNull()?.message
-                    ?: "Could not save tags"
-            )
+            val failure = result.exceptionOrNull()
+            when {
+                result.isSuccess ->
+                    onSaved(title, artist, album, result.getOrNull())
+                // API 29: ask once via the recoverable-consent
+                // intent, then retry the whole save (rewriting
+                // the MP3 is idempotent). Never loop on it.
+                failure is TagSaveFailure &&
+                    failure.recoverable != null && !afterConsent ->
+                    launchRecoverableConsent(failure.recoverable)
+                failure is TagSaveFailure && failure.fileSaved ->
+                    onSaved(
+                        title, artist, album, LIBRARY_UPDATE_WARNING
+                    )
+                else -> onError(
+                    failure?.message ?: "Could not save tags"
+                )
+            }
         }
     }
 
     val consentLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) doSave()
-        else onError("Permission to edit this file was not given")
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            doSave(afterConsent = true)
+        } else onError("Permission to edit this file was not given")
+    }
+    launchRecoverableConsent = { error ->
+        runCatching {
+            consentLauncher.launch(
+                IntentSenderRequest.Builder(
+                    error.userAction.actionIntent.intentSender
+                ).build()
+            )
+        }.onFailure {
+            onError("Permission to edit this file was not given")
+        }
     }
     val coverLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val bytes = kotlinx.coroutines.withContext(
+                val result = kotlinx.coroutines.withContext(
                     kotlinx.coroutines.Dispatchers.IO
                 ) {
-                    runCatching {
-                        context.contentResolver.openInputStream(uri)?.use {
-                            val data = it.readBytes()
-                            require(data.size <= 2_000_000) {
-                                "Cover image is too large (max 2 MB)"
-                            }
-                            data
-                        }
-                    }.getOrNull()
+                    // Bounded stream read + PNG/JPEG check;
+                    // failures carry a plain message to show.
+                    runCatching { readCoverImage(context, uri) }
                 }
-                if (bytes != null) cover = bytes
-                else onError("Could not read that cover image")
+                result.onSuccess { cover = it }
+                    .onFailure {
+                        onError(
+                            it.message
+                                ?: "Could not read that cover image"
+                        )
+                    }
             }
         }
     }
@@ -2521,13 +2723,40 @@ private fun TagEditorDialog(
                                     pending.intentSender
                                 ).build()
                             )
-                        }.onFailure { doSave() }
+                        }.onFailure {
+                            // Never save without the consent we
+                            // just failed to ask for.
+                            onError(
+                                "Could not ask permission to edit " +
+                                    "this file. Tags were not saved."
+                            )
+                        }
                     } else doSave()
                 }
             ) { Text(if (saving) "Saving…" else "Save") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+/** Retryable library-scan error dialog (P3, 2.0.30). */
+@Composable
+private fun LibraryErrorDialog(
+    message: String,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Library scan failed") },
+        text = { Text(message) },
+        confirmButton = {
+            Button(onClick = onRetry) { Text("Retry") }
+        },
+        dismissButton = {
+            Button(onClick = onDismiss) { Text("Dismiss") }
         }
     )
 }

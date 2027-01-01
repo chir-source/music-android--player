@@ -24,6 +24,11 @@ import com.localwave.player.util.sleepShouldPause
 import com.localwave.player.util.lyricSnippet
 import com.localwave.player.util.settingsSectionVisible
 import com.localwave.player.util.isMusicBackup
+import com.localwave.player.util.validatedBackupSetting
+import com.localwave.player.util.isLibrarySongId
+import com.localwave.player.util.libraryScanErrorMessage
+import com.localwave.player.util.EditedSongOverride
+import com.localwave.player.util.editedOverrideStillNeeded
 import com.localwave.player.util.jsonEscape
 import com.localwave.player.util.DuplicateInput
 import com.localwave.player.util.LyricLine
@@ -116,6 +121,7 @@ import com.localwave.player.util.rootFingerDelta
 import com.localwave.player.util.sheetTravelPx
 import com.localwave.player.util.pullProgress
 import com.localwave.player.util.shouldMinimisePull
+import com.localwave.player.util.queueSheetShouldClose
 import com.localwave.player.util.swipeArtAction
 import com.localwave.player.util.pagerDragOffset
 import com.localwave.player.util.pagerReleaseAction
@@ -402,6 +408,18 @@ class UtilsTest {
         assertFalse(shouldMinimisePull(10f, 3000f, threshold))
         // Upward fling never minimises by itself.
         assertFalse(shouldMinimisePull(60f, -2000f, threshold))
+    }
+
+    @Test
+    fun queueSheetCloseThreshold() {
+        val t = 72f
+        assertFalse(queueSheetShouldClose(0f, 3000f, t)) // pure fling to top
+        assertFalse(queueSheetShouldClose(71f, 0f, t))
+        assertTrue(queueSheetShouldClose(72f, 0f, t))
+        assertTrue(queueSheetShouldClose(30f, 900f, t))
+        assertFalse(queueSheetShouldClose(10f, 3000f, t))
+        assertFalse(queueSheetShouldClose(60f, -2000f, t))
+        assertTrue(queueSheetShouldClose(200f, -500f, t))
     }
 
     @Test
@@ -1602,5 +1620,71 @@ class UtilsTest {
         // Bounds orientation mapping.
         assertEquals(300 to 120, widgetBoundsDp(300, 500, 60, 120, false))
         assertEquals(500 to 60, widgetBoundsDp(300, 500, 60, 120, true))
+    }
+
+    @Test
+    fun audit2030BackupSettingsAndGuards() {
+        // Valid settings pass with exact types.
+        assertEquals("DARK", validatedBackupSetting("theme", "DARK"))
+        assertEquals(true, validatedBackupSetting("gapless", true))
+        assertEquals(false, validatedBackupSetting("gapless", false))
+        assertEquals(10, validatedBackupSetting("double_tap_seek_sec", 10))
+        assertEquals(4, validatedBackupSetting("crossfade_sec", 4L))
+        assertEquals(
+            setOf("liked", "most"),
+            validatedBackupSetting("pinned_playlists", listOf("liked", "most"))
+        )
+        // Type-poisoned / unknown / out-of-range settings are skipped.
+        assertEquals(null, validatedBackupSetting("theme", true))
+        assertEquals(null, validatedBackupSetting("theme", "NEON"))
+        assertEquals(null, validatedBackupSetting("gapless", "yes"))
+        assertEquals(null, validatedBackupSetting("gapless", 1))
+        assertEquals(null, validatedBackupSetting("crossfade_sec", 3))
+        assertEquals(null, validatedBackupSetting("crossfade_sec", 4.0))
+        assertEquals(null, validatedBackupSetting("unknown_key", true))
+        assertEquals(null, validatedBackupSetting("loudness_1_2", 0.5))
+        assertEquals(
+            null,
+            validatedBackupSetting("pinned_playlists", listOf("ok", 7))
+        )
+        assertEquals(
+            null,
+            validatedBackupSetting("playlist_entry_order", "x".repeat(20_001))
+        )
+        // External (negative) ids never write library stats/positions.
+        assertTrue(isLibrarySongId(42L))
+        assertEquals(false, isLibrarySongId(-42L))
+        assertEquals(false, isLibrarySongId(0L))
+        // Scan errors are plain and mention the preserved library.
+        assertTrue(libraryScanErrorMessage(true, null).contains("permission"))
+        assertTrue(
+            libraryScanErrorMessage(false, "boom")
+                .contains("previous library")
+        )
+    }
+
+    @Test
+    fun audit2030EditedOverrideEviction() {
+        val edited = EditedSongOverride("New", "A", "B", 100L)
+        // MediaStore still stale: keep the override.
+        assertTrue(
+            editedOverrideStillNeeded(
+                edited, EditedSongOverride("Old", "A", "B", 90L)
+            )
+        )
+        // MediaStore caught up: evict.
+        assertEquals(
+            false,
+            editedOverrideStillNeeded(
+                edited, EditedSongOverride("New", "A", "B", 100L)
+            )
+        )
+        // A newer external edit wins over the stale override.
+        assertEquals(
+            false,
+            editedOverrideStillNeeded(
+                edited, EditedSongOverride("Other", "A", "B", 101L)
+            )
+        )
     }
 }
