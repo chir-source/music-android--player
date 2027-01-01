@@ -110,6 +110,7 @@ import kotlin.math.abs
 data class NativePlayerActions(
     val artShape: ArtShape = ArtShape.SQUARE,
     val swipeArtwork: Boolean = true,
+    val playerSlideGestures: Boolean = true,
     val doubleTapSeekSec: Int = 10,
     val onAddToPlaylist: (Long?) -> Unit = {},
     val onEditTags: (Long?) -> Unit = {},
@@ -291,6 +292,90 @@ class NativePlayerView(
         if (queueOverlay == null) return false
         closeQueue()
         return true
+    }
+
+    // Slide down anywhere to the mini player / slide up anywhere
+    // to open the queue (2.0.25). The parent intercepts only a
+    // clearly vertical drag past touch slop, so taps, the seek
+    // bar and horizontal artwork swipes keep their own gestures.
+    // Never while the queue overlay is open (its list owns touch).
+    private var slideDownX = 0f
+    private var slideDownY = 0f
+    private var slideDownTime = 0L
+    private var slideOpenedQueue = false
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (!actions.playerSlideGestures || queueOverlay != null) {
+            return super.onInterceptTouchEvent(ev)
+        }
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                slideDownX = ev.rawX
+                slideDownY = ev.rawY
+                slideDownTime = ev.eventTime
+                slideOpenedQueue = false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = ev.rawX - slideDownX
+                val dy = ev.rawY - slideDownY
+                val slop = ViewConfiguration.get(context)
+                    .scaledTouchSlop
+                if (abs(dy) > slop && abs(dy) >= abs(dx) * 0.75f) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
+            }
+        }
+        return super.onInterceptTouchEvent(ev)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!actions.playerSlideGestures || queueOverlay != null &&
+            !slideOpenedQueue
+        ) return super.onTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                val dy = event.rawY - slideDownY
+                if (dy > 0f) {
+                    sheet.translationY = dy * 0.9f
+                } else if (dy < -dp(72) && !slideOpenedQueue) {
+                    slideOpenedQueue = true
+                    sheet.translationY = 0f
+                    showQueue()
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val dy = event.rawY - slideDownY
+                val elapsed = (event.eventTime - slideDownTime)
+                    .coerceAtLeast(1L)
+                val velocityY = dy * 1000f / elapsed
+                val cancelled =
+                    event.actionMasked == MotionEvent.ACTION_CANCEL
+                when {
+                    slideOpenedQueue -> sheet.translationY = 0f
+                    !cancelled && dy > dp(72) -> {
+                        sheet.animate()
+                            .translationY(height.toFloat())
+                            .setDuration(200)
+                            .withEndAction {
+                                sheet.translationY = 0f
+                                onClose()
+                            }.start()
+                    }
+                    !cancelled && (dy < -dp(72) ||
+                        dy < -dp(24) && velocityY < -700f) -> {
+                        sheet.translationY = 0f
+                        showQueue()
+                    }
+                    else -> sheet.animate().translationY(0f)
+                        .setDuration(160).start()
+                }
+                slideOpenedQueue = false
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
     }
 
     /** Dark muted cover-colour gradient, near-black at the bottom. */
@@ -508,13 +593,13 @@ class NativePlayerView(
         val dm = resources.displayMetrics
         val widthDp = dm.widthPixels / dm.density
         val heightDp = dm.heightPixels / dm.density
-        val artDp = minOf(widthDp - 40f, heightDp - 432f)
+        val artDp = minOf(widthDp - 40f, heightDp - 448f)
             .coerceIn(180f, 440f)
         val artSize = dp(artDp.toInt())
         // 2.0.24 fullscreen: grow into lower free space, pushing
         // title/controls down (width unchanged).
         val expandedExtra = if (artExpanded)
-            dp((heightDp - 432f - artDp).toInt().coerceIn(0, 72))
+            dp((heightDp - 448f - artDp).toInt().coerceIn(0, 72))
             else 0
         artSizePx = artSize
         normalArtSizePx = artSize
@@ -575,6 +660,11 @@ class NativePlayerView(
             orientation = LinearLayout.VERTICAL
         }
         titleView = label(24f, Color.WHITE, bold = true).apply {
+            // Reserve two lines always (2.0.25): a two-line song
+            // name occupies the same layout as a one-line name,
+            // so the player cannot start scrolling. This route
+            // has no volume slider (removed in 2.0.15).
+            minLines = 2
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
             text = "Nothing playing"
@@ -1721,7 +1811,7 @@ class NativePlayerView(
             addView(actionsRow, matchWrap().apply { topMargin = dp(8) })
             addView(label(12f, MUTED).apply {
                 text = "Tap to play \u2022 hold and drag to " +
-                    "reorder \u2022 \u22ee for more"
+                    "reorder \u2022 \u22ee to delete or for more"
             }, matchWrap().apply { topMargin = dp(6) })
         }
         fun refreshHeader() {
@@ -2230,20 +2320,28 @@ class NativePlayerView(
             .show()
     }
 
+    private var queueUndoToken = 0
+
     private fun removeQueueRow(row: QueueRow.SongRow) {
-        val state = controller.state.value
+        // Delete any queue entry, including the playing song
+        // (2.0.25). Only the queue entry goes, never the file.
         val liveIndex = liveQueueIndex(row)
-        if (liveIndex < 0 || liveIndex == state.queueIndex ||
-            state.queue.size <= 1
-        ) return
-        controller.removeFromQueue(liveIndex)
+        if (liveIndex < 0) return
+        if (!controller.removeQueueEntry(row.item.entryId, liveIndex)) {
+            return
+        }
         // Undo bar inside the queue overlay, not a dialog over
         // it: no extra window to intercept the next tap/drag.
         queueUndoBar?.let { bar ->
+            val token = ++queueUndoToken
             bar.findViewWithTag<TextView>("queue-undo-text").text =
-                "Removed \u201c${row.item.title}\u201d from queue"
+                "Deleted \u201c${row.item.title}\u201d from queue"
             bar.visibility = View.VISIBLE
-            bar.postDelayed({ bar.visibility = View.GONE }, 6000)
+            bar.postDelayed({
+                if (token == queueUndoToken) {
+                    bar.visibility = View.GONE
+                }
+            }, 6000)
         }
     }
 
@@ -2308,12 +2406,10 @@ class NativePlayerView(
         menu.menu.add("Edit tags").setOnMenuItemClickListener {
             actions.onEditTags(row.item.songId); true
         }
-        if (section != 0) {
-            menu.menu.add("Remove from queue")
-                .setOnMenuItemClickListener {
-                    removeQueueRow(row); true
-                }
-        }
+        menu.menu.add("Delete from queue")
+            .setOnMenuItemClickListener {
+                removeQueueRow(row); true
+            }
         menu.show()
     }
 
@@ -2524,8 +2620,9 @@ class NativePlayerView(
                     IconKind.EQUALIZER else IconKind.PAUSE
             holder.dragHandle.visibility =
                 if (now) View.GONE else View.VISIBLE
-            holder.menuButton.visibility =
-                if (now) View.GONE else View.VISIBLE
+            // Menu on every row including Now playing (2.0.25),
+            // so the playing song can be deleted from the queue.
+            holder.menuButton.visibility = View.VISIBLE
             holder.menuButton.contentDescription =
                 "Queue options for ${item.title}"
             holder.menuButton.setOnClickListener { anchor ->

@@ -3,7 +3,7 @@
 A full-featured, completely offline music player for the audio files already
 stored on your phone. No account, no streaming, no internet permission.
 
-**Package:** `com.localwave.player` · **Version:** 2.0.24 (build 70) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
+**Package:** `com.localwave.player` · **Version:** 2.0.25 (build 71) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
 
 ## Screenshots
 
@@ -59,8 +59,10 @@ stored on your phone. No account, no streaming, no internet permission.
   YouTube Music (deep behind white text in dark appearance, bright
   behind black text in light), smoothly changing from song to song;
   songs with no cover art keep the plain theme background
-- **Pull down anywhere** on the player screen to minimise it back to the
-  mini player (or tap the down arrow); opening, minimising and changing
+- **Slide down anywhere** on the player screen to minimise it back to the
+  mini player, and **slide up anywhere** to open the queue — no extra
+  button needed (Settings → Playback → Slide player up / down, on by
+  default; the down arrow and queue icon remain). Opening, minimising and changing
   songs animate smoothly — the player rises from / sinks back to the
   mini player and covers slide in the direction of the swipe
 - **Swipe the artwork** like YouTube Music: at rest only the current
@@ -82,7 +84,7 @@ stored on your phone. No account, no streaming, no internet permission.
 - **Play queue**: "Playing from" shows where the queue came from
   (playlist, album, artist, folder, Liked/Most/Recent, Songs, Search);
   Now playing pinned at the top, then Next up (hold-drag to reorder,
-  swipe sideways to remove with Undo, Move up/down and Play next in
+  swipe sideways to delete with Undo, Move up/down and Play next in
   each song's menu), then Played earlier. **Save as playlist** saves
   the whole queue in order, **Shuffle next up** shuffles only the
   upcoming songs, and adding a song already in the queue asks first.
@@ -100,7 +102,9 @@ stored on your phone. No account, no streaming, no internet permission.
 - **Crossfade** (Settings → Playback, Off/2/4/6 seconds, off by default):
   each song fades out at the end and the next fades in
 - **Playback speed** 0.5×–2×
-- Device **volume slider**, system **equalizer** panel
+- Device **volume slider** (Settings → Playback → Volume slider on
+  player; turn it off and a two-line song name fits without the
+  player screen scrolling), system **equalizer** panel
 - **Lyrics**: put a same-name `.lrc` file beside a song (e.g. `song.lrc` next to
   `song.mp3`) and lines highlight and auto-scroll in time with playback;
   tap a line to jump to it
@@ -216,6 +220,18 @@ text. The libraries it is built with (AndroidX, Media3, Kotlin,
 kotlinx.coroutines and Guava) are used under the Apache License,
 Version 2.0; their full licence text is in the app under
 Settings → About → Open-source licenses.
+
+### New in 2.0.25
+
+- Settings → Playback → **Volume slider on player**: turn the
+  player volume slider off; a two-line song name then fits
+  without the player screen scrolling.
+- **Slide down anywhere** on the player to the mini player and
+  **slide up anywhere** to open the queue, no extra button
+  needed (Settings → Playback → Slide player up / down).
+- **Delete from queue** in every queue song's ⋮ menu, including
+  the playing song, with Undo. Only the queue entry is deleted;
+  the song file stays on the phone.
 
 ### New in 2.0.9 (local test build)
 

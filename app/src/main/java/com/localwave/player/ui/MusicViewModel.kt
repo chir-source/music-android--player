@@ -133,6 +133,20 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     private val _swipeArtwork = MutableStateFlow(prefs.getBoolean("swipe_artwork", true))
     val swipeArtwork: StateFlow<Boolean> = _swipeArtwork.asStateFlow()
 
+    /** Volume slider on the player screen (2.0.25, default on). */
+    private val _showVolumeSlider =
+        MutableStateFlow(prefs.getBoolean("show_volume_slider", true))
+    val showVolumeSlider: StateFlow<Boolean> = _showVolumeSlider.asStateFlow()
+
+    /**
+     * Slide down anywhere on the player to the mini player and
+     * slide up anywhere to open the queue (2.0.25, default on).
+     */
+    private val _playerSlideGestures =
+        MutableStateFlow(prefs.getBoolean("player_slide_gestures", true))
+    val playerSlideGestures: StateFlow<Boolean> =
+        _playerSlideGestures.asStateFlow()
+
     /** Crossfade length in seconds (0 = off, default). */
     /**
      * Saved order of the Playlists list entries (1.6.6): Liked /
@@ -841,6 +855,9 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         _resumePosition.value = prefs.getBoolean("resume_position", true)
         _nextResume.value = prefs.getBoolean("next_resume", true)
         _swipeArtwork.value = prefs.getBoolean("swipe_artwork", true)
+        _showVolumeSlider.value = prefs.getBoolean("show_volume_slider", true)
+        _playerSlideGestures.value =
+            prefs.getBoolean("player_slide_gestures", true)
         _smartContinue.value = prefs.getBoolean("smart_continue", false)
         player.smartContinueEnabled = _smartContinue.value
         _crossfadeSec.value = prefs.getInt("crossfade_sec", 0)
@@ -909,6 +926,16 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     fun setSwipeArtwork(enabled: Boolean) {
         _swipeArtwork.value = enabled
         prefs.edit().putBoolean("swipe_artwork", enabled).apply()
+    }
+
+    fun setShowVolumeSlider(enabled: Boolean) {
+        _showVolumeSlider.value = enabled
+        prefs.edit().putBoolean("show_volume_slider", enabled).apply()
+    }
+
+    fun setPlayerSlideGestures(enabled: Boolean) {
+        _playerSlideGestures.value = enabled
+        prefs.edit().putBoolean("player_slide_gestures", enabled).apply()
     }
 
     fun setDoubleTapSeekSec(seconds: Int) {

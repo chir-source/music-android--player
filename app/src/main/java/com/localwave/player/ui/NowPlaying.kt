@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.PaddingValues
@@ -155,6 +156,7 @@ import com.localwave.player.util.GestureAxis
 import com.localwave.player.util.SwipeArtAction
 import com.localwave.player.util.gestureAxis
 import com.localwave.player.util.miniSwipeUpOpens
+import com.localwave.player.util.playerArtworkHeightDp
 import com.localwave.player.util.pullTravelFraction
 import com.localwave.player.util.rootFingerDelta
 import com.localwave.player.util.sheetTravelPx
@@ -339,6 +341,8 @@ fun NowPlayingScreen(
     artShape: com.localwave.player.data.ArtShape =
         com.localwave.player.data.ArtShape.SQUARE,
     swipeArtwork: Boolean = true,
+    showVolumeSlider: Boolean = true,
+    playerSlideGestures: Boolean = true,
     // 0 = mini player only, 1 = full player. Owned by the app root,
     // which morphs this screen (travel/scale/fade) with it; the pull
     // gesture below drives it through the callbacks so minimising
@@ -460,6 +464,17 @@ fun NowPlayingScreen(
     // could interrupt an ongoing pull).
     val currentOnPullDrag by rememberUpdatedState(onPullDrag)
     val currentOnPullRelease by rememberUpdatedState(onPullRelease)
+    val currentOnOpenQueue by rememberUpdatedState(onOpenQueue)
+    val currentSlideGestures by rememberUpdatedState(playerSlideGestures)
+    // One queue opening per slide-up gesture, however many of the
+    // artwork / nested-scroll / row detectors see the same finger.
+    var queueOpenedAtMs by remember { mutableStateOf(0L) }
+    fun openQueueOnce() {
+        val now = System.currentTimeMillis()
+        if (now - queueOpenedAtMs < 900L) return
+        queueOpenedAtMs = now
+        currentOnOpenQueue()
+    }
     val currentExpandProgress by rememberUpdatedState(expandProgress)
     // Direction the user just asked for (swipe / Next / Previous), so
     // the cover slides the right way even on a shuffle jump. It goes
@@ -612,12 +627,29 @@ fun NowPlayingScreen(
     // a small pull keeps progress above 0.999 while artGestureActive
     // is false outside the artwork.)
     var nestedPullBase by remember { mutableFloatStateOf(1f) }
+    var nestedQueueSwipePx by remember { mutableFloatStateOf(0f) }
     val pullConnection = remember(scrollState, pullThresholdPx, screenHeightPx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
                 if (artGestureActive) return Offset.Zero
-                val pullingDown = available.y > 0f &&
+                // Slide up from any position opens the queue
+                // (2.0.25): intercept upward travel before the
+                // player content scrolls, unless this same finger
+                // is pushing a pull-down back up.
+                if (currentSlideGestures && available.y < 0f &&
+                    pullOffset.value <= 0f
+                ) {
+                    nestedQueueSwipePx += -available.y
+                    if (nestedQueueSwipePx >= pullThresholdPx) {
+                        nestedQueueSwipePx = 0f
+                        openQueueOnce()
+                    }
+                    return Offset(0f, available.y)
+                }
+                if (available.y > 0f) nestedQueueSwipePx = 0f
+                val pullingDown = currentSlideGestures &&
+                    available.y > 0f &&
                     (scrollState.value == 0 || pullOffset.value > 0f)
                 val pushingBack = available.y < 0f && pullOffset.value > 0f
                 if (!pullingDown && !pushingBack) return Offset.Zero
@@ -634,6 +666,15 @@ fun NowPlayingScreen(
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
+                if (nestedQueueSwipePx > 0f && !artGestureActive) {
+                    val swipe = nestedQueueSwipePx
+                    nestedQueueSwipePx = 0f
+                    if (currentSlideGestures && miniSwipeUpOpens(
+                            -swipe, available.y, pullThresholdPx
+                        )
+                    ) openQueueOnce()
+                    return available
+                }
                 if (pullOffset.value <= 0f || artGestureActive) {
                     return Velocity.Zero
                 }
@@ -650,6 +691,107 @@ fun NowPlayingScreen(
             }
         }
     }
+    // Player layout fit (2.0.25): with the volume slider hidden,
+    // reserve a two-line title plus every control row and cap the
+    // artwork by what is left, so the player never scrolls just
+    // because a song name wrapped to two lines.
+    val playerConfig =
+        androidx.compose.ui.platform.LocalConfiguration.current
+    val desiredArtHeightDp = run {
+        val cover = (playerConfig.screenWidthDp - 48).coerceAtLeast(160)
+        if (artExpanded) cover + (playerConfig.screenHeightDp - 432 -
+            cover).coerceIn(0, 72) else cover
+    }
+    val reservedPlayerDp = 84f +
+        (if (artExpanded) 6f else 12f) +
+        92f * density.fontScale + 10f + 48f +
+        18f * density.fontScale + 8f + 92f + 12f +
+        (74f + 16f * density.fontScale) + 12f + 12f
+    val fittedArtHeightDp = playerArtworkHeightDp(
+        desiredArtHeightDp.toFloat(),
+        screenHeightDp.toFloat(),
+        reservedPlayerDp,
+        showVolumeSlider
+    ).dp
+
+    // Slide down / up starting on a control row (header, title,
+    // transport, tools): taps on the buttons inside still work,
+    // a vertical drag past touch slop belongs to the slide.
+    // Sliders keep their own gesture; the artwork has its unified
+    // detector; empty areas go through nested scroll above.
+    fun Modifier.playerSlide(): Modifier =
+        if (!playerSlideGestures) this else this.pointerInput(
+            pullThresholdPx, screenHeightPx
+        ) {
+            var totalDy = 0f
+            var baseProgress = 1f
+            var openedQueue = false
+            val tracker = VelocityTracker()
+            detectVerticalDragGestures(
+                onDragStart = {
+                    totalDy = 0f
+                    openedQueue = false
+                    baseProgress = currentExpandProgress()
+                    tracker.resetTracking()
+                },
+                onVerticalDrag = { change, amount ->
+                    change.consume()
+                    totalDy += amount
+                    tracker.addPosition(
+                        change.uptimeMillis, Offset(0f, totalDy)
+                    )
+                    when {
+                        totalDy > 0f -> {
+                            pullOffset.value = totalDy
+                            currentOnPullDrag(
+                                baseProgress,
+                                pullTravelFraction(
+                                    totalDy, screenHeightPx
+                                )
+                            )
+                        }
+                        totalDy <= -pullThresholdPx && !openedQueue -> {
+                            openedQueue = true
+                            openQueueOnce()
+                        }
+                    }
+                },
+                onDragEnd = {
+                    val velocityY = tracker.calculateVelocity().y
+                    when {
+                        openedQueue -> Unit
+                        totalDy < 0f && miniSwipeUpOpens(
+                            totalDy, velocityY, pullThresholdPx
+                        ) -> openQueueOnce()
+                        totalDy > 0f -> {
+                            val minimise = shouldMinimisePull(
+                                pullOffset.value, velocityY,
+                                pullThresholdPx
+                            )
+                            if (!minimise) pullScope.launch {
+                                animatePullOffsetTo(0f, 220)
+                            } else pullOffset.value = 0f
+                            pullScope.launch {
+                                currentOnPullRelease(minimise)
+                            }
+                        }
+                    }
+                    totalDy = 0f
+                },
+                onDragCancel = {
+                    if (pullOffset.value > 0f) {
+                        pullScope.launch {
+                            animatePullOffsetTo(0f, 220)
+                        }
+                        pullScope.launch {
+                            currentOnPullRelease(false)
+                        }
+                    }
+                    totalDy = 0f
+                }
+            )
+        }
+
     // Dynamic background: the shared vivid cover-art gradient used by
     // every screen (extracted once at the app root). With no cover art
     // the strength is zero and this is the plain theme background.
@@ -668,23 +810,20 @@ fun NowPlayingScreen(
         // column layout never changes, so title/seek/transport/
         // volume/tools stay exactly where they were.
         if (artExpanded) {
-            val config =
-                androidx.compose.ui.platform.LocalConfiguration.current
-            val screenWidthDp = config.screenWidthDp
-            val expandedCoverDp = (screenWidthDp - 48).dp
+            val screenWidthDp = playerConfig.screenWidthDp
             // 2.0.24: use the lower free space — artwork grows
             // taller and everything below is pushed down.
-            val expandedExtraDp = (config.screenHeightDp - 432 -
-                (screenWidthDp - 48)).coerceIn(0, 72).dp
+            // 2.0.25: fittedArtHeightDp caps it when the volume
+            // slider is hidden so nothing scrolls.
             Box(
                 Modifier.fillMaxWidth()
-                    .height(84.dp + expandedCoverDp + expandedExtraDp)
+                    .height(84.dp + fittedArtHeightDp)
                     .graphicsLayer { translationX = pagerOffsetPx }
             ) {
                 PagerArtwork(
                     artwork = anchorItem?.artwork ?: state.artwork,
                     size = screenWidthDp.dp,
-                    height = 84.dp + expandedCoverDp + expandedExtraDp,
+                    height = 84.dp + fittedArtHeightDp,
                     expanded = true,
                     round = false,
                     original = false,
@@ -716,7 +855,10 @@ fun NowPlayingScreen(
                     )
             )
             Spacer(Modifier.height(8.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().playerSlide(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 IconButton(onClick = onClose) {
                     Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Close player",
                         tint = MaterialTheme.colorScheme.onSurface)
@@ -760,11 +902,7 @@ fun NowPlayingScreen(
                 // with side margins — neighbours enter only while
                 // dragging, like YouTube Music.
                 val coverDp = maxWidth
-                val artHeightDp = if (artExpanded) coverDp +
-                    (androidx.compose.ui.platform.LocalConfiguration
-                        .current.screenHeightDp - 432 -
-                        coverDp.value.toInt()).coerceIn(0, 72).dp
-                    else coverDp
+                val artHeightDp = fittedArtHeightDp
                 val gapDp = 16.dp
                 val pagePx = with(density) { (coverDp + gapDp).toPx() }
                 LaunchedEffect(pagePx) { pagerPagePx = pagePx }
@@ -898,17 +1036,30 @@ fun NowPlayingScreen(
                                                 currentHasNext
                                             )
                                         GestureAxis.VERTICAL -> {
-                                            val pull =
-                                                totalDy.coerceAtLeast(0f)
-                                            pullOffset.value = pull
-                                            currentOnPullDrag(
-                                                baseProgress,
-                                                pullTravelFraction(
-                                                    pull, screenHeightPx
+                                            if (!currentSlideGestures) {
+                                                // Slide gestures off:
+                                                // artwork drag does
+                                                // nothing vertically.
+                                            } else if (totalDy < 0f) {
+                                                // Slide up anywhere:
+                                                // open the queue once
+                                                // past the threshold.
+                                                if (totalDy <=
+                                                    -pullThresholdPx
+                                                ) openQueueOnce()
+                                            } else {
+                                                val pull =
+                                                    totalDy.coerceAtLeast(0f)
+                                                pullOffset.value = pull
+                                                currentOnPullDrag(
+                                                    baseProgress,
+                                                    pullTravelFraction(
+                                                        pull, screenHeightPx
+                                                    )
                                                 )
-                                            )
-                                            lastProgress =
-                                                currentExpandProgress()
+                                                lastProgress =
+                                                    currentExpandProgress()
+                                            }
                                         }
                                         GestureAxis.NONE -> Unit
                                     }
@@ -944,19 +1095,29 @@ fun NowPlayingScreen(
                                                     externalOldArtwork = null
                                                 }
                                             }
-                                            val minimise =
-                                                shouldMinimisePull(
-                                                    pullOffset.value,
-                                                    velocity.y,
-                                                    pullThresholdPx
-                                                )
-                                            if (!minimise) {
+                                            if (currentSlideGestures &&
+                                                totalDy < 0f
+                                            ) {
+                                                if (miniSwipeUpOpens(
+                                                        totalDy, velocity.y,
+                                                        pullThresholdPx
+                                                    )
+                                                ) openQueueOnce()
+                                            } else if (currentSlideGestures) {
+                                                val minimise =
+                                                    shouldMinimisePull(
+                                                        pullOffset.value,
+                                                        velocity.y,
+                                                        pullThresholdPx
+                                                    )
+                                                if (!minimise) {
+                                                    pullScope.launch {
+                                                        animatePullOffsetTo(0f, 220)
+                                                    }
+                                                } else pullOffset.value = 0f
                                                 pullScope.launch {
-                                                    animatePullOffsetTo(0f, 220)
+                                                    currentOnPullRelease(minimise)
                                                 }
-                                            } else pullOffset.value = 0f
-                                            pullScope.launch {
-                                                currentOnPullRelease(minimise)
                                             }
                                         }
                                         GestureAxis.NONE -> Unit
@@ -1111,9 +1272,17 @@ fun NowPlayingScreen(
                 }
             }
             // Full screen: title starts just after the blend.
-            Spacer(Modifier.height(if (artExpanded) 6.dp else 24.dp))
+            // Volume slider hidden: tighter gap, part of the
+            // no-scroll fit for a two-line title (2.0.25).
+            Spacer(Modifier.height(
+                if (artExpanded) 6.dp
+                else if (showVolumeSlider) 24.dp else 12.dp
+            ))
 
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().playerSlide(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 if (plainPlayerTransition) {
                     PlayerTitle(
                         (anchorItem?.title ?: state.title)
@@ -1123,7 +1292,8 @@ fun NowPlayingScreen(
                             anchorItem?.album ?: state.album
                         ).filter { it.isNotBlank() }
                             .joinToString(" • "),
-                        Modifier.weight(1f)
+                        Modifier.weight(1f),
+                        reserveTwoLines = !showVolumeSlider
                     )
                 } else AnimatedContent(
                     targetState = Triple(
@@ -1151,7 +1321,10 @@ fun NowPlayingScreen(
                     label = "playerTitle",
                     modifier = Modifier.weight(1f)
                 ) { (_, title, subtitle) ->
-                    PlayerTitle(title, subtitle)
+                    PlayerTitle(
+                        title, subtitle,
+                        reserveTwoLines = !showVolumeSlider
+                    )
                 }
                 IconButton(onClick = onToggleFavorite, enabled = currentSong != null) {
                     Icon(
@@ -1188,7 +1361,7 @@ fun NowPlayingScreen(
 
             Spacer(Modifier.height(8.dp))
             Row(
-                Modifier.fillMaxWidth()
+                Modifier.fillMaxWidth().playerSlide()
                     .background(
                         MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
                         RoundedCornerShape(40.dp)
@@ -1260,12 +1433,18 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(Modifier.height(18.dp))
-            VolumeRow()
-            Spacer(Modifier.height(14.dp))
+            if (showVolumeSlider) {
+                Spacer(Modifier.height(18.dp))
+                VolumeRow()
+                Spacer(Modifier.height(14.dp))
+            } else {
+                // Slider removed by Settings: the freed height is
+                // what lets a two-line title fit with no scrolling.
+                Spacer(Modifier.height(12.dp))
+            }
 
             Row(
-                Modifier.fillMaxWidth()
+                Modifier.fillMaxWidth().playerSlide()
                     .background(
                         MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
                         RoundedCornerShape(28.dp)
@@ -1717,8 +1896,19 @@ private fun SeekBubble(forward: Boolean, totalSec: Int, modifier: Modifier = Mod
 }
 
 @Composable
-private fun PlayerTitle(title: String, subtitle: String, modifier: Modifier = Modifier) {
-    Column(modifier) {
+private fun PlayerTitle(
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    reserveTwoLines: Boolean = false
+) {
+    // Reserve the two-line title height when the volume slider
+    // is hidden, so one-line and two-line songs occupy exactly
+    // the same layout and nothing shifts or scrolls (2.0.25).
+    Column(
+        if (reserveTwoLines) modifier.heightIn(min = 92.dp)
+        else modifier
+    ) {
         Text(title, style = MaterialTheme.typography.headlineSmall,
             color = MaterialTheme.colorScheme.onSurface,
             fontWeight = FontWeight.Bold, maxLines = 2,
@@ -1850,7 +2040,9 @@ private fun QueueSectionHeader(title: String, count: Int) {
  * - "Played earlier" sits below, muted; tap to play it again.
  * - Every row: tap to play, swipe sideways to remove with Undo,
  *   and a ⋮ menu (Move up / Move down / Play next / Add to
- *   playlist / Edit tags / Remove from queue) so reordering never depends on the drag gesture.
+ *   playlist / Edit tags / Delete from queue) so reordering never depends on the drag gesture.
+ *   Delete works for every song including the playing one
+ *   (2.0.25); it removes only the queue entry, never the file.
  * - Rows are keyed by queue ENTRY identity, never index (the
  *   1.6.0 blank-row bug). Solid theme surface throughout; the
  *   player keeps its vivid dynamic background.
@@ -1883,6 +2075,27 @@ fun QueueScreen(
             }
         )
     }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val queueScope = rememberCoroutineScope()
+    val latestQueueState by rememberUpdatedState(state)
+    // Delete one queue entry with Undo (2.0.25): any song,
+    // including the playing one. Only the queue entry goes;
+    // the file, playlists and favourites stay untouched.
+    fun deleteWithUndo(item: QueueItem, original: Int) {
+        if (!controller.removeQueueEntry(item.entryId, original)) return
+        queueScope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(
+                message = "Deleted \u201c" + item.title +
+                    "\u201d from queue",
+                actionLabel = "Undo",
+                duration = SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                controller.undoRemoveFromQueue()
+            }
+        }
+    }
     // Queue as a sheet over the player (2.0.22): slides up on
     // open; dragging its upper part down follows the finger and
     // smoothly transitions back to the player underneath.
@@ -1904,7 +2117,9 @@ fun QueueScreen(
             onBack()
         }
     }
-    Column(
+    // Box wrapper so the Undo snackbar stays composed even when
+    // deleting the only song empties the queue (2.0.25).
+    Box(
         Modifier.fillMaxSize()
             .graphicsLayer {
                 translationY = queueOffset.value
@@ -1916,6 +2131,7 @@ fun QueueScreen(
             }
             .background(MaterialTheme.colorScheme.surface)
     ) {
+    Column(Modifier.fillMaxSize()) {
         // Drag handle + header: the upper part drags the sheet.
         Box(
             Modifier.fillMaxWidth()
@@ -2116,6 +2332,15 @@ fun QueueScreen(
                                 onEditTags(currentItem.songId)
                             }
                         )
+                        DropdownMenuItem(
+                            text = { Text("Delete from queue") },
+                            onClick = {
+                                nowMenuOpen = false
+                                deleteWithUndo(
+                                    currentItem, state.queueIndex
+                                )
+                            }
+                        )
                     }
                 }
             }
@@ -2152,7 +2377,7 @@ fun QueueScreen(
         }
         Text(
             "Hold a Next-up song and drag to rearrange \u2022 " +
-                "swipe sideways to remove \u2022 \u22ee for more",
+                "swipe sideways to delete \u2022 \u22ee for more",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
@@ -2177,9 +2402,6 @@ fun QueueScreen(
         val maxScrollSpeedPx = with(LocalDensity.current) { 800.dp.toPx() }
         val haptics = LocalHapticFeedback.current
         val listState = rememberLazyListState()
-        val snackbarHostState = remember { SnackbarHostState() }
-        val latestQueueState by rememberUpdatedState(state)
-        val queueScope = rememberCoroutineScope()
 
         // A new song started: Next up is a new list, show it from
         // the top. Keyed by the playing ENTRY so removing an
@@ -2232,6 +2454,8 @@ fun QueueScreen(
         }
 
         fun removeWithUndo(item: QueueItem, original: Int) {
+            // Swipe path: never the playing row (pinned card has
+            // Delete in its menu instead).
             val live = latestQueueState
             val liveIndex = if (item.entryId != 0L)
                 live.queue.indexOfFirst { it.entryId == item.entryId }
@@ -2240,19 +2464,7 @@ fun QueueScreen(
                     liveIndex, live.queueIndex, live.queue.size
                 )
             ) return
-            controller.removeFromQueue(liveIndex)
-            queueScope.launch {
-                snackbarHostState.currentSnackbarData?.dismiss()
-                val result = snackbarHostState.showSnackbar(
-                    message = "Removed \u201c" + item.title +
-                        "\u201d from queue",
-                    actionLabel = "Undo",
-                    duration = SnackbarDuration.Short
-                )
-                if (result == SnackbarResult.ActionPerformed) {
-                    controller.undoRemoveFromQueue()
-                }
-            }
+            deleteWithUndo(item, liveIndex)
         }
 
         Box(Modifier.fillMaxSize()) {
@@ -2444,7 +2656,7 @@ fun QueueScreen(
                                     "Edit tags" to {
                                         onEditTags(item.songId)
                                     },
-                                    "Remove from queue" to {
+                                    "Delete from queue" to {
                                         removeWithUndo(item, original)
                                     }
                                 )
@@ -2513,7 +2725,7 @@ fun QueueScreen(
                                         "Edit tags" to {
                                             onEditTags(item.songId)
                                         },
-                                        "Remove from queue" to {
+                                        "Delete from queue" to {
                                             removeWithUndo(item, original)
                                         }
                                     )
@@ -2523,12 +2735,13 @@ fun QueueScreen(
                     }
                 }
             }
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier.align(Alignment.BottomCenter)
-                    .padding(16.dp)
-            )
         }
+    }
+    SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier.align(Alignment.BottomCenter)
+            .padding(16.dp)
+    )
     }
 }
 
@@ -2572,7 +2785,7 @@ private fun QueueSwipeRow(
             ) {
                 Icon(
                     Icons.Filled.Close,
-                    contentDescription = "Remove from queue",
+                    contentDescription = "Delete from queue",
                     tint = MaterialTheme.colorScheme.onErrorContainer
                 )
             }

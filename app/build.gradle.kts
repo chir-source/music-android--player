@@ -12,8 +12,8 @@ android {
         applicationId = "com.localwave.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 70
-        versionName = "2.0.24"
+        versionCode = 71
+        versionName = "2.0.25"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
     }

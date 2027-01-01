@@ -396,7 +396,13 @@ fun gestureAxis(totalDxPx: Float, totalDyPx: Float, slopPx: Float): GestureAxis 
     // sideways; sideways must be decisively dominant. Once locked,
     // callers never re-evaluate, so ownership cannot flip mid-pull.
     return when {
+        // Vertical both ways (2.0.25): down minimises to the mini
+        // player, up opens the queue. Diagonal ties still go
+        // vertical unless clearly sideways.
         totalDyPx > slopPx && dy >= dx * 0.75f -> GestureAxis.VERTICAL
+        // Upward must be clearly vertical, so a diagonal artwork
+        // swipe with upward drift still changes song.
+        totalDyPx < -slopPx && dy > dx -> GestureAxis.VERTICAL
         dx > slopPx && dx > dy * 1.33f -> GestureAxis.HORIZONTAL
         else -> GestureAxis.NONE
     }
@@ -435,6 +441,45 @@ fun pullTravelFraction(pullPx: Float, screenHeightPx: Float): Float =
 fun miniSwipeUpOpens(totalDyPx: Float, velocityYPxPerSec: Float, thresholdPx: Float): Boolean =
     totalDyPx <= -thresholdPx ||
         (totalDyPx <= -thresholdPx * 0.3f && velocityYPxPerSec <= -700f)
+
+/**
+ * Artwork height (dp) for the Compose player. With the volume
+ * slider shown the cover keeps its full square/full-screen size
+ * (the screen may scroll on short phones, as before). With the
+ * slider hidden in Settings (2.0.25) the cover is capped by the
+ * height left after reserving room for a TWO-LINE song title and
+ * every control row, so a long title can never push the player
+ * into scrolling. [reservedDp] is that non-artwork height.
+ */
+fun playerArtworkHeightDp(
+    desiredDp: Float,
+    screenHeightDp: Float,
+    reservedDp: Float,
+    showVolumeSlider: Boolean
+): Float = if (showVolumeSlider) desiredDp
+    else minOf(desiredDp, (screenHeightDp - reservedDp).coerceAtLeast(160f))
+
+/**
+ * Successor when the currently playing queue entry is deleted
+ * from the queue (2.0.25): the player's next entry (shuffle /
+ * repeat-all aware, supplied by the caller), else the previous
+ * entry, else -1 for the only song. A next/previous equal to the
+ * current index (repeat-one) is not a successor.
+ */
+fun queueRemovalSuccessor(
+    queueSize: Int,
+    currentIndex: Int,
+    nextIndex: Int,
+    previousIndex: Int
+): Int = when {
+    queueSize <= 1 || currentIndex !in 0 until queueSize -> -1
+    nextIndex in 0 until queueSize && nextIndex != currentIndex -> nextIndex
+    previousIndex in 0 until queueSize && previousIndex != currentIndex ->
+        previousIndex
+    currentIndex + 1 < queueSize -> currentIndex + 1
+    currentIndex - 1 >= 0 -> currentIndex - 1
+    else -> -1
+}
 
 /** Mini-player release (1.9.5): a small movement is a tap and opens;
  *  an upward swipe opens too. One decision, no competing detectors. */

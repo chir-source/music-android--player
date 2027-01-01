@@ -19,6 +19,7 @@ import com.localwave.player.util.crossfadeVolumeFactor
 import com.localwave.player.util.seekTarget
 import com.localwave.player.util.sleepFadeFactor
 import com.localwave.player.util.queueReorderMoves
+import com.localwave.player.util.queueRemovalSuccessor
 import com.localwave.player.util.shuffledNextUpOrder
 import com.localwave.player.util.SleepMode
 import com.localwave.player.util.abLoopShouldSeek
@@ -136,8 +137,20 @@ class PlayerController(private val context: Context) {
     @Volatile var smartContinueEnabled: Boolean = false
     var smartContinueProvider: ((lastSongId: Long?, queueIds: List<Long>) -> List<Song>)? = null
     private var smartContinuedForEntry: Long = -1L
-    private var lastRemovedItem: MediaItem? = null
-    private var lastRemovedIndex: Int = -1
+    // Undo stash for delete-from-queue (2.0.25): the exact entry,
+    // where it was, whether it was playing, and the queue
+    // generation it belonged to, so Undo never inserts an old
+    // entry into a different queue.
+    private data class RemovedQueueEntry(
+        val item: MediaItem,
+        val index: Int,
+        val wasCurrent: Boolean,
+        val positionMs: Long,
+        val playWhenReady: Boolean,
+        val generation: Long
+    )
+    private var lastRemoved: RemovedQueueEntry? = null
+    private var queueGeneration: Long = 0L
 
     companion object {
         private val nextQueueEntryId = AtomicLong(0L)
@@ -375,6 +388,12 @@ class PlayerController(private val context: Context) {
     }
 
     /** Persist queue, current song and position for the next app launch. */
+    private fun clearSavedSession() {
+        sessionPrefs.edit().remove("queue_ids")
+            .remove("current_song_id").remove("queue_index")
+            .remove("position_ms").apply()
+    }
+
     private fun saveSession(player: Player, force: Boolean = false) {
         if (player.mediaItemCount == 0) return
         val now = System.currentTimeMillis()
@@ -425,6 +444,8 @@ class PlayerController(private val context: Context) {
             .takeIf { it >= 0 }
             ?: session.queueIndex.coerceIn(songs.indices)
         restoring = true
+        queueGeneration++
+        lastRemoved = null
         queueSource = session.queueSource
         lastRecordedSongId = songs[index].id
         c.shuffleModeEnabled = session.shuffle
@@ -573,6 +594,8 @@ class PlayerController(private val context: Context) {
         val items = songs.map { it.toMediaItem() }
         val start = if (shuffle) songs.indices.random() else startIndex.coerceIn(songs.indices)
         lastRecordedSongId = null
+        queueGeneration++
+        lastRemoved = null
         queueSource = source ?: if (songs.size == 1) "Single song" else "Library"
         smartContinuedForEntry = -1L
         c.shuffleModeEnabled = shuffle
@@ -666,27 +689,102 @@ class PlayerController(private val context: Context) {
         refresh(c)
     }
 
-    fun removeFromQueue(index: Int) {
-        val c = controller ?: return
-        if (index in 0 until c.mediaItemCount &&
-            index != c.currentMediaItemIndex
-        ) {
-            // Stash for Undo (swipe-to-remove snackbar).
-            lastRemovedItem = c.getMediaItemAt(index)
-            lastRemovedIndex = index
+    /**
+     * Delete ONE queue entry (2.0.25), including the song that is
+     * playing. The file, playlists and favourites are untouched;
+     * only this queue entry goes. Returns false when the entry is
+     * already gone, so the UI never shows a false Undo message.
+     * Deleting the playing song moves to the next song (previous
+     * if none, paused; empty queue if it was the only song).
+     */
+    fun removeQueueEntry(entryId: Long, fallbackIndex: Int = -1): Boolean {
+        val c = controller ?: return false
+        val index = if (entryId != 0L) {
+            (0 until c.mediaItemCount).firstOrNull {
+                c.getMediaItemAt(it).mediaMetadata.extras
+                    ?.getLong("queueEntryId") == entryId
+            } ?: return false
+        } else {
+            fallbackIndex.takeIf { it in 0 until c.mediaItemCount }
+                ?: return false
+        }
+        val current = c.currentMediaItemIndex
+        val wasCurrent = index == current
+        val removed = RemovedQueueEntry(
+            item = c.getMediaItemAt(index),
+            index = index,
+            wasCurrent = wasCurrent,
+            positionMs = if (wasCurrent)
+                c.currentPosition.coerceAtLeast(0) else 0L,
+            playWhenReady = c.playWhenReady,
+            generation = queueGeneration
+        )
+        if (!wasCurrent) {
+            lastRemoved = removed
             c.removeMediaItem(index)
             refresh(c)
+            return true
+        }
+        reportPosition(c)
+        val successor = queueRemovalSuccessor(
+            c.mediaItemCount, current,
+            c.nextMediaItemIndex, c.previousMediaItemIndex
+        )
+        lastRemoved = removed
+        when {
+            successor < 0 -> {
+                c.pause()
+                c.clearMediaItems()
+                clearSavedSession()
+                lastRecordedSongId = null
+            }
+            successor > current -> {
+                // Next song keeps the play/pause state.
+                c.seekTo(successor, 0L)
+                c.removeMediaItem(index)
+            }
+            else -> {
+                // Only an earlier song remains: land on it paused,
+                // like the device-delete fallback.
+                c.pause()
+                c.seekTo(successor, 0L)
+                c.removeMediaItem(index)
+            }
+        }
+        refresh(c)
+        return true
+    }
+
+    fun removeFromQueue(index: Int) {
+        val c = controller ?: return
+        if (index in 0 until c.mediaItemCount) {
+            val entryId = c.getMediaItemAt(index).mediaMetadata.extras
+                ?.getLong("queueEntryId") ?: 0L
+            removeQueueEntry(entryId, index)
         }
     }
 
-    /** Put back the last swipe-removed queue song at its old place. */
+    /** Put back the last deleted queue entry at its old place. */
     fun undoRemoveFromQueue() {
         val c = controller ?: return
-        val item = lastRemovedItem ?: return
-        val index = lastRemovedIndex.coerceIn(0, c.mediaItemCount)
-        lastRemovedItem = null
-        lastRemovedIndex = -1
-        c.addMediaItem(index, item)
+        val removed = lastRemoved ?: return
+        lastRemoved = null
+        if (removed.generation != queueGeneration) return
+        val index = removed.index.coerceIn(0, c.mediaItemCount)
+        if (c.mediaItemCount == 0) {
+            c.setMediaItems(
+                listOf(removed.item), 0, removed.positionMs
+            )
+            c.prepare()
+            if (removed.playWhenReady) c.play() else c.pause()
+            refresh(c)
+            return
+        }
+        c.addMediaItem(index, removed.item)
+        if (removed.wasCurrent) {
+            c.seekTo(index, removed.positionMs)
+            if (removed.playWhenReady) c.play() else c.pause()
+        }
         refresh(c)
     }
 
@@ -729,6 +827,7 @@ class PlayerController(private val context: Context) {
 
     fun clearQueueKeepingCurrent() {
         val c = controller ?: return
+        lastRemoved = null
         val current = c.currentMediaItemIndex
         queueSource = "Single song"
         // Remove everything after, then everything before the current track.
@@ -769,6 +868,7 @@ class PlayerController(private val context: Context) {
      */
     fun removeSongFromQueue(songId: Long) {
         val c = controller ?: return
+        lastRemoved = null
         val indices = (0 until c.mediaItemCount).filter {
             c.getMediaItemAt(it).mediaId.toLongOrNull() == songId
         }
@@ -788,6 +888,7 @@ class PlayerController(private val context: Context) {
                 else -> {
                     c.pause()
                     c.clearMediaItems()
+                    clearSavedSession()
                     refresh(c)
                     return
                 }

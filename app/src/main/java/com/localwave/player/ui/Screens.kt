@@ -3365,6 +3365,10 @@ fun SettingsScreen(
     onNextResumeChange: (Boolean) -> Unit,
     swipeArtwork: Boolean = true,
     onSwipeArtworkChange: (Boolean) -> Unit = {},
+    showVolumeSlider: Boolean = true,
+    onShowVolumeSliderChange: (Boolean) -> Unit = {},
+    playerSlideGestures: Boolean = true,
+    onPlayerSlideGesturesChange: (Boolean) -> Unit = {},
     crossfadeSec: Int = 0,
     onCrossfadeChange: (Int) -> Unit = {},
     smartContinue: Boolean = false,
@@ -3393,7 +3397,7 @@ fun SettingsScreen(
     )
     val showPlayback = settingsSectionVisible(
         settingsQuery,
-        "playback resume position next previous swipe artwork smart continue crossfade double tap seek gapless volume normalisation normalization replaygain loudness bluetooth headphone auto resume pause disconnect sleep"
+        "playback resume position next previous swipe artwork slide down mini player slide up queue smart continue crossfade double tap seek gapless volume slider normalisation normalization replaygain loudness bluetooth headphone auto resume pause disconnect sleep"
     )
     val showLibrary = settingsSectionVisible(
         settingsQuery,
@@ -3643,6 +3647,48 @@ fun SettingsScreen(
                     )
                 }
                 Switch(checked = swipeArtwork, onCheckedChange = onSwipeArtworkChange)
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Volume slider on player")
+                    Text(
+                        "Show the volume slider on the player screen. " +
+                            "Turn it off to free space: a two-line song " +
+                            "name then fits without the player screen " +
+                            "scrolling. Hardware volume buttons still work.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = showVolumeSlider,
+                    onCheckedChange = onShowVolumeSliderChange
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Slide player up / down")
+                    Text(
+                        "On the player screen, slide down from any " +
+                            "position to go to the mini player, and " +
+                            "slide up from any position to open the " +
+                            "queue. No extra button is needed.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = playerSlideGestures,
+                    onCheckedChange = onPlayerSlideGesturesChange
+                )
             }
             Spacer(Modifier.height(12.dp))
             Row(

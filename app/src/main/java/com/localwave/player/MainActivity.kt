@@ -395,6 +395,8 @@ private fun LocalWaveAppContent(
     val resumePosition by vm.resumePosition.collectAsState()
     val nextResume by vm.nextResume.collectAsState()
     val swipeArtwork by vm.swipeArtwork.collectAsState()
+    val showVolumeSlider by vm.showVolumeSlider.collectAsState()
+    val playerSlideGestures by vm.playerSlideGestures.collectAsState()
     val crossfadeSec by vm.crossfadeSec.collectAsState()
     val smartContinue by vm.smartContinue.collectAsState()
     val gapless by vm.gapless.collectAsState()
@@ -669,6 +671,7 @@ private fun LocalWaveAppContent(
     nativeActionsRef[0] = NativePlayerActions(
         artShape = artShape,
         swipeArtwork = swipeArtwork,
+        playerSlideGestures = playerSlideGestures,
         doubleTapSeekSec = doubleTapSeekSec,
         onAddToPlaylist = { songId ->
             val song = vm.songById(songId ?: playerState.currentSongId)
@@ -1548,6 +1551,14 @@ private fun LocalWaveAppContent(
                             onNextResumeChange = { vm.setNextResume(it) },
                             swipeArtwork = swipeArtwork,
                             onSwipeArtworkChange = { vm.setSwipeArtwork(it) },
+                            showVolumeSlider = showVolumeSlider,
+                            onShowVolumeSliderChange = {
+                                vm.setShowVolumeSlider(it)
+                            },
+                            playerSlideGestures = playerSlideGestures,
+                            onPlayerSlideGesturesChange = {
+                                vm.setPlayerSlideGestures(it)
+                            },
                             crossfadeSec = crossfadeSec,
                             onCrossfadeChange = { vm.setCrossfadeSec(it) },
                             smartContinue = smartContinue,
@@ -1825,6 +1836,8 @@ private fun LocalWaveAppContent(
                     onOpenQueue = { showQueue = true },
                     artShape = artShape,
                     swipeArtwork = swipeArtwork,
+                    showVolumeSlider = showVolumeSlider,
+                    playerSlideGestures = playerSlideGestures,
                     expandProgress = { if (plainPlayer) 1f else playerProgress.value },
                     plainPlayerTransition = plainPlayer,
                     onPullDrag = onPlayerPullDrag,

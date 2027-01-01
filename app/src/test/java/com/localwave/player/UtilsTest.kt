@@ -108,6 +108,8 @@ import com.localwave.player.util.GestureAxis
 import com.localwave.player.util.SwipeArtAction
 import com.localwave.player.util.gestureAxis
 import com.localwave.player.util.miniSwipeUpOpens
+import com.localwave.player.util.playerArtworkHeightDp
+import com.localwave.player.util.queueRemovalSuccessor
 import com.localwave.player.util.miniReleaseOpens
 import com.localwave.player.util.pullTravelFraction
 import com.localwave.player.util.rootFingerDelta
@@ -724,8 +726,10 @@ class UtilsTest {
         // Downward tie/diagonal: pull-down owns it (2.0.18).
         assertEquals(GestureAxis.VERTICAL, gestureAxis(-50f, 50f, slop))
         assertEquals(GestureAxis.VERTICAL, gestureAxis(20f, 90f, slop))
-        // Upward drag never locks vertical pull.
-        assertEquals(GestureAxis.NONE, gestureAxis(-30f, -80f, slop))
+        // Upward drag locks vertical too (2.0.25): slide up
+        // anywhere opens the queue.
+        assertEquals(GestureAxis.VERTICAL, gestureAxis(-30f, -80f, slop))
+        assertEquals(GestureAxis.NONE, gestureAxis(50f, -50f, slop))
         // Slow-pull simulation: 2px local deltas, sheet follows each
         // time; root travel must still accumulate past threshold.
         var total = 0f; var progress = 1f
@@ -745,6 +749,34 @@ class UtilsTest {
             if (axis == GestureAxis.NONE) axis = gestureAxis(dx, dy, slop)
         }
         assertEquals(GestureAxis.HORIZONTAL, axis)
+    }
+
+    @Test
+    fun artworkFitAndQueueDeleteSuccessor() {
+        // Volume slider shown: cover keeps its full size.
+        assertEquals(
+            360f, playerArtworkHeightDp(360f, 800f, 488f, true), 0.01f
+        )
+        // Slider hidden: capped so two-line title + controls fit
+        // with no scrolling; tall screens keep the full cover.
+        assertEquals(
+            312f, playerArtworkHeightDp(360f, 800f, 488f, false), 0.01f
+        )
+        assertEquals(
+            360f, playerArtworkHeightDp(360f, 915f, 488f, false), 0.01f
+        )
+        assertEquals(
+            160f, playerArtworkHeightDp(360f, 500f, 488f, false), 0.01f
+        )
+        // Deleting the playing song: next wins, then previous,
+        // repeat-one self is not a successor, only song = none.
+        assertEquals(3, queueRemovalSuccessor(5, 2, 3, 1))
+        assertEquals(0, queueRemovalSuccessor(5, 2, 0, 1))
+        assertEquals(1, queueRemovalSuccessor(3, 2, 2, 1))
+        assertEquals(1, queueRemovalSuccessor(3, 2, -1, -1))
+        assertEquals(0, queueRemovalSuccessor(2, 1, 1, 1))
+        assertEquals(-1, queueRemovalSuccessor(1, 0, 0, 0))
+        assertEquals(-1, queueRemovalSuccessor(0, -1, -1, -1))
     }
 
     @Test
