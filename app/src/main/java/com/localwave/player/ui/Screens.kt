@@ -952,9 +952,9 @@ fun AlbumsScreen(
     }
     // True grid by default (1.6.8): fixed 2 columns portrait,
     // 3 on wide/landscape, square thumbnails; toggle for list.
-    val gridViewHolder = gridViewState ?: rememberSaveable { mutableStateOf(true) }
+    val gridViewHolder = gridViewState ?: rememberSaveable(key = "albums_grid_view_fallback") { mutableStateOf(true) }
     var gridView by gridViewHolder
-    val sortOrderHolder = sortOrderState ?: rememberSaveable { mutableStateOf(AlbumSortOrder.NAME) }
+    val sortOrderHolder = sortOrderState ?: rememberSaveable(key = "albums_sort_fallback") { mutableStateOf(AlbumSortOrder.NAME) }
     var sortOrder by sortOrderHolder
     val sortedAlbums = remember(albums, sortOrder) { albums.sortedAlbums(sortOrder) }
     Column(Modifier.fillMaxSize()) {
@@ -1047,7 +1047,7 @@ fun ArtistsScreen(
         EmptyState("No artists", "Artists from your music files will appear here.")
         return
     }
-    val sortOrderHolder = sortOrderState ?: rememberSaveable { mutableStateOf(ArtistSortOrder.NAME) }
+    val sortOrderHolder = sortOrderState ?: rememberSaveable(key = "artists_sort_fallback") { mutableStateOf(ArtistSortOrder.NAME) }
     var sortOrder by sortOrderHolder
     val sortedArtists = remember(artists, sortOrder) { artists.sortedArtists(sortOrder) }
     Column(Modifier.fillMaxSize()) {
@@ -1096,7 +1096,7 @@ fun FoldersScreen(
         EmptyState("No folders", "Folders containing music will appear here.")
         return
     }
-    val sortOrderHolder = sortOrderState ?: rememberSaveable { mutableStateOf(FolderSortOrder.NAME) }
+    val sortOrderHolder = sortOrderState ?: rememberSaveable(key = "folders_sort_fallback") { mutableStateOf(FolderSortOrder.NAME) }
     var sortOrder by sortOrderHolder
     val sortedFolders = remember(folders, sortOrder) { folders.sortedFolders(sortOrder) }
     Column(Modifier.fillMaxSize()) {
@@ -1604,7 +1604,7 @@ fun PlaylistsScreen(
     var showExportChooser by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<PlaylistUi?>(null) }
     var deleteTarget by remember { mutableStateOf<PlaylistUi?>(null) }
-    val playlistSortHolder = sortOrderState ?: rememberSaveable { mutableStateOf(PlaylistSortOrder.CUSTOM) }
+    val playlistSortHolder = sortOrderState ?: rememberSaveable(key = "playlists_sort_fallback") { mutableStateOf(PlaylistSortOrder.CUSTOM) }
     var playlistSort by playlistSortHolder
 
     Column(Modifier.fillMaxSize()) {

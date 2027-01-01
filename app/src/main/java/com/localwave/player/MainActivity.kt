@@ -189,17 +189,41 @@ import java.util.Date
 
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        const val EXTRA_CLEAR_SAVED_STATE = "clear_saved_state"
+    }
+
     private var pendingExternalUri: Uri? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+        // After a crash, show the plain native crash-log screen
+        // first (2.0.27): it opens even if this screen crashes on
+        // every launch, so the log can always be sent.
+        val clearSavedState =
+            intent?.getBooleanExtra(EXTRA_CLEAR_SAVED_STATE, false) == true
+        if (!clearSavedState && CrashLog.hasPendingCrash(this)) {
+            super.onCreate(null)
+            startActivity(Intent(this, CrashReportActivity::class.java))
+            finish()
+            return
+        }
+        // "Delete log and open Music" also drops any saved UI state
+        // restored from an older version, a suspected crash cause.
+        super.onCreate(if (clearSavedState) null else savedInstanceState)
+        CrashLog.breadcrumb(this, "main activity created")
         // MIUI/Android 11 (Poco M2 Pro): edge-to-edge transparent
         // bars were part of the black-player redraw failure.
         if (Build.VERSION.SDK_INT > 31) enableEdgeToEdge()
         if (intent?.action == Intent.ACTION_VIEW && intent.data?.scheme == "content") {
             pendingExternalUri = intent.data
         }
+        CrashLog.breadcrumb(this, "before setContent")
         setContent {
+            LaunchedEffect(Unit) {
+                CrashLog.breadcrumb(
+                    this@MainActivity, "first screen composed"
+                )
+            }
             val vm: MusicViewModel = viewModel()
             val themeMode by vm.themeMode.collectAsState()
             val accentTheme by vm.accentTheme.collectAsState()
@@ -448,14 +472,14 @@ private fun LocalWaveAppContent(
     // library on both phones (native route is player-only).
     val albumsGridState = rememberLazyGridState()
     val albumsListState = rememberLazyListState()
-    val albumsGridView = rememberSaveable { mutableStateOf(true) }
-    val albumsSort = rememberSaveable { mutableStateOf(AlbumSortOrder.NAME) }
+    val albumsGridView = rememberSaveable(key = "albums_grid_view") { mutableStateOf(true) }
+    val albumsSort = rememberSaveable(key = "albums_sort") { mutableStateOf(AlbumSortOrder.NAME) }
     val artistsListState = rememberLazyListState()
-    val artistsSort = rememberSaveable { mutableStateOf(ArtistSortOrder.NAME) }
+    val artistsSort = rememberSaveable(key = "artists_sort") { mutableStateOf(ArtistSortOrder.NAME) }
     val foldersListState = rememberLazyListState()
-    val foldersSort = rememberSaveable { mutableStateOf(FolderSortOrder.NAME) }
+    val foldersSort = rememberSaveable(key = "folders_sort") { mutableStateOf(FolderSortOrder.NAME) }
     val playlistsGridState = rememberLazyGridState()
-    val playlistsSort = rememberSaveable { mutableStateOf(PlaylistSortOrder.CUSTOM) }
+    val playlistsSort = rememberSaveable(key = "playlists_sort") { mutableStateOf(PlaylistSortOrder.CUSTOM) }
     var showNowPlaying by remember { mutableStateOf(false) }
     // SDK <= 31: native player overlay attached synchronously
     // in the tap handler, directly to the activity content

@@ -3,7 +3,7 @@
 A full-featured, completely offline music player for the audio files already
 stored on your phone. No account, no streaming, no internet permission.
 
-**Package:** `com.localwave.player` · **Version:** 2.0.25 (build 71) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
+**Package:** `com.localwave.player` · **Version:** 2.0.28 (build 74) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
 
 ## Screenshots
 
@@ -220,6 +220,21 @@ text. The libraries it is built with (AndroidX, Media3, Kotlin,
 kotlinx.coroutines and Guava) are used under the Apache License,
 Version 2.0; their full licence text is in the app under
 Settings → About → Open-source licenses.
+
+### New in 2.0.28
+
+- Fixed the crash on open (VerifyError from the crash log): the
+  player screen had grown past the Android bytecode verifier's
+  register limit. Artwork and controls now live in their own
+  composables, and the crash-log screen from 2.0.27 stays.
+
+### New in 2.0.27
+
+- Diagnostic build for the crash on open: if Music crashes, the next launch shows a plain crash-log screen with **Send log** and **Copy log**, plus **Delete log and open Music** (which also clears saved UI state from older versions). Nothing is sent automatically.
+
+### New in 2.0.26
+
+- Urgent fix for 2.0.25 closing immediately on open: saved UI state now uses explicit keys, so an update can no longer restore a saved value into the wrong setting. All 2.0.25 changes are kept.
 
 ### New in 2.0.25
 

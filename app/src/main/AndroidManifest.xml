@@ -24,6 +24,7 @@
     </queries>
 
     <application
+        android:name=".MusicApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -54,6 +55,11 @@
             </intent-filter>
         </activity>
 
+        <!-- Plain native crash-log screen (2.0.27), shown on the
+             launch after a crash; not exported. -->
+        <activity
+            android:name=".CrashReportActivity"
+            android:exported="false" />
 
         <service
             android:name=".playback.PlayerService"
