@@ -35,6 +35,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 data class QueueItem(
@@ -350,7 +351,6 @@ class PlayerController(private val context: Context) {
 
     /** True when volume can change soon enough to need 100ms ticks. */
     private fun volumeEffectActiveOrNear(): Boolean {
-        if (normalizationEnabled) return true
         if (sleepDeadlineMs > 0L) {
             val remaining = sleepDeadlineMs - System.currentTimeMillis()
             val window = minOf(60_000L, (sleepTotalMs * 0.10).toLong())
@@ -455,6 +455,8 @@ class PlayerController(private val context: Context) {
         positionJob = scope.launch {
             var ticks = 0
             while (true) {
+                // No polling while paused: wait for playback to start.
+                if (controller?.isPlaying != true) _state.first { it.isPlaying }
                 delay(500)
                 ticks++
                 controller?.let { c ->

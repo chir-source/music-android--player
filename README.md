@@ -3,7 +3,7 @@
 A full-featured, completely offline music player for the audio files already
 stored on your phone. No account, no streaming, no internet permission.
 
-**Package:** `com.localwave.player` · **Version:** 2.0.31 (build 77) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
+**Package:** `com.localwave.player` · **Version:** 2.0.32 (build 78) · **Min Android:** 8.0 (API 26) · **Target:** Android 15 (API 35)
 
 ## Screenshots
 
@@ -223,6 +223,31 @@ text. The libraries it is built with (AndroidX, Media3, Kotlin,
 kotlinx.coroutines and Guava) are used under the Apache License,
 Version 2.0; their full licence text is in the app under
 Settings → About → Open-source licenses.
+
+### New in 2.0.32
+
+- Safer tag editing for large MP3s: saving now streams in small
+  chunks instead of loading the whole song into memory, so editing
+  a long mix or audiobook no longer risks an out-of-memory crash,
+  especially on phones with less RAM. A verified backup is kept
+  while saving; if the app is killed mid-save, the original song
+  is restored on the next launch and Music says so. Saving needs
+  free space for about two copies of the song, and damaged or
+  unusually large existing tags are refused with the file
+  unchanged.
+- Stricter MP3 checking before a tag edit: the first audio frames
+  must be valid and agree with each other, so a mis-detected file
+  is refused instead of rewritten around the wrong bytes.
+- Less battery use: volume normalisation no longer forces fast
+  polling while playing, and the position timer rests while
+  paused.
+- Long titles stay visible in Edit tags: Title, Artist and Album
+  wrap over up to four lines instead of scrolling sideways out
+  of sight.
+- Full screen artwork: sliding the cover now shows the next /
+  previous song's cover entering beside the current one, like
+  the normal artwork shapes, instead of blank background until
+  the song changed.
 
 ### New in 2.0.31
 

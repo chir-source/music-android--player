@@ -7,12 +7,17 @@ import android.media.MediaFormat
 import android.net.Uri
 import com.localwave.player.util.approxLoudnessGainDb
 import com.localwave.player.util.parseReplayGainDb
-import com.localwave.player.util.rewriteId3
+import com.localwave.player.util.ChannelTarget
+import com.localwave.player.util.RECOVERY_BACKING_UP
+import com.localwave.player.util.RECOVERY_INSTALLED
+import com.localwave.player.util.RECOVERY_PREPARED
+import com.localwave.player.util.fileSha256Hex
+import com.localwave.player.util.installFile
+import com.localwave.player.util.readRecoveryManifest
+import com.localwave.player.util.safeRewriteMp3
 import java.io.ByteArrayOutputStream
-import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.channels.FileChannel
 import java.util.Locale
 import kotlin.math.log10
 import kotlin.math.sqrt
@@ -145,160 +150,132 @@ object Loudness {
 }
 
 /**
- * Tag editor writer. MP3 ID3v2 title/artist/album/cover are
- * rewritten in place by the pure, abort-on-anything-unsafe
- * [rewriteId3]; other formats are reported unsupported for file
- * writing (the UI still updates MediaStore display fields where
- * Android allows). No silent partial writes: the new bytes are
- * built and verified in memory before the file is truncated, and
- * any failure during the write attempts to restore the original
- * bytes before the error is reported.
+ * Tag editor writer for MP3; streaming and recovery are in
+ * [safeRewriteMp3] (2.0.32). Saving needs free space for about two
+ * copies of the song (staged new file + verified backup). If the
+ * app is killed mid-save, [recoverPending] on the next launch
+ * restores the original from the backup and says so.
  */
 object TagEditor {
     private val MP3_MIME_TYPES = setOf(
         "audio/mpeg", "audio/mp3", "audio/x-mp3"
     )
 
+    // One tag write / recovery at a time, so launch recovery can
+    // never race an edit the user just started.
+    private val lock = Any()
+
     fun isMp3(song: Song): Boolean =
         song.mimeType?.trim()?.lowercase(Locale.ROOT)
             ?.let { it in MP3_MIME_TYPES } == true ||
             song.path?.lowercase(Locale.ROOT)?.endsWith(".mp3") == true
+
+    private fun recoveryDirs(context: Context): List<java.io.File> =
+        listOfNotNull(
+            context.getExternalFilesDir("tag-recovery"),
+            java.io.File(context.filesDir, "tag-recovery")
+        ).distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.path) }
 
     fun writeMp3Tags(
         context: Context, song: Song,
         title: String, artist: String, album: String,
         cover: ByteArray?
     ) {
-        val descriptor = context.contentResolver
-            .openFileDescriptor(song.uri, "rw")
-            ?: error("Could not open the file for writing")
-        descriptor.use { pfd ->
-            val readChannel = java.io.FileInputStream(
-                pfd.fileDescriptor
-            ).channel
-            val writeChannel = java.io.FileOutputStream(
-                pfd.fileDescriptor
-            ).channel
-            val size = readChannel.size()
-            if (size <= 0L) {
-                throw IllegalArgumentException(
-                    "This file is empty; nothing was changed"
+        synchronized(lock) {
+            val descriptor = context.contentResolver
+                .openFileDescriptor(song.uri, "rw")
+                ?: error("Could not open the file for writing")
+            descriptor.use { pfd ->
+                val recovery = recoveryDirs(context).first()
+                    .apply { mkdirs() }
+                val input = java.io.FileInputStream(pfd.fileDescriptor).channel
+                val output = java.io.FileOutputStream(pfd.fileDescriptor).channel
+                safeRewriteMp3(
+                    ChannelTarget(input, output), context.cacheDir, recovery,
+                    title, artist, album, cover,
+                    recoveryUri = song.uri.toString()
                 )
-            }
-            if (size > 200_000_000L) {
-                throw IllegalArgumentException(
-                    "File is too large to edit safely; nothing was changed"
-                )
-            }
-            // Read the whole file exactly; a short read aborts
-            // before anything is written. The array is used as-is
-            // (no copy) as both the rewrite input and the restore
-            // image if the write later fails.
-            val original = ByteArray(size.toInt())
-            val readBuffer = ByteBuffer.wrap(original)
-            var readTotal = 0L
-            while (readBuffer.hasRemaining()) {
-                val read = readChannel.read(readBuffer, readTotal)
-                if (read < 0) break
-                if (read == 0) {
-                    throw IOException(
-                        "Could not read the whole file; " +
-                            "nothing was changed"
-                    )
-                }
-                readTotal += read
-            }
-            if (readTotal != size) {
-                throw IOException(
-                    "Could not read the whole file; nothing was changed"
-                )
-            }
-
-            // Build and verify the replacement entirely in memory.
-            // rewriteId3 throws on any unsafe input, and rewriting
-            // its own output with the same values must reproduce it
-            // byte-for-byte; either failure leaves the file untouched.
-            val updated = rewriteId3(original, title, artist, album, cover)
-            val reverified = rewriteId3(updated, title, artist, album, cover)
-            if (!reverified.contentEquals(updated)) {
-                throw IllegalStateException(
-                    "The new tags did not verify; nothing was changed"
-                )
-            }
-
-            try {
-                writeAll(writeChannel, updated)
-                verifyChannel(readChannel, updated)
-            } catch (failure: Exception) {
-                // The file may now be truncated or half-written:
-                // put the original bytes back before reporting.
-                val restoreFailure = runCatching {
-                    writeAll(writeChannel, original)
-                    verifyChannel(readChannel, original)
-                }.exceptionOrNull()
-                if (restoreFailure == null) throw failure
-                throw IllegalStateException(
-                    (failure.message ?: "Saving tags failed") +
-                        " The original file could not be restored " +
-                        "and may be damaged.",
-                    failure
-                ).apply { addSuppressed(restoreFailure) }
             }
         }
-    }
-
-    /** Truncate, write every byte (zero progress is a failure), fsync. */
-    private fun writeAll(channel: FileChannel, bytes: ByteArray) {
-        channel.truncate(0)
-        val buffer = ByteBuffer.wrap(bytes)
-        var written = 0L
-        while (buffer.hasRemaining()) {
-            val count = channel.write(buffer, written)
-            if (count <= 0) {
-                throw IOException("Writing the file made no progress")
-            }
-            written += count
-        }
-        channel.force(true)
     }
 
     /**
-     * Re-read the file in chunks and compare it byte-for-byte with
-     * [expected], so a short or corrupted write is caught while the
-     * original bytes are still in memory for restore.
+     * Finishes any tag save interrupted by the app being killed.
+     * Returns plain messages for the user; empty when there was
+     * nothing to recover. A backup that cannot be restored is
+     * kept, never deleted, and its location is reported.
      */
-    private fun verifyChannel(channel: FileChannel, expected: ByteArray) {
-        if (channel.size() != expected.size.toLong()) {
-            throw IOException(
-                "The written file has the wrong size; " +
-                    "the original will be restored"
-            )
-        }
-        val chunk = ByteArray(64 * 1024)
-        var offset = 0
-        while (offset < expected.size) {
-            val wanted = minOf(chunk.size, expected.size - offset)
-            val buffer = ByteBuffer.wrap(chunk, 0, wanted)
-            var got = 0
-            while (got < wanted) {
-                val count = channel.read(buffer, (offset + got).toLong())
-                if (count <= 0) {
-                    throw IOException(
-                        "The written file could not be read back; " +
-                            "the original will be restored"
-                    )
+    fun recoverPending(context: Context): List<String> = synchronized(lock) {
+        // Staged files from a killed save are safe to drop: the
+        // original was never replaced from cache alone.
+        context.cacheDir.listFiles()
+            ?.filter { it.name.startsWith("tag-") && it.name.endsWith(".mp3") }
+            ?.forEach { it.delete() }
+        val messages = mutableListOf<String>()
+        for (dir in recoveryDirs(context)) {
+            val manifests = dir.listFiles()
+                ?.filter { it.name.endsWith(".mp3.manifest") } ?: continue
+            for (manifestFile in manifests) {
+                val manifest = readRecoveryManifest(manifestFile)
+                if (manifest == null) {
+                    messages += "A tag-edit backup could not be read and was kept in ${dir.absolutePath}"
+                    continue
                 }
-                got += count
-            }
-            for (i in 0 until wanted) {
-                if (chunk[i] != expected[offset + i]) {
-                    throw IOException(
-                        "The written file did not match the new tags; " +
-                            "the original will be restored"
-                    )
+                val backup = java.io.File(dir, manifest.backupName)
+                when (manifest.phase) {
+                    // Original untouched / new file already verified:
+                    // only cleanup remains.
+                    RECOVERY_BACKING_UP, RECOVERY_INSTALLED -> {
+                        backup.delete()
+                        manifestFile.delete()
+                    }
+                    RECOVERY_PREPARED -> {
+                        val restored = runCatching {
+                            check(backup.isFile && backup.length() == manifest.size) {
+                                "backup missing"
+                            }
+                            check(fileSha256Hex(backup) == manifest.sha256) {
+                                "backup damaged"
+                            }
+                            val uri = Uri.parse(manifest.uri)
+                            val descriptor = context.contentResolver
+                                .openFileDescriptor(uri, "rw")
+                                ?: error("could not open")
+                            descriptor.use { pfd ->
+                                val input = java.io.FileInputStream(
+                                    pfd.fileDescriptor
+                                ).channel
+                                val output = java.io.FileOutputStream(
+                                    pfd.fileDescriptor
+                                ).channel
+                                installFile(backup, ChannelTarget(input, output))
+                            }
+                        }.isSuccess
+                        if (restored) {
+                            backup.delete()
+                            manifestFile.delete()
+                            messages += "An interrupted tag edit was undone and the original song restored."
+                        } else {
+                            messages += "An interrupted tag edit could not be restored. " +
+                                "A copy of the original song is kept at ${backup.absolutePath}"
+                        }
+                    }
                 }
             }
-            offset += wanted
+            // Backups with no manifest (should not happen) are kept
+            // and reported, never silently deleted or left hidden.
+            val known = manifests.mapNotNull {
+                readRecoveryManifest(it)?.backupName
+            }.toSet()
+            dir.listFiles()
+                ?.filter {
+                    it.name.startsWith("original-") &&
+                        it.name.endsWith(".mp3") && it.name !in known
+                }
+                ?.forEach {
+                    messages += "A tag-edit backup copy is kept at ${it.absolutePath}"
+                }
         }
+        messages
     }
 }

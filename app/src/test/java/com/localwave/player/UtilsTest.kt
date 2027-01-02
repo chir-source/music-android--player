@@ -36,6 +36,7 @@ import com.localwave.player.util.folderKey
 import com.localwave.player.util.folderLeaf
 import com.localwave.player.util.folderDisplayLabels
 import com.localwave.player.util.filteredQueueIndex
+import com.localwave.player.util.cleanTagField
 import com.localwave.player.util.jsonEscape
 import com.localwave.player.util.DuplicateInput
 import com.localwave.player.util.LyricLine
@@ -133,6 +134,7 @@ import com.localwave.player.util.swipeArtAction
 import com.localwave.player.util.pagerDragOffset
 import com.localwave.player.util.pagerReleaseAction
 import com.localwave.player.util.pagerSnapTarget
+import com.localwave.player.util.pagerPitchPx
 import com.localwave.player.util.pagerSlotIndex
 import com.localwave.player.util.shouldAutoScrollQueue
 import com.localwave.player.util.queueScrollTargetIndex
@@ -564,6 +566,35 @@ class UtilsTest {
         // The 1.5.8 geometry (94% cover, unclipped) peeked at rest.
         assertTrue(pagerNeighbourVisibleAtRest(viewport, viewport * 0.94f, gap))
         assertTrue(!pagerNeighbourVisibleAtRest(0f, viewport, gap))
+    }
+
+    @Test
+    fun fullScreenPagerPitchIsScreenWidth() {
+        // 2.0.32: Full screen cover is edge-to-edge (screen
+        // 1080px) while the padded slot is 984px + 48px gap.
+        // Pitch must be the screen width: neighbour fully
+        // off-screen at rest, entering 1:1 while sliding, and
+        // exactly centred at the settle (no jump on anchor
+        // swap). The old padded pitch (1032) would peek 48px
+        // in at rest and land 48px off-centre.
+        val slot = 984f
+        val gap = 48f
+        val screen = 1080f
+        val pitch = pagerPitchPx(slot, gap, screen)
+        assertEquals(screen, pitch, 0.001f)
+        // At rest the next cover starts at the screen edge.
+        assertEquals(screen, pitch + 0f, 0.001f)
+        // Half-way through the slide both covers are half in.
+        assertEquals(screen / 2, pitch - pitch / 2, 0.001f)
+        // Settle: offset -pitch centres the next cover.
+        assertEquals(0f, pitch +
+            pagerSnapTarget(SwipeArtAction.NEXT, pitch), 0.001f)
+        assertEquals(0f, -pitch +
+            pagerSnapTarget(SwipeArtAction.PREVIOUS, pitch), 0.001f)
+        // Normal shapes keep the padded pitch.
+        assertEquals(slot + gap, pagerPitchPx(slot, gap, 0f), 0.001f)
+        assertEquals(slot + gap,
+            pagerPitchPx(slot, gap, slot), 0.001f)
     }
 
     @Test
@@ -1819,5 +1850,13 @@ class UtilsTest {
         assertEquals(
             -1, filteredQueueIndex(emptyList(), all, 0, null)
         )
+    }
+
+    @Test
+    fun tagFieldsRemoveCrLf() {
+        assertEquals("abc def", cleanTagField("abc\ndef"))
+        assertEquals("abc def", cleanTagField("abc\r\ndef"))
+        assertEquals("abc def", cleanTagField("abc\rdef"))
+        assertEquals("abc  def ", cleanTagField("abc  def "))
     }
 }

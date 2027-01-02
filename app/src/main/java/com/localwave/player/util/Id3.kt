@@ -39,13 +39,26 @@ private class OutFrame(
 private fun unsafe(message: String): Nothing =
     throw IllegalArgumentException(message)
 
+class Id3Plan(val tag: ByteArray, val audioStart: Int)
+
 fun rewriteId3(
+    file: ByteArray, title: String, artist: String, album: String, cover: ByteArray?
+): ByteArray {
+    val plan = planId3(file, file.size.toLong(), title, artist, album, cover)
+    val out = plan.tag.copyOf(plan.tag.size + file.size - plan.audioStart)
+    file.copyInto(out, plan.tag.size, plan.audioStart)
+    return out
+}
+
+/** Builds the new tag from [file], which need only hold the old tag and first frames. */
+fun planId3(
     file: ByteArray,
+    fileSize: Long,
     title: String,
     artist: String,
     album: String,
     cover: ByteArray?
-): ByteArray {
+): Id3Plan {
     // Validate the cover first: only PNG or JPEG may be embedded.
     // Anything else (WebP, GIF, a truncated/empty pick) aborts the
     // whole edit instead of being stored under a wrong MIME type.
@@ -99,7 +112,7 @@ fun rewriteId3(
         }
         val tagSize = readSynchsafe(file, 6, "tag size")
         val audioStartLong = 10L + tagSize
-        if (audioStartLong >= file.size) {
+        if (audioStartLong >= fileSize || audioStartLong > file.size) {
             unsafe(
                 "This MP3's ID3 tag is damaged (it claims the whole " +
                     "file); nothing was changed"
@@ -113,14 +126,8 @@ fun rewriteId3(
     // follows a tag or is the whole file. Without this check a
     // mis-detected file (or a tag size pointing into the middle of
     // the audio) would be rewritten around the wrong bytes.
-    if (audioStart + 1 >= file.size ||
-        file[audioStart] != 0xFF.toByte() ||
-        (file[audioStart + 1].toInt() and 0xE0) != 0xE0
-    ) {
-        unsafe(
-            "This file does not look like an MP3 (no audio frame " +
-                "found); nothing was changed"
-        )
+    if (!startsWithMpegAudio(file, audioStart)) {
+        unsafe("This file does not look like an MP3 (no valid audio frame); nothing was changed")
     }
 
     val frames = mutableListOf<OutFrame>()
@@ -155,12 +162,11 @@ fun rewriteId3(
     if (bodySize > MAX_SYNCHSAFE) {
         unsafe("The resulting tag is too large; nothing was changed")
     }
-    val audioSize = file.size - audioStart
-    val totalSize = 10L + bodySize + audioSize
+    val totalSize = 10L + bodySize + (fileSize - audioStart)
     if (totalSize > Int.MAX_VALUE) {
         unsafe("This file is too large to edit safely; nothing was changed")
     }
-    val out = ByteArray(totalSize.toInt())
+    val out = ByteArray((10L + bodySize).toInt())
     out[0] = 'I'.code.toByte()
     out[1] = 'D'.code.toByte()
     out[2] = '3'.code.toByte()
@@ -177,8 +183,7 @@ fun rewriteId3(
         frame.payload.copyInto(out, pos + 10)
         pos += 10 + frame.payload.size
     }
-    file.copyInto(out, pos, audioStart, file.size)
-    return out
+    return Id3Plan(out, audioStart)
 }
 
 /**
@@ -370,4 +375,44 @@ private fun writeSynchsafe(out: ByteArray, offset: Int, value: Int) {
     out[offset + 1] = ((value shr 14) and 0x7F).toByte()
     out[offset + 2] = ((value shr 7) and 0x7F).toByte()
     out[offset + 3] = (value and 0x7F).toByte()
+}
+
+/** Frame length, 0 for free format, or null for an invalid or reserved header. */
+private fun mpegFrameLength(b: ByteArray, at: Int): Int? {
+    if (at + 4 > b.size || b[at] != 0xFF.toByte()) return null
+    val b1 = b[at + 1].toInt() and 0xFF
+    val b2 = b[at + 2].toInt() and 0xFF
+    val version = (b1 shr 3) and 3
+    val layer = 4 - ((b1 shr 1) and 3)
+    val bitIndex = b2 shr 4
+    val rateIndex = (b2 shr 2) and 3
+    if (b1 and 0xE0 != 0xE0 || version == 1 || layer == 4 || bitIndex == 15 ||
+        rateIndex == 3 || (b[at + 3].toInt() and 3) == 2
+    ) return null
+    if (bitIndex == 0) return 0
+    val v1 = version == 3
+    val table = when {
+        v1 && layer == 1 -> intArrayOf(32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448)
+        v1 && layer == 2 -> intArrayOf(32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384)
+        v1 -> intArrayOf(32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320)
+        layer == 1 -> intArrayOf(32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256)
+        else -> intArrayOf(8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160)
+    }
+    val bits = table[bitIndex - 1] * 1000
+    val rate = intArrayOf(44100, 48000, 32000)[rateIndex] /
+        (if (v1) 1 else if (version == 2) 2 else 4)
+    val pad = (b2 shr 1) and 1
+    return if (layer == 1) (12 * bits / rate + pad) * 4
+    else (if (layer == 3 && !v1) 72 else 144) * bits / rate + pad
+}
+
+/** Valid first header; a second frame, when present, must agree with it. */
+private fun startsWithMpegAudio(b: ByteArray, at: Int): Boolean {
+    val length = mpegFrameLength(b, at) ?: return false
+    val next = at + length
+    if (length == 0 || next + 4 > b.size) return true
+    if (String(b, next, 3, Charsets.ISO_8859_1) == "TAG") return true
+    return mpegFrameLength(b, next) != null &&
+        (b[next + 1].toInt() and 0xFE) == (b[at + 1].toInt() and 0xFE) &&
+        (b[next + 2].toInt() and 0x0C) == (b[at + 2].toInt() and 0x0C)
 }

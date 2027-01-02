@@ -30,6 +30,7 @@ import com.localwave.player.data.ArtistSortOrder
 import com.localwave.player.data.FolderSortOrder
 import com.localwave.player.data.PlaylistSortOrder
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.heightIn
@@ -113,6 +114,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -148,6 +150,7 @@ import com.localwave.player.data.ThemeMode
 import com.localwave.player.util.dynamicAccentArgb
 import com.localwave.player.util.vividArtStop
 import com.localwave.player.util.isAlreadyInQueue
+import com.localwave.player.util.cleanTagField
 import com.localwave.player.widget.LocalWaveWidgets
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.AlertDialog
@@ -212,6 +215,7 @@ class MainActivity : ComponentActivity() {
         // restored from an older version, a suspected crash cause.
         super.onCreate(if (clearSavedState) null else savedInstanceState)
         CrashLog.breadcrumb(this, "main activity created")
+        recoverInterruptedTagEdit()
         // MIUI/Android 11 (Poco M2 Pro): edge-to-edge transparent
         // bars were part of the black-player redraw failure.
         if (Build.VERSION.SDK_INT > 31) enableEdgeToEdge()
@@ -259,6 +263,26 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /**
+     * If a tag save was interrupted by the app being killed
+     * (2.0.32), restore the original song in the background and
+     * tell the user plainly. Nothing is deleted silently.
+     */
+    private fun recoverInterruptedTagEdit() {
+        Thread {
+            val messages = runCatching {
+                com.localwave.player.data.TagEditor.recoverPending(this)
+            }.getOrDefault(emptyList())
+            if (messages.isNotEmpty()) {
+                runOnUiThread {
+                    messages.forEach {
+                        Toast.makeText(this, it, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }.start()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -2568,9 +2592,9 @@ private fun TagEditorDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var title by remember(song.id) { mutableStateOf(song.title) }
-    var artist by remember(song.id) { mutableStateOf(song.artist) }
-    var album by remember(song.id) { mutableStateOf(song.album) }
+    var title by remember(song.id) { mutableStateOf(cleanTagField(song.title)) }
+    var artist by remember(song.id) { mutableStateOf(cleanTagField(song.artist)) }
+    var album by remember(song.id) { mutableStateOf(cleanTagField(song.album)) }
     var cover by remember(song.id) { mutableStateOf<ByteArray?>(null) }
     var saving by remember { mutableStateOf(false) }
     val isMp3 = com.localwave.player.data.TagEditor.isMp3(song)
@@ -2663,22 +2687,41 @@ private fun TagEditorDialog(
         ),
         title = { Text("Edit tags") },
         text = {
-            Column {
+            // Long values wrap and stay reachable instead of
+            // scrolling sideways out of sight. Each field is
+            // capped at four lines and the whole dialog body
+            // scrolls within a bounded height (small screens).
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
                 androidx.compose.material3.OutlinedTextField(
-                    value = title, onValueChange = { title = it },
-                    label = { Text("Title") }, singleLine = true,
+                    value = title,
+                    onValueChange = { title = cleanTagField(it) },
+                    label = { Text("Title") }, maxLines = 4,
+                    keyboardOptions = KeyboardOptions(
+                        imeAction = ImeAction.Next
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
                 androidx.compose.material3.OutlinedTextField(
-                    value = artist, onValueChange = { artist = it },
-                    label = { Text("Artist") }, singleLine = true,
+                    value = artist,
+                    onValueChange = { artist = cleanTagField(it) },
+                    label = { Text("Artist") }, maxLines = 4,
+                    keyboardOptions = KeyboardOptions(
+                        imeAction = ImeAction.Next
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
                 androidx.compose.material3.OutlinedTextField(
-                    value = album, onValueChange = { album = it },
-                    label = { Text("Album") }, singleLine = true,
+                    value = album,
+                    onValueChange = { album = cleanTagField(it) },
+                    label = { Text("Album") }, maxLines = 4,
+                    keyboardOptions = KeyboardOptions(
+                        imeAction = ImeAction.Done
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(10.dp))

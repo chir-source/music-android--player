@@ -167,6 +167,7 @@ import com.localwave.player.util.swipeArtAction
 import com.localwave.player.util.pagerDragOffset
 import com.localwave.player.util.pagerReleaseAction
 import com.localwave.player.util.pagerSnapTarget
+import com.localwave.player.util.pagerPitchPx
 import com.localwave.player.util.pagerSlotIndex
 import com.localwave.player.util.shownSeekPositionMs
 import com.localwave.player.util.canSwipeRemoveQueueRow
@@ -810,34 +811,27 @@ fun NowPlayingScreen(
         // column layout never changes, so title/seek/transport/
         // volume/tools stay exactly where they were.
         if (artExpanded) {
-            val screenWidthDp = playerConfig.screenWidthDp
             // 2.0.24: use the lower free space — artwork grows
             // taller and everything below is pushed down.
             // 2.0.25: fittedArtHeightDp caps it when the volume
             // slider is hidden so nothing scrolls.
-            Box(
-                Modifier.fillMaxWidth()
-                    .height(84.dp + fittedArtHeightDp)
-                    .graphicsLayer { translationX = pagerOffsetPx }
-            ) {
-                PagerArtwork(
-                    artwork = anchorItem?.artwork ?: state.artwork,
-                    size = screenWidthDp.dp,
-                    height = 84.dp + fittedArtHeightDp,
-                    expanded = true,
-                    round = false,
-                    original = false,
-                    plain = plainPlayerTransition
-                )
-                Box(
-                    Modifier.fillMaxSize().background(
-                        Brush.verticalGradient(
-                            0.62f to Color.Transparent,
-                            1f to dynamicBottomColor()
-                        )
-                    )
-                )
-            }
+            // 2.0.32: previous / current / next strip, like the
+            // normal pager. Drawing only the current cover here
+            // meant sliding revealed blank background and the
+            // next/previous cover appeared only after commit.
+            FullScreenArtworkStrip(
+                currentArtwork = anchorItem?.artwork ?: state.artwork,
+                previousArtwork = state.queue
+                    .getOrNull(previousPagerIndex)?.artwork,
+                nextArtwork = state.queue
+                    .getOrNull(nextPagerIndex)?.artwork,
+                externalOldArtwork = externalOldArtwork,
+                externalDirection = externalDirection,
+                offsetPx = pagerOffsetPx,
+                widthDp = playerConfig.screenWidthDp.dp,
+                heightDp = 84.dp + fittedArtHeightDp,
+                plain = plainPlayerTransition
+            )
         }
         Column(
             Modifier.fillMaxSize()
@@ -1037,6 +1031,86 @@ private fun PlayerDialogs(
 }
 
 
+/**
+ * Full-screen artwork background strip (2.0.32): previous /
+ * current / next covers edge-to-edge behind the player column,
+ * translated by the same pager offset as the normal strip, so
+ * the incoming cover is visible beside the current one while
+ * sliding — not blank background until commit. Slot pitch is
+ * the full screen width (see pagerPitchPx), so a neighbour is
+ * fully off-screen at rest, enters 1:1 with the finger, and
+ * lands exactly centred at the settle; the anchor swap then
+ * changes nothing on screen. Only the neighbour being pulled
+ * in is composed, centre last/on top, same rules as the normal
+ * strip. Each slot carries its own bottom blend, so the
+ * incoming cover blends into the lower background too. The
+ * exit-slot cover covers button / auto-advance transitions.
+ * Extracted so NowPlayingScreen stays under the DEX register
+ * limit (2.0.28 lesson).
+ */
+@Composable
+private fun FullScreenArtworkStrip(
+    currentArtwork: com.localwave.player.data.ArtworkSource?,
+    previousArtwork: com.localwave.player.data.ArtworkSource?,
+    nextArtwork: com.localwave.player.data.ArtworkSource?,
+    externalOldArtwork: com.localwave.player.data.ArtworkSource?,
+    externalDirection: Int,
+    offsetPx: Float,
+    widthDp: Dp,
+    heightDp: Dp,
+    plain: Boolean
+) {
+    // No clipToBounds on the translated strip itself: the
+    // neighbour slot sits one screen width out and must be able
+    // to slide in; the window edge is the clip. At rest only the
+    // centre slot is composed, so nothing peeks.
+    Box(
+        Modifier.fillMaxWidth().height(heightDp)
+            .graphicsLayer { translationX = offsetPx }
+    ) {
+        val visibleSlots = when {
+            offsetPx < 0f -> listOf(1, 0)
+            offsetPx > 0f -> listOf(-1, 0)
+            else -> listOf(0)
+        }
+        for (slot in visibleSlots) {
+            val artwork = if (
+                externalOldArtwork != null &&
+                slot == -externalDirection
+            ) externalOldArtwork else when (slot) {
+                -1 -> previousArtwork
+                1 -> nextArtwork
+                else -> currentArtwork
+            }
+            if (slot == 0 || artwork != null) {
+                Box(
+                    Modifier.size(widthDp, heightDp)
+                        .offset(x = widthDp * slot)
+                        .zIndex(if (slot == 0) 1f else 0f)
+                ) {
+                    PagerArtwork(
+                        artwork = artwork,
+                        size = widthDp,
+                        height = heightDp,
+                        expanded = true,
+                        round = false,
+                        original = false,
+                        plain = plain
+                    )
+                    Box(
+                        Modifier.fillMaxSize().background(
+                            Brush.verticalGradient(
+                                0.62f to Color.Transparent,
+                                1f to dynamicBottomColor()
+                            )
+                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
 // Extracted from NowPlayingScreen (2.0.28): the single huge
 // composable exceeded the DEX verifier register limit
 // (284 registers, copy-cat from v266) and crashed on open with
@@ -1112,7 +1186,17 @@ private fun PlayerArtworkSection(
         val coverDp = maxWidth
         val artHeightDp = fittedArtHeightDp
         val gapDp = 16.dp
-        val pagePx = with(density) { (coverDp + gapDp).toPx() }
+        // Full screen: the visible cover is the edge-to-edge
+        // background strip, one column-padding (24dp x2) wider
+        // than this slot, so the pitch is the screen width —
+        // neighbour enters from the screen edge 1:1 with the
+        // finger and lands centred (2.0.32).
+        val pagePx = pagerPitchPx(
+            coverWidthPx = with(density) { coverDp.toPx() },
+            gapPx = with(density) { gapDp.toPx() },
+            fullScreenWidthPx = if (artExpanded)
+                with(density) { (coverDp + 48.dp).toPx() } else 0f
+        )
         LaunchedEffect(pagePx) { onPagerPagePx(pagePx) }
         Box(
             Modifier.requiredWidth(coverDp).height(artHeightDp)

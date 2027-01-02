@@ -657,6 +657,25 @@ fun pagerSnapTarget(action: SwipeArtAction, pageWidthPx: Float): Float =
     }
 
 /**
+ * Distance between neighbouring cover slots (the pager pitch).
+ * Normally the padded cover width plus the gap. In the Full
+ * screen artwork shape the visible cover is the edge-to-edge
+ * background layer, wider than the padded slot: the pitch must
+ * be that full width, or the incoming cover would peek in at
+ * rest (pitch shorter than the cover) and land off-centre at
+ * the settle, jumping when the anchor swaps (2.0.32: only the
+ * current cover was drawn in that layer, so sliding revealed
+ * blank background instead of the next/previous cover).
+ * [fullScreenWidthPx] <= 0 means the normal padded shape.
+ */
+fun pagerPitchPx(
+    coverWidthPx: Float,
+    gapPx: Float,
+    fullScreenWidthPx: Float
+): Float = if (fullScreenWidthPx > coverWidthPx) fullScreenWidthPx
+    else coverWidthPx + gapPx
+
+/**
  * Queue index shown in pager slot [slot] (-2..2, 0 = current) by
  * queue order, or -1 when there is none. Wraps only with repeat-all
  * and more than one song; the immediate neighbours normally come
@@ -966,6 +985,15 @@ data class M3uEntry(
 
 private fun m3uClean(text: String): String =
     text.replace(Regex("[\\r\\n]+"), " ").trim()
+
+/**
+ * One-line tag text for the Edit tags fields (2.0.32): existing
+ * or pasted CR/LF runs become one space, so a long value can wrap
+ * for display without saving a newline into the tag. Other
+ * spacing is preserved while the user is editing.
+ */
+fun cleanTagField(text: String): String =
+    text.replace(Regex("[\\r\\n]+"), " ")
 
 /**
  * Extended M3U playlist text (UTF-8 when written). Locations are

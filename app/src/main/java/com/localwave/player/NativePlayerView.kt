@@ -85,6 +85,7 @@ import com.localwave.player.util.NativeQueueGesture
 import com.localwave.player.util.nativeQueueGestureOutcome
 import com.localwave.player.util.nativeQueueCommitOrder
 import com.localwave.player.util.nativeQueueSectionSwap
+import com.localwave.player.util.pagerPitchPx
 import com.localwave.player.util.pagerSlotIndex
 import com.localwave.player.util.queueSheetShouldClose
 import com.localwave.player.util.vividArtStop
@@ -177,6 +178,8 @@ class NativePlayerView(
     private lateinit var abLabel: TextView
     private lateinit var toolsRow: LinearLayout
     private lateinit var expandedArtView: ImageView
+    private lateinit var expandedPrevArtView: ImageView
+    private lateinit var expandedNextArtView: ImageView
     private lateinit var expandedBlendView: View
     private var bgBottomColor: Int = 0xFF0A0A0A.toInt()
     private val artExpanded: Boolean
@@ -622,7 +625,16 @@ class NativePlayerView(
             else 0
         artSizePx = artSize
         normalArtSizePx = artSize
-        pagePx = (artSize + dp(16)).toFloat()
+        // Full screen: the visible cover is the edge-to-edge
+        // background layer, so the pitch is the screen width —
+        // the incoming cover enters from the screen edge 1:1
+        // with the finger and lands centred (2.0.32).
+        pagePx = pagerPitchPx(
+            coverWidthPx = artSize.toFloat(),
+            gapPx = dp(16).toFloat(),
+            fullScreenWidthPx = if (artExpanded)
+                dm.widthPixels.toFloat() else 0f
+        )
         // Neighbour offsets are fixed once; only the strip offset
         // changes per frame. Neighbours stay VISIBLE and are
         // clipped by artFrame at rest (no visibility toggles,
@@ -644,18 +656,35 @@ class NativePlayerView(
         // bottom of the normal artwork slot, blending into the
         // lower background. Layout never changes, so no control
         // moves and every option stays visible.
-        expandedArtView = ImageView(context).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            setLayerType(LAYER_TYPE_HARDWARE, null)
-            visibility = if (artExpanded) View.VISIBLE else View.GONE
-        }
-        sheet.addView(
-            expandedArtView,
-            LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(70) + artSize + expandedExtra
-            )
+        // Previous / next covers in the same layer (2.0.32):
+        // drawing only the current cover meant sliding revealed
+        // blank background and the neighbour appeared only
+        // after commit. Neighbours sit one screen width out,
+        // fully off-frame at rest, entering while dragging;
+        // the blend below stays static (it is a vertical
+        // gradient, so it blends whichever cover is under it).
+        fun expandedCoverView(): ImageView =
+            ImageView(context).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setLayerType(LAYER_TYPE_HARDWARE, null)
+                visibility = if (artExpanded) View.VISIBLE
+                    else View.GONE
+            }
+        expandedPrevArtView = expandedCoverView()
+        expandedNextArtView = expandedCoverView()
+        expandedArtView = expandedCoverView()
+        val expandedParams = LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(70) + artSize + expandedExtra
         )
+        sheet.addView(
+            expandedPrevArtView, LayoutParams(expandedParams)
+        )
+        sheet.addView(
+            expandedNextArtView, LayoutParams(expandedParams)
+        )
+        sheet.addView(expandedArtView, expandedParams)
+        layoutNeighbourCovers(0f)
         expandedBlendView = View(context).apply {
             visibility = if (artExpanded) View.VISIBLE else View.GONE
             background = GradientDrawable(
@@ -977,8 +1006,13 @@ class NativePlayerView(
      */
     private fun layoutNeighbourCovers(offsetPx: Float) {
         if (::expandedArtView.isInitialized) {
+            // Full-screen strip (2.0.32): neighbours one pitch
+            // out, entering while sliding. The blend view does
+            // not translate: it is a vertical gradient over the
+            // whole width, so it blends the incoming cover too.
             expandedArtView.translationX = offsetPx
-            expandedBlendView.translationX = offsetPx
+            expandedPrevArtView.translationX = offsetPx - pagePx
+            expandedNextArtView.translationX = offsetPx + pagePx
         }
         artView.translationX = offsetPx
         prevArtView.translationX = offsetPx - pagePx
@@ -1364,6 +1398,26 @@ class NativePlayerView(
                 artView.setImageBitmap(it)
                 expandedArtView.setImageBitmap(it)
             }
+            // Neighbours from cache instantly, or cleared: a
+            // stale neighbour from the previous song must never
+            // slide in if the user swipes again before the
+            // async decode below lands (2.0.32).
+            val prevArtworkNow = state.queue.getOrNull(
+                neighbourIndex(state, -1)
+            )?.artwork
+            val nextArtworkNow = state.queue.getOrNull(
+                neighbourIndex(state, 1)
+            )?.artwork
+            val prevCached = prevArtworkNow?.let {
+                SongArtworkLoader.peek(it, 512)
+            }
+            val nextCached = nextArtworkNow?.let {
+                SongArtworkLoader.peek(it, 512)
+            }
+            prevArtView.setImageBitmap(prevCached)
+            expandedPrevArtView.setImageBitmap(prevCached)
+            nextArtView.setImageBitmap(nextCached)
+            expandedNextArtView.setImageBitmap(nextCached)
             scope?.launch {
                 currentSong = if (id == null) null else withContext(
                     Dispatchers.IO
@@ -1406,7 +1460,9 @@ class NativePlayerView(
                 val nextBmp = nextDeferred.await()
                 if (shownSongId == id) {
                     prevArtView.setImageBitmap(prevBmp)
+                    expandedPrevArtView.setImageBitmap(prevBmp)
                     nextArtView.setImageBitmap(nextBmp)
+                    expandedNextArtView.setImageBitmap(nextBmp)
                 }
                 // Warm +-2 so rapid repeated swipes never wait on
                 // a decode mid-gesture.
